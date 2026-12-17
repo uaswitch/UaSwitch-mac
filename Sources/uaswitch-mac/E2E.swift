@@ -8,9 +8,10 @@ func runE2E(_ m: Monitor) {
     guard m.start() else { log("немає Input Monitoring: \(permissions())"); exit(3) }
     let win = NSWindow(contentRect: NSRect(x: 200, y: 300, width: 520, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
     win.title = "UaSwitch e2e"
-    let tv = NSTextView(frame: NSRect(x: 10, y: 80, width: 500, height: 120))
+    let tv = NSTextView(frame: NSRect(x: 10, y: 150, width: 500, height: 55))
+    let tv2 = NSTextView(frame: NSRect(x: 10, y: 85, width: 500, height: 55)) // друге поле того ж вікна: для перевірки зміни фокуса
     let secure = NSSecureTextField(frame: NSRect(x: 10, y: 20, width: 500, height: 24))
-    win.contentView!.addSubview(tv); win.contentView!.addSubview(secure)
+    win.contentView!.addSubview(tv); win.contentView!.addSubview(tv2); win.contentView!.addSubview(secure)
     win.makeKeyAndOrderFront(nil)
     NSApp.activate(ignoringOtherApps: true)
 
@@ -26,8 +27,15 @@ func runE2E(_ m: Monitor) {
         let end = Date().addingTimeInterval(s)
         while Date() < end { if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.004), inMode: .default, dequeue: true) { NSApp.sendEvent(e) } }
     }
+    /// Запобіжник: синтетичні події йдуть у фронтальну програму, тож перед КОЖНОЮ подією перевіряємо, що активне саме наше вікно.
+    func requireActive() {
+        guard NSApp.isActive, win.isKeyWindow, NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier else {
+            log("e2e: вікно тесту втратило фокус — зупиняюсь, нічого більше не друкую"); exit(4)
+        }
+    }
     func key(_ code: CGKeyCode, shift: Bool = false) {
         for down in [true, false] {
+            requireActive()
             let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down)
             e?.flags = shift ? .maskShift : [] // явно: інакше Shift із попередньої події «залипає» в системному стані
             e?.post(tap: .cghidEventTap); pump(0.012)
@@ -39,6 +47,7 @@ func runE2E(_ m: Monitor) {
     func typeFast(_ s: String, gap: Double = 0) {
         for ch in s { if let (k, sh) = usKey[ch] {
             for down in [true, false] {
+                requireActive()
                 let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(k), keyDown: down)
                 e?.flags = sh ? .maskShift : []
                 e?.post(tap: .cghidEventTap)
@@ -48,13 +57,27 @@ func runE2E(_ m: Monitor) {
     }
     func shiftTap() {
         for down in [true, false] {
+            requireActive()
             let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: 56, keyDown: down)
             e?.type = .flagsChanged; e?.flags = down ? .maskShift : []
             e?.post(tap: .cghidEventTap); pump(0.04)
         }
     }
     func setLayout(_ s: Layouts.Source) { layouts.select(s); pump(0.15) }
-    func fresh(_ s: Layouts.Source) { m.resetAll(); tv.string = ""; win.makeFirstResponder(tv); setLayout(s); pump(0.1) }
+    /// Чекає (до 2 с), поки вікно активне, а фокус у `tv` (або в його field editor). Інакше — зупинка без жодного синтетичного введення.
+    func requireFocusInTv() {
+        func ok() -> Bool {
+            let fr = win.firstResponder
+            return NSApp.isActive && win.isKeyWindow && (fr === tv || (fr as? NSView).map { $0.isDescendant(of: tv) } == true)
+        }
+        let end = Date().addingTimeInterval(2)
+        while !ok(), Date() < end {
+            if !win.isKeyWindow { NSApp.activate(ignoringOtherApps: true); win.makeKeyAndOrderFront(nil) }
+            win.makeFirstResponder(tv); pump(0.05)
+        }
+        guard ok() else { log("e2e: фокус не повернувся в tv за 2 с (firstResponder=\(String(describing: win.firstResponder))) — зупиняюсь без введення"); exit(5) }
+    }
+    func fresh(_ s: Layouts.Source) { m.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(s); requireFocusInTv(); pump(0.1) }
 
     var fails = 0
     func expect(_ name: String, _ got: String, _ want: String, layout wantLayout: Layouts.Source? = nil) {
@@ -154,6 +177,28 @@ func runE2E(_ m: Monitor) {
         expect("ручне посеред слова UA: префікс назад", tv.string, "рудд", layout: ua)
         type("o"); pump(0.4); shiftTap(); shiftTap(); pump(0.5)
         expect("ручне UA: після допису все слово в EN", tv.string, "hello", layout: us)
+        // 10e. Зміна фокуса без кліку й клавіші, поки заміна ще відкладена (earlyTimer / tailTimer): нічого не має потрапити в нове поле
+        fresh(us); type("ghbd"); win.makeFirstResponder(tv2); pump(0.4)
+        expect("фокус змінився до ранньої заміни: старе поле", tv.string, "ghbd")
+        expect("фокус змінився до ранньої заміни: нове поле порожнє", tv2.string, "")
+        fresh(us); type("ghbd"); pump(0.12); layouts.select(us); pump(0.05); type("sn"); win.makeFirstResponder(tv2); pump(0.4)
+        expect("фокус змінився до дописування хвоста: нове поле порожнє", tv2.string, "")
+        expect("фокус змінився до дописування хвоста: старе поле лишилось як було", tv.string, "привsn")
+        // Клік мишею (власне вікно, у друге поле) скидає слово: відкладена заміна не виконується
+        fresh(us); type("ghbd")
+        let sh = NSScreen.screens[0].frame.height
+        let p2 = win.convertPoint(toScreen: tv2.convert(NSPoint(x: 100, y: 20), to: nil))
+        for down in [true, false] {
+            requireActive()
+            // клік лише всередині власного вікна
+            guard win.frame.contains(p2) else { log("e2e: точка кліку поза вікном тесту"); exit(4) }
+            let e = CGEvent(mouseEventSource: nil, mouseType: down ? .leftMouseDown : .leftMouseUp, mouseCursorPosition: CGPoint(x: p2.x, y: sh - p2.y), mouseButton: .left)
+            e?.post(tap: .cghidEventTap); pump(0.02)
+        }
+        pump(0.4)
+        expect("клік: старе поле без заміни", tv.string, "ghbd")
+        expect("клік: нове поле порожнє", tv2.string, "")
+        layouts.select(us); pump(0.1)
         // 11. Хибні спрацювання: правильні слова й назви в обох розкладках не змінюються
         fresh(us); type("stratoris uzhhorod hexcel kanban "); pump(0.6)
         expect("рання: англ. назви не чіпає", tv.string, "stratoris uzhhorod hexcel kanban ", layout: us)

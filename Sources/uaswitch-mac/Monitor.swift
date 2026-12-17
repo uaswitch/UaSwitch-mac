@@ -23,6 +23,7 @@ final class Monitor {
     private var tailTimer: Timer?            // дописати хвіст слова, набраний у старій розкладці
     private var lagFrom: String?, lagUntil = 0.0 // розкладка до раннього виправлення і до якого часу літери в ній вважаємо запізнілими
     private static let settle = 0.04, lagWindow = 0.5
+    private var focus: (pid: pid_t, el: AXUIElement?)? // де почали слово: відкладена заміна не має потрапити в інше поле чи застосунок
     private var noAuto = false               // людина вже втрутилась у це слово (ручне перемикання) — авто його не чіпає
     private var recent: [Int8] = []          // 1 = укр., 2 = англ., 0 = кінець речення
     private var tap: CFMachPort?
@@ -50,7 +51,7 @@ final class Monitor {
         return true
     }
 
-    func reset() { earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; shownCount = 0; earlyDone = false; noAuto = false }
+    func reset() { earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
     func resetAll() { reset(); recent.removeAll() }
 
     private func handle(_ type: CGEventType, _ ev: CGEvent) {
@@ -85,6 +86,7 @@ final class Monitor {
             if keys.isEmpty {
                 wordLayout = cur; shown = cur
                 blocked = secureFieldFocused()
+                focus = focusNow()
             } else if cur.id != wordLayout?.id {
                 // Розкладка ще не встигла перемкнутись після раннього виправлення: літера пішла в старій (аналог FixTail у Windows)
                 if earlyDone, cur.id == lagFrom, ProcessInfo.processInfo.systemUptime < lagUntil { late = true }
@@ -167,6 +169,7 @@ final class Monitor {
         tailTimer?.invalidate()
         guard let first = keys.firstIndex(where: { $0.late }), let l = wordLayout else { return }
         guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return }
+        guard focusUnchanged() else { reset(); return }
         var text = ""
         for k in keys[first...] {
             guard let c = lay.char(key: k.code, shift: k.shift, caps: k.caps, in: l) else { reset(); return }
@@ -212,6 +215,7 @@ final class Monitor {
     @discardableResult
     private func replace(with text: String, layout: Layouts.Source?, auto: Bool) -> Bool {
         guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return false }
+        guard focusUnchanged() else { reset(); return false }
         earlyTimer?.invalidate(); tailTimer?.invalidate()
         let src = CGEventSource(stateID: .privateState)
         let erase = shownCount + trailing // слово + пробіли після нього
@@ -249,14 +253,28 @@ final class Monitor {
         }
     }
 
-    /// Поле пароля за Accessibility (AXSecureTextField) — додатково до Secure Input.
-    func secureFieldFocused() -> Bool {
+    private func focusedElement() -> AXUIElement? {
         let sys = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(sys, 0.15)
         var f: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &f) == .success, let el = f else { return false }
+        guard AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &f) == .success, let el = f else { return nil }
+        return (el as! AXUIElement)
+    }
+    private func focusNow() -> (pid: pid_t, el: AXUIElement?) { (NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0, focusedElement()) }
+
+    /// Фокус (застосунок і елемент) той самий, що на початку слова. Без Accessibility порівнюється лише застосунок.
+    private func focusUnchanged() -> Bool {
+        guard let f = focus else { return false }
+        let now = focusNow()
+        guard now.pid == f.pid else { return false }
+        switch (f.el, now.el) { case (nil, nil): return true; case let (a?, b?): return CFEqual(a, b); default: return false }
+    }
+
+    /// Поле пароля за Accessibility (AXSecureTextField) — додатково до Secure Input.
+    func secureFieldFocused() -> Bool {
+        guard let el = focusedElement() else { return false }
         var sub: CFTypeRef?
-        AXUIElementCopyAttributeValue(el as! AXUIElement, kAXSubroleAttribute as CFString, &sub)
+        AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub)
         return (sub as? String) == (kAXSecureTextFieldSubrole as String)
     }
 }
