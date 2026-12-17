@@ -35,6 +35,17 @@ func runE2E(_ m: Monitor) {
     }
     /// Набір «фізичними клавішами»: символи задано в термінах US-розкладки, а що з'явиться — визначає активна розкладка.
     func type(_ s: String) { for ch in s { if let (k, sh) = usKey[ch] { key(CGKeyCode(k), shift: sh) } } }
+    /// Швидкий набір: між подіями лише `gap` секунд (0 — серія без пауз), pump робимо після всієї серії.
+    func typeFast(_ s: String, gap: Double = 0) {
+        for ch in s { if let (k, sh) = usKey[ch] {
+            for down in [true, false] {
+                let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(k), keyDown: down)
+                e?.flags = sh ? .maskShift : []
+                e?.post(tap: .cghidEventTap)
+                if gap > 0 { pump(gap) }
+            }
+        } }
+    }
     func shiftTap() {
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: 56, keyDown: down)
@@ -101,6 +112,48 @@ func runE2E(_ m: Monitor) {
         expect("рання EN→UA: після пробілу", tv.string, "привіт ", layout: ua)
         fresh(ua); type("hello"); pump(0.5)
         expect("рання UA→EN руддщ", tv.string, "hello", layout: us)
+        // 10b. Швидкий набір під час ранньої заміни: літери, що вже в черзі, не мають ламати слово (по 3 повтори на темп)
+        for gap in [0.0, 0.001, 0.003, 0.006, 0.012] {
+            for r in 1...3 {
+                fresh(us); typeFast("ghbdsn", gap: gap); pump(0.6)
+                expect("швидко EN→UA gap=\(gap) #\(r)", tv.string, "привіт", layout: ua)
+            }
+        }
+        for r in 1...3 {
+            fresh(ua); typeFast("hello ", gap: 0); pump(0.6)
+            expect("швидко UA→EN з пробілом #\(r)", tv.string, "hello ", layout: us)
+        }
+        // 10c. Перемикання розкладки запізнилось (імітуємо: після заміни розкладка ще стара): хвіст дописується правильно (аналог FixTail)
+        fresh(us); type("ghbd"); pump(0.12) // вікно запізнілих літер після заміни — 0.5 с, тож не чекаємо довше
+        expect("запізнення: після 4 літер", tv.string, "прив", layout: ua)
+        let tail0 = m.stats.tail
+        layouts.select(us); pump(0.05); type("sn"); pump(0.5)
+        expect("запізнення: хвіст «sn» дописано в UA", tv.string, "привіт", layout: ua)
+        expect("запізнення: спрацював саме дописування хвоста", String(m.stats.tail - tail0), "1")
+        type("!"); pump(0.3)
+        fresh(us); type("ghbd"); pump(0.12); layouts.select(us); pump(0.05); typeFast("sn ", gap: 0.004); pump(0.6)
+        expect("запізнення + пробіл одразу", tv.string, "привіт ", layout: ua)
+        fresh(ua); type("hell"); pump(0.12); layouts.select(ua); pump(0.05); type("o"); pump(0.5)
+        expect("запізнення UA→EN", tv.string, "hello", layout: us)
+        // 10d. Продовження слова й ручне перемикання в обидва боки, без змішування символів
+        fresh(us); type("ghbdsn"); pump(0.5)
+        expect("ручне: слово після раннього", tv.string, "привіт", layout: ua)
+        shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне UA→EN: усе слово", tv.string, "ghbdsn", layout: us)
+        shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне EN→UA: усе слово", tv.string, "привіт", layout: ua)
+        fresh(us); type("ghbd"); pump(0.5); shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне посеред слова: повернуто префікс", tv.string, "ghbd", layout: us)
+        type("sn"); pump(0.5)
+        expect("ручне посеред слова: допис без повторного авто", tv.string, "ghbdsn", layout: us)
+        shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне посеред слова: усе слово в UA", tv.string, "привіт", layout: ua)
+        type(" "); pump(0.4)
+        expect("ручне посеред слова: пробіл нічого не ламає", tv.string, "привіт ", layout: ua)
+        fresh(ua); type("hell"); pump(0.5); shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне посеред слова UA: префікс назад", tv.string, "рудд", layout: ua)
+        type("o"); pump(0.4); shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне UA: після допису все слово в EN", tv.string, "hello", layout: us)
         // 11. Хибні спрацювання: правильні слова й назви в обох розкладках не змінюються
         fresh(us); type("stratoris uzhhorod hexcel kanban "); pump(0.6)
         expect("рання: англ. назви не чіпає", tv.string, "stratoris uzhhorod hexcel kanban ", layout: us)
@@ -127,6 +180,9 @@ func runE2E(_ m: Monitor) {
         m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(us); pump(0.3)
         type("ghbdsn"); pump(0.5)
         expect("поле пароля: рання не чіпає", secure.stringValue, "ghbdsn", layout: us)
+        m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(us); pump(0.3)
+        typeFast("ghbdsn", gap: 0); pump(0.6)
+        expect("поле пароля: швидкий набір не чіпає", secure.stringValue, "ghbdsn", layout: us)
         print("tap бачив keyDown: \(m.seen)")
         print("статистика: авто=\(m.stats.auto) ручних=\(m.stats.manual) пропущено-secure=\(m.stats.skippedSecure)")
         if let o = orig { layouts.select(o) }

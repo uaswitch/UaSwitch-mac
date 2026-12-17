@@ -11,7 +11,7 @@ final class Monitor {
     var onCorrected: ((_ auto: Bool) -> Void)?
     var verbose = false
 
-    private struct Key { let code: UInt16; let shift: Bool; let caps: Bool }
+    private struct Key { let code: UInt16; let shift: Bool; let caps: Bool; var late = false } // late: надруковано ще в старій розкладці (перемикання запізнилось)
     private var keys: [Key] = []
     private var trailing = 0                 // пробіли після слова
     private var wordLayout: Layouts.Source?  // розкладка, в якій слово набирали
@@ -19,13 +19,17 @@ final class Monitor {
     private var shownCount = 0               // скільки символів слова на екрані
     private var blocked = false              // поле пароля / Secure Input — слово не збираємо
     private var earlyDone = false            // слово вже виправлено на льоту (за першими буквами)
+    private var earlyTimer: Timer?           // дебаунс раннього виправлення: поки йдуть літери, не міняємо
+    private var tailTimer: Timer?            // дописати хвіст слова, набраний у старій розкладці
+    private var lagFrom: String?, lagUntil = 0.0 // розкладка до раннього виправлення і до якого часу літери в ній вважаємо запізнілими
+    private static let settle = 0.04, lagWindow = 0.5
     private var noAuto = false               // людина вже втрутилась у це слово (ручне перемикання) — авто його не чіпає
     private var recent: [Int8] = []          // 1 = укр., 2 = англ., 0 = кінець речення
     private var tap: CFMachPort?
     // Подвійний Shift
     private var shiftDownAt = 0.0, lastTapAt = 0.0, otherKey = false, shiftIsDown = false
     private(set) var seen = 0
-    private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0)
+    private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, tail: 0)
 
     init(detector: Detector, layouts: Layouts) { det = detector; lay = layouts }
 
@@ -46,7 +50,7 @@ final class Monitor {
         return true
     }
 
-    func reset() { keys.removeAll(); trailing = 0; shown = nil; blocked = false; shownCount = 0; earlyDone = false; noAuto = false }
+    func reset() { earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; shownCount = 0; earlyDone = false; noAuto = false }
     func resetAll() { reset(); recent.removeAll() }
 
     private func handle(_ type: CGEventType, _ ev: CGEvent) {
@@ -73,19 +77,24 @@ final class Monitor {
             if keys.isEmpty || blocked { reset(); return }
             if trailing == 0 { wordEnded() }
             trailing += 1
-            if trailing > 1 { reset() }
+            if trailing > 1 { flushTail(); reset() }
         case _ where Layouts.charKeys.contains(code):
             guard let cur = lay.current() else { reset(); return }
-            if trailing > 0 { pushHistory(); reset() }
+            var late = false
+            if trailing > 0 { flushTail(); pushHistory(); reset() }
             if keys.isEmpty {
                 wordLayout = cur; shown = cur
                 blocked = secureFieldFocused()
-            } else if cur.id != wordLayout?.id { reset(); wordLayout = cur; shown = cur }
+            } else if cur.id != wordLayout?.id {
+                // Розкладка ще не встигла перемкнутись після раннього виправлення: літера пішла в старій (аналог FixTail у Windows)
+                if earlyDone, cur.id == lagFrom, ProcessInfo.processInfo.systemUptime < lagUntil { late = true }
+                else { reset(); wordLayout = cur; shown = cur }
+            }
             if blocked { return }
             if keys.count >= 64 { reset(); return }
-            keys.append(Key(code: code, shift: f.contains(.maskShift), caps: f.contains(.maskAlphaShift)))
+            keys.append(Key(code: code, shift: f.contains(.maskShift), caps: f.contains(.maskAlphaShift), late: late))
             shownCount += 1
-            if keys.count >= 4 { earlyCheck() }
+            if late || hasLate { scheduleTail() } else if keys.count >= 4 { earlyCheck() }
         default: reset() // Enter, Tab, стрілки, Esc тощо — межа
         }
     }
@@ -124,14 +133,52 @@ final class Monitor {
         return (ua, en)
     }
 
-    /// Раннє виправлення: після кожної літери (від 4-ї) дивимось, чи початок слова вже не схожий на поточну мову.
-    private func earlyCheck() {
-        guard autoMode, earlySwitch, !earlyDone, !noAuto, trailing == 0, lay.ready,
-              let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return }
+    private func earlyReady() -> (cur: Layouts.Source, alt: Layouts.Source, ct: String, at: String)? {
+        guard autoMode, earlySwitch, !earlyDone, !noAuto, !hasLate, trailing == 0, keys.count >= 4, lay.ready,
+              let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return nil }
         let alt = cur.id == ua.id ? en : ua
-        guard let ct = reading(cur), let at = reading(alt), det.shouldSwitchEarly(ct, at, curIsUa: cur.isUa) else { return }
-        let n = keys.count // якщо до виконання блоку користувач устиг набрати ще — нічого не чіпаємо (перевіримо на наступній літері)
-        later { if self.trailing == 0, self.keys.count == n, !self.earlyDone, !self.noAuto { self.replace(with: at, layout: alt, auto: true); self.earlyDone = true } }
+        guard let ct = reading(cur), let at = reading(alt), det.shouldSwitchEarly(ct, at, curIsUa: cur.isUa) else { return nil }
+        return (cur, alt, ct, at)
+    }
+
+    /// Раннє виправлення: після літери (від 4-ї) дивимось, чи початок слова вже не схожий на поточну мову.
+    /// Заміну робимо не одразу, а коли літери вщухли на `settle`: слухач лише читає події, тож літери, які вже в черзі,
+    /// застосунок отримає раніше за наші Backspace — і заміна стерла б чужий фрагмент.
+    private func earlyCheck() {
+        guard earlyReady() != nil else { return }
+        earlyTimer?.invalidate()
+        earlyTimer = after(Self.settle) { [self] in
+            guard let r = earlyReady() else { return }
+            let from = r.cur.id
+            if replace(with: r.at, layout: r.alt, auto: true) {
+                earlyDone = true; lagFrom = from; lagUntil = ProcessInfo.processInfo.systemUptime + Self.lagWindow
+            }
+        }
+    }
+
+    // MARK: хвіст, набраний у старій розкладці (FixTail)
+
+    private var hasLate: Bool { keys.contains { $0.late } }
+    private func scheduleTail() { tailTimer?.invalidate(); tailTimer = after(Self.settle) { [self] in fixTail() } }
+    private func flushTail() { if hasLate { fixTail() } }
+
+    /// Від першої запізнілої літери стираємо хвіст (разом із пробілами) і дописуємо його в розкладці слова.
+    private func fixTail() {
+        tailTimer?.invalidate()
+        guard let first = keys.firstIndex(where: { $0.late }), let l = wordLayout else { return }
+        guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return }
+        var text = ""
+        for k in keys[first...] {
+            guard let c = lay.char(key: k.code, shift: k.shift, caps: k.caps, in: l) else { reset(); return }
+            text.append(c)
+        }
+        let src = CGEventSource(stateID: .privateState)
+        for _ in 0..<(keys.count - first + trailing) { post(src, key: 51) }
+        typeString(src, text + String(repeating: " ", count: trailing))
+        lay.select(l); shown = l
+        for i in first..<keys.count { keys[i].late = false }
+        stats.tail += 1
+        if verbose { log("tail: дописано \(keys.count - first) літ. після запізнілого перемикання") }
     }
 
     private func wordEnded() {
@@ -157,22 +204,25 @@ final class Monitor {
         }
         let target = cur.id == ua.id ? en : ua
         guard let t = reading(target) else { return }
-        replace(with: t, layout: target, auto: false)
-        noAuto = true; earlyDone = false // ручний вибір людини: авто це слово більше не чіпає
+        if replace(with: t, layout: target, auto: false) { noAuto = true; earlyDone = false } // ручний вибір людини: авто це слово більше не чіпає
     }
 
     // MARK: заміна тексту синтетичними подіями
 
-    private func replace(with text: String, layout: Layouts.Source?, auto: Bool) {
-        guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return }
+    @discardableResult
+    private func replace(with text: String, layout: Layouts.Source?, auto: Bool) -> Bool {
+        guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return false }
+        earlyTimer?.invalidate(); tailTimer?.invalidate()
         let src = CGEventSource(stateID: .privateState)
         let erase = shownCount + trailing // слово + пробіли після нього
         for _ in 0..<erase { post(src, key: 51) }
         typeString(src, text + String(repeating: " ", count: trailing))
         if let l = layout { lay.select(l); shown = l; wordLayout = l } // далі слово продовжують набирати вже в новій розкладці
         shownCount = text.count
+        for i in keys.indices { keys[i].late = false } // слово надруковано заново цілком
         if auto { stats.auto += 1 } else { stats.manual += 1 }
         onCorrected?(auto)
+        return true
     }
 
     private func post(_ src: CGEventSource?, key: CGKeyCode) {
@@ -218,3 +268,10 @@ func later(_ f: @escaping () -> Void) {
 }
 
 func log(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+
+/// Виконати через `s` секунд у run loop (common modes: працює й у вкладених циклах тесту).
+func after(_ s: Double, _ f: @escaping () -> Void) -> Timer {
+    let t = Timer(timeInterval: s, repeats: false) { _ in f() }
+    RunLoop.main.add(t, forMode: .common)
+    return t
+}

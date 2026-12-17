@@ -59,7 +59,7 @@ func runMenuBar(_ monitor: Monitor) {
     }
     let menu = NSMenu()
     let t = Target(monitor)
-    for (title, sel, on) in [("Автоматичне виправлення", #selector(Target.toggleAuto(_:)), true), ("Виправляти на 4-й літері", #selector(Target.toggleEarly(_:)), true), ("Пауза", #selector(Target.togglePause(_:)), false)] {
+    for (title, sel, on) in [("Автоматичне виправлення", #selector(Target.toggleAuto(_:)), true), ("Раннє автовиправлення", #selector(Target.toggleEarly(_:)), true), ("Пауза", #selector(Target.togglePause(_:)), false)] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; mi.state = on ? .on : .off; menu.addItem(mi)
     }
     menu.addItem(.separator())
