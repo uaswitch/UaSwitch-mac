@@ -33,7 +33,26 @@ final class Detector {
 
         private static func key2(_ a: UInt32, _ b: UInt32) -> UInt64 { (UInt64(a) << 21) | UInt64(b) }
 
-        /// Вага префікса = сума ваг слів, що з нього починаються (лінійний прохід — достатньо для прототипу; в C# — бінарний пошук).
+        // Відсортовані слова + накопичені ваги: вага префікса = сума ваг слів, що з нього починаються (як у C#).
+        private var sorted: [String] = [], cum: [Double] = [0]
+
+        private static func before(_ a: String, _ b: String) -> Bool { a.utf8.lexicographicallyPrecedes(b.utf8) }
+
+        func buildPrefixIndex() {
+            let pairs = rank.map { (w: $0.key, wt: 1.0 / Double($0.value + 10).squareRoot()) }.sorted { Self.before($0.w, $1.w) }
+            sorted = pairs.map { $0.w }
+            cum = [0]; cum.reserveCapacity(pairs.count + 1)
+            for p in pairs { cum.append(cum[cum.count - 1] + p.wt) }
+        }
+
+        private func lowerBound(_ key: String) -> Int {
+            var lo = 0, hi = sorted.count
+            while lo < hi { let mid = (lo + hi) >> 1; if Self.before(sorted[mid], key) { lo = mid + 1 } else { hi = mid } }
+            return lo
+        }
+
+        func prefixWeight(_ p: String) -> Double { cum[lowerBound(p + "\u{FFFF}")] - cum[lowerBound(p)] }
+
         func known(_ w: String) -> Int? {
             guard let r = rank[w] else { return nil }
             let n = w.count
@@ -71,7 +90,24 @@ final class Detector {
         }
         for k in Dictionaries.words("g.txt.gz", in: dir) { gKeys.insert(k) }
         ready = !ua.rank.isEmpty && !en.rank.isEmpty
+        if ready { ua.buildPrefixIndex(); en.buildPrefixIndex() } // заздалегідь: у tap-колбеку будувати не можна
         return ready
+    }
+
+    private static let earlyMinLen = 4
+    private static let earlyAltWeight = 0.02
+
+    /// Раннє виправлення (порт `ShouldSwitchEarly`): у поточній мові жодне слово так не починається,
+    /// а в іншій — є помітна кількість слів. Калібровано в `src/model/early.py`.
+    func shouldSwitchEarly(_ curPrefix: String, _ altPrefix: String, curIsUa: Bool) -> Bool {
+        guard ready, curPrefix.count >= Self.earlyMinLen, curPrefix.count == altPrefix.count else { return false }
+        let cp = Self.normalize(curPrefix), ap = Self.normalize(altPrefix)
+        if cp.contains(where: { $0.isNumber }) { return false }
+        if Self.isAllUpper(cp) || cp.dropFirst().contains(where: { $0.isUppercase }) { return false }
+        let cur = curIsUa ? ua! : en!, alt = curIsUa ? en! : ua!
+        let c = cp.lowercased(), a = ap.lowercased()
+        if !a.allSatisfy({ alt.alpha.contains($0) }) { return false }
+        return cur.prefixWeight(c) == 0 && alt.prefixWeight(a) > Self.earlyAltWeight
     }
 
     static func normalize(_ s: String) -> String { s.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "ʼ", with: "'") }

@@ -38,6 +38,7 @@ final class Target: NSObject {
     let monitor: Monitor
     init(_ m: Monitor) { monitor = m }
     @objc func toggleAuto(_ s: NSMenuItem) { monitor.autoMode.toggle(); s.state = monitor.autoMode ? .on : .off }
+    @objc func toggleEarly(_ s: NSMenuItem) { monitor.earlySwitch.toggle(); s.state = monitor.earlySwitch ? .on : .off }
     @objc func togglePause(_ s: NSMenuItem) { monitor.paused.toggle(); monitor.resetAll(); s.state = monitor.paused ? .on : .off }
     @objc func quit() { NSApp.terminate(nil) }
 }
@@ -58,7 +59,7 @@ func runMenuBar(_ monitor: Monitor) {
     }
     let menu = NSMenu()
     let t = Target(monitor)
-    for (title, sel, on) in [("Автоматичне виправлення", #selector(Target.toggleAuto(_:)), true), ("Пауза", #selector(Target.togglePause(_:)), false)] {
+    for (title, sel, on) in [("Автоматичне виправлення", #selector(Target.toggleAuto(_:)), true), ("Виправляти на 4-й літері", #selector(Target.toggleEarly(_:)), true), ("Пауза", #selector(Target.togglePause(_:)), false)] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; mi.state = on ? .on : .off; menu.addItem(mi)
     }
     menu.addItem(.separator())

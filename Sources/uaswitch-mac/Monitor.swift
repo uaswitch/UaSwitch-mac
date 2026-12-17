@@ -7,7 +7,7 @@ import Cocoa
 final class Monitor {
     static let magic: Int64 = 0x55615377 // «UaSw»: позначка власних синтетичних подій
     private let det: Detector, lay: Layouts
-    var autoMode = true, paused = false
+    var autoMode = true, earlySwitch = true, paused = false
     var onCorrected: ((_ auto: Bool) -> Void)?
     var verbose = false
 
@@ -18,6 +18,8 @@ final class Monitor {
     private var shown: Layouts.Source?       // розкладка, чиє прочитання зараз на екрані
     private var shownCount = 0               // скільки символів слова на екрані
     private var blocked = false              // поле пароля / Secure Input — слово не збираємо
+    private var earlyDone = false            // слово вже виправлено на льоту (за першими буквами)
+    private var noAuto = false               // людина вже втрутилась у це слово (ручне перемикання) — авто його не чіпає
     private var recent: [Int8] = []          // 1 = укр., 2 = англ., 0 = кінець речення
     private var tap: CFMachPort?
     // Подвійний Shift
@@ -44,7 +46,7 @@ final class Monitor {
         return true
     }
 
-    func reset() { keys.removeAll(); trailing = 0; shown = nil; blocked = false; shownCount = 0 }
+    func reset() { keys.removeAll(); trailing = 0; shown = nil; blocked = false; shownCount = 0; earlyDone = false; noAuto = false }
     func resetAll() { reset(); recent.removeAll() }
 
     private func handle(_ type: CGEventType, _ ev: CGEvent) {
@@ -83,6 +85,7 @@ final class Monitor {
             if keys.count >= 64 { reset(); return }
             keys.append(Key(code: code, shift: f.contains(.maskShift), caps: f.contains(.maskAlphaShift)))
             shownCount += 1
+            if keys.count >= 4 { earlyCheck() }
         default: reset() // Enter, Tab, стрілки, Esc тощо — межа
         }
     }
@@ -121,12 +124,22 @@ final class Monitor {
         return (ua, en)
     }
 
+    /// Раннє виправлення: після кожної літери (від 4-ї) дивимось, чи початок слова вже не схожий на поточну мову.
+    private func earlyCheck() {
+        guard autoMode, earlySwitch, !earlyDone, !noAuto, trailing == 0, lay.ready,
+              let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return }
+        let alt = cur.id == ua.id ? en : ua
+        guard let ct = reading(cur), let at = reading(alt), det.shouldSwitchEarly(ct, at, curIsUa: cur.isUa) else { return }
+        let n = keys.count // якщо до виконання блоку користувач устиг набрати ще — нічого не чіпаємо (перевіримо на наступній літері)
+        later { if self.trailing == 0, self.keys.count == n, !self.earlyDone, !self.noAuto { self.replace(with: at, layout: alt, auto: true); self.earlyDone = true } }
+    }
+
     private func wordEnded() {
-        guard autoMode, lay.ready, let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return }
+        guard autoMode, !noAuto, lay.ready, let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return }
         let alt = cur.id == ua.id ? en : ua
         guard let ct = reading(cur), let at = reading(alt) else { return }
         let (cu, ce) = context()
-        if det.shouldConvert(ct, at, curIsUa: cur.isUa, ctxUa: cu, ctxEn: ce) {
+        if !earlyDone, det.shouldConvert(ct, at, curIsUa: cur.isUa, ctxUa: cu, ctxEn: ce) {
             let n = keys.count // до виконання блоку користувач міг уже друкувати далі — тоді нічого не чіпаємо
             later { if self.trailing == 1, self.keys.count == n { self.replace(with: at, layout: alt, auto: true) } }
         } else if cur.isUa, let fixed = det.fixSpelling(ct, apo: "'", apostrophe: true, g: true) {
@@ -145,6 +158,7 @@ final class Monitor {
         let target = cur.id == ua.id ? en : ua
         guard let t = reading(target) else { return }
         replace(with: t, layout: target, auto: false)
+        noAuto = true; earlyDone = false // ручний вибір людини: авто це слово більше не чіпає
     }
 
     // MARK: заміна тексту синтетичними подіями
@@ -155,7 +169,7 @@ final class Monitor {
         let erase = shownCount + trailing // слово + пробіли після нього
         for _ in 0..<erase { post(src, key: 51) }
         typeString(src, text + String(repeating: " ", count: trailing))
-        if let l = layout { lay.select(l); shown = l }
+        if let l = layout { lay.select(l); shown = l; wordLayout = l } // далі слово продовжують набирати вже в новій розкладці
         shownCount = text.count
         if auto { stats.auto += 1 } else { stats.manual += 1 }
         onCorrected?(auto)

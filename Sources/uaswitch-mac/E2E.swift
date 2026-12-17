@@ -29,7 +29,7 @@ func runE2E(_ m: Monitor) {
     func key(_ code: CGKeyCode, shift: Bool = false) {
         for down in [true, false] {
             let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down)
-            if shift { e?.flags = .maskShift }
+            e?.flags = shift ? .maskShift : [] // явно: інакше Shift із попередньої події «залипає» в системному стані
             e?.post(tap: .cghidEventTap); pump(0.012)
         }
     }
@@ -73,10 +73,11 @@ func runE2E(_ m: Monitor) {
         fresh(ua); type("vzcj "); pump(0.5)
         expect("апостроф мясо→м'ясо", tv.string, "м'ясо ")
         // 6. Ручне: ghbdsn (без пробілу) + подвійний Shift → привіт; ще раз → ghbdsn (повернення)
-        fresh(us); type("ghbdsn"); pump(0.1); shiftTap(); shiftTap(); pump(0.5)
+        fresh(us); m.earlySwitch = false; type("ghbdsn"); pump(0.1); shiftTap(); shiftTap(); pump(0.5)
         expect("ручне подвійний Shift", tv.string, "привіт", layout: ua)
         shiftTap(); shiftTap(); pump(0.5)
         expect("ручне ще раз = назад", tv.string, "ghbdsn", layout: us)
+        m.earlySwitch = true
         // 7. Ручне, коли авто вимкнено (слово не виправилось саме)
         fresh(us); m.autoMode = false; type("ghbdsn"); pump(0.1); shiftTap(); shiftTap(); pump(0.4); type(" "); pump(0.2)
         expect("ручне при вимкненому авто", tv.string, "привіт ", layout: ua)
@@ -91,6 +92,41 @@ func runE2E(_ m: Monitor) {
         expect("поле пароля: текст не чіпано (SecureInput=\(secureOn))", secure.stringValue, "ghbdsn ", layout: us)
         shiftTap(); shiftTap(); pump(0.3)
         expect("поле пароля: ручне теж не чіпає", secure.stringValue, "ghbdsn ")
+        // 10. Раннє виправлення: на 4-й літері слово вже змінено, решту набираємо в новій розкладці, пробіл нічого не ламає
+        fresh(us); type("ghbd"); pump(0.5)
+        expect("рання EN→UA: після 4 літер", tv.string, "прив", layout: ua)
+        type("sn"); pump(0.3)
+        expect("рання EN→UA: слово дописано", tv.string, "привіт", layout: ua)
+        type(" "); pump(0.4)
+        expect("рання EN→UA: після пробілу", tv.string, "привіт ", layout: ua)
+        fresh(ua); type("hello"); pump(0.5)
+        expect("рання UA→EN руддщ", tv.string, "hello", layout: us)
+        // 11. Хибні спрацювання: правильні слова й назви в обох розкладках не змінюються
+        fresh(us); type("stratoris uzhhorod hexcel kanban "); pump(0.6)
+        expect("рання: англ. назви не чіпає", tv.string, "stratoris uzhhorod hexcel kanban ", layout: us)
+        fresh(us); type("PFMEA GitHub iPhone "); pump(0.5)
+        expect("рання: абревіатури/CamelCase не чіпає", tv.string, "PFMEA GitHub iPhone ", layout: us)
+        fresh(ua); type(layouts.convertText("препрег автоклав закарпаття ")); pump(0.6)
+        expect("рання: укр. слова в UA не чіпає", tv.string, "препрег автоклав закарпаття ", layout: ua)
+        // 12. Подвійний Shift після раннього: повертає, і слово більше не виправляється саме (ні на льоту, ні після пробілу)
+        fresh(us); type("ghbdsn"); pump(0.5); shiftTap(); shiftTap(); pump(0.5)
+        expect("рання + подвійний Shift = назад", tv.string, "ghbdsn", layout: us)
+        type(" "); pump(0.5)
+        expect("після ручного повернення авто слово не чіпає", tv.string, "ghbdsn ", layout: us)
+        // 13. Раннє вимкнено: до пробілу слово лишається, після пробілу виправляється як раніше
+        fresh(us); m.earlySwitch = false; type("ghbdsn"); pump(0.5)
+        expect("рання вимкнена: до пробілу без змін", tv.string, "ghbdsn", layout: us)
+        type(" "); pump(0.5)
+        expect("рання вимкнена: після пробілу як раніше", tv.string, "привіт ", layout: ua)
+        m.earlySwitch = true
+        // 14. Авто вимкнено повністю — раннє теж мовчить
+        fresh(us); m.autoMode = false; type("ghbdsn"); pump(0.5)
+        expect("авто вимкнене: рання не діє", tv.string, "ghbdsn", layout: us)
+        m.autoMode = true
+        // 15. Поле пароля: раннє виправлення не діє
+        m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(us); pump(0.3)
+        type("ghbdsn"); pump(0.5)
+        expect("поле пароля: рання не чіпає", secure.stringValue, "ghbdsn", layout: us)
         print("tap бачив keyDown: \(m.seen)")
         print("статистика: авто=\(m.stats.auto) ручних=\(m.stats.manual) пропущено-secure=\(m.stats.skippedSecure)")
         if let o = orig { layouts.select(o) }
