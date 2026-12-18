@@ -18,6 +18,12 @@ final class Monitor {
     var autoReplace = true
     /// Перше слово після ручної зміни розкладки не перекладається автоматично (`RespectManual` у Windows, за замовчуванням увімкнено)
     var respectManual = true
+    /// Гарячі клавіші ⌃⌥+літера для виділеного тексту (`HotkeyTranslit`, `HotkeyAmount`, `HotkeyCase` у Windows, за замовчуванням увімкнено)
+    var hotkeyTranslit = true, hotkeyAmount = true, hotkeyCase = true
+    /// Літери гарячих клавіш інструментів (`TranslitKey`, `AmountKey`, `CaseKey`)
+    var toolKeys = TextToolKeys()
+    /// Віртуальні коди зареєстрованих гарячих клавіш: їх натискання не скидає слово (потрібне для «регістр по колу» одразу після слова)
+    var ownHotkeyCodes: Set<UInt16> = []
     /// Програми-виключення (bundle id): там нічого не збираємо й не виправляємо (`IsExcludedApp` у Windows)
     var excluded = ExcludedApps()
     /// Bundle id активної програми. У тестах підміняється (E2E не вводить у сторонні застосунки).
@@ -174,6 +180,7 @@ final class Monitor {
         let code = UInt16(ev.getIntegerValueField(.keyboardEventKeycode))
         let f = ev.flags
         let armed = undo; undo = nil // скасування можливе лише для найближчої клавіші після автодії
+        if f.contains(.maskControl), f.contains(.maskAlternate), !f.contains(.maskCommand), ownHotkeyCodes.contains(code) { return } // наша гаряча клавіша: слово лишається
         if f.contains(.maskCommand) || f.contains(.maskControl) || f.contains(.maskAlternate) { reset(); return }
 
         switch code {
@@ -504,6 +511,28 @@ final class Monitor {
         return true
     }
 
+    // MARK: регістр по колу для щойно набраного слова (CycleWordCase у Windows)
+
+    /// Малі → ВЕЛИКІ → З Великої для слова, яке щойно набрали (разом із пробілами після нього). `false`, якщо слова немає чи його
+    /// не можна змінити однозначно (змінений текст на екрані, запізніла літера, поле пароля, виняток, пауза): тоді працює виділений текст.
+    func cycleWordCase() -> Bool {
+        guard !paused, !isExcludedNow(), lay.ready, !keys.isEmpty, !blocked, !hasLate, screenText == nil, let cur = shown, let text = reading(cur),
+              text.count == keys.count, let next = TextTools.cycleCase(text), next != text, next.count == text.count else { return false }
+        // Як у Windows: підбираємо Shift/Caps для кожної літери, яка змінилась, щоб наступне натискання продовжило цикл
+        var nk = keys, allFound = true
+        for (i, (a, b)) in zip(text, next).enumerated() where a != b {
+            let k = keys[i]; var found = false
+            for (sh, cp) in [(!k.shift, k.caps), (k.shift, !k.caps), (!k.shift, !k.caps)] where lay.char(key: k.code, shift: sh, caps: cp, in: cur) == b {
+                nk[i].shift = sh; nk[i].caps = cp; found = true; break
+            }
+            if !found { allFound = false }
+        }
+        guard replace(with: next, layout: nil, auto: false) else { return false }
+        if allFound { keys = nk; screenText = nil } else { screenText = next }
+        noAuto = true; earlyDone = false; autoLayout = false; autoFix = .none; undo = nil // регістр людина обрала сама: далі слово автоматика не чіпає
+        return true
+    }
+
     // MARK: ручне виправлення
 
     func manualConvert() {
@@ -607,7 +636,7 @@ final class Monitor {
 
     /// Фокус (застосунок і елемент) той самий, що на початку слова. Без Accessibility порівнюється лише застосунок.
     private func focusUnchanged() -> Bool { focus.map { Self.sameFocus($0, focusNow()) } ?? false }
-    private static func sameFocus(_ f: (pid: pid_t, el: AXUIElement?), _ now: (pid: pid_t, el: AXUIElement?)) -> Bool {
+    static func sameFocus(_ f: (pid: pid_t, el: AXUIElement?), _ now: (pid: pid_t, el: AXUIElement?)) -> Bool {
         guard now.pid == f.pid else { return false }
         switch (f.el, now.el) { case (nil, nil): return true; case let (a?, b?): return CFEqual(a, b); default: return false }
     }

@@ -701,6 +701,133 @@ func runE2E(_ m: Monitor) {
         cur.excluded = ExcludedApps(); store.save(from: cur)
         cur = restart(cur); useFake(cur)
         expect("виключення: скидання до стандартного списку збережено", String(cur.excluded == ExcludedApps()) + String(cur.excluded.contains(exApp)), "truefalse")
+        // 21. Текстові інструменти для виділеного (SelectionTools): вводимо лише у власне вікно тесту; «активна програма» — fakeFront.
+        // Справжній буфер обміну людини на час перевірки зберігається й у кінці відновлюється; ізольовані налаштування не потрібні (інструменти їх не пишуть).
+        do {
+            let userClipboard = PasteboardBackup(.general) // відновимо наприкінці секції
+            // Для ⌘C/⌘V застосунку потрібне головне меню з Edit (без нього responder chain не отримує copy/paste)
+            let mainMenu = NSMenu(), appItem = NSMenuItem(), editItem = NSMenuItem()
+            mainMenu.addItem(appItem); mainMenu.addItem(editItem)
+            let edit = NSMenu(title: "Edit")
+            edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+            edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+            edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+            edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+            editItem.submenu = edit; NSApp.mainMenu = mainMenu
+
+            fakeFront = okApp; cur.excluded = ExcludedApps(["test.excluded.app"]); cur.paused = false; cur.resetAll()
+            let axIO = SystemSelectionIO(), pbIO = SystemSelectionIO(); pbIO.useAX = false
+            let tools = SelectionTools(monitor: cur, io: axIO)
+            var notes: [String] = []
+            tools.onNotify = { t, _ in notes.append(t) }
+            func runTool(_ t: TextTool, menu: Bool = true, wait: Double = 2.0) -> Outcome? {
+                var out: Outcome?; tools.run(t, viaMenu: menu) { out = $0 }
+                let end = Date().addingTimeInterval(wait); while out == nil && Date() < end { pump(0.02) }
+                return out
+            }
+            func select(_ text: String, in v: NSTextView) {
+                win.makeFirstResponder(v); v.string = text; v.setSelectedRange(NSRange(location: 0, length: (text as NSString).length)); pump(0.2)
+            }
+            func sentinel() -> String { let sv = "sentinel-\(ProcessInfo.processInfo.processIdentifier)"; NSPasteboard.general.clearContents(); NSPasteboard.general.setString(sv, forType: .string); return sv }
+            func outcome(_ o: Outcome?) -> String { o.map { "\($0)" } ?? "nil" }
+
+            // 21.1 Accessibility: без буфера обміну
+            func flagsNow() -> String { String(CGEventSource.flagsState(.combinedSessionState).rawValue, radix: 16) }
+            print("діагностика: прапорці модифікаторів сесії на початку секції 21 = 0x\(flagsNow())")
+            let sv0 = sentinel(); tools.io = axIO; freshOn(cur, us)
+            select("Шевченко Олександр", in: tv)
+            expect("виділене (AX): транслітерація — результат", outcome(runTool(.translit)) + "|" + tv.string, "done|Shevchenko Oleksandr")
+            expect("виділене (AX): шлях читання й запису — Accessibility", axIO.lastReadPath + "/" + axIO.lastWritePath, "ax/ax")
+            expect("виділене (AX): буфер обміну не чіпали", NSPasteboard.general.string(forType: .string) ?? "", sv0)
+            select("1 250,50 грн", in: tv)
+            expect("виділене (AX): сума прописом", outcome(runTool(.amount)) + "|" + tv.string, "done|Одна тисяча двісті п'ятдесят гривень 50 копійок")
+            select("привіт світе", in: tv); _ = runTool(.cycleCase); let c1 = tv.string
+            select(tv.string, in: tv); _ = runTool(.cycleCase); let c2 = tv.string
+            select(tv.string, in: tv); _ = runTool(.cycleCase); let c3 = tv.string
+            expect("виділене (AX): регістр по колу малі → ВЕЛИКІ → З Великої → малі", [c1, c2, c3].joined(separator: " / "), "ПРИВІТ СВІТЕ / Привіт Світе / привіт світе")
+            select("hello", in: tv)
+            expect("виділене: транслітерація без кирилиці — без змін, повідомлення", outcome(runTool(.translit)) + "|" + tv.string + "|" + (notes.last ?? ""), "unchanged|hello|Виділіть текст українською")
+            select("", in: tv); notes.removeAll()
+            let r0 = runTool(.cycleCase)
+            expect("виділене: нічого не виділено — без змін", tv.string + "|" + ((r0 == .noSelection || r0 == .unchanged) ? "ok" : outcome(r0)), "|ok")
+
+            // 21.2 буфер обміну (⌘C/⌘V) із резервною копією й відновленням
+            print("діагностика: прапорці модифікаторів перед шляхом через буфер = 0x\(flagsNow())")
+            let sv1 = sentinel(); tools.io = pbIO; freshOn(cur, us)
+            select("Шевченко Олександр", in: tv)
+            expect("виділене (буфер): транслітерація — результат", outcome(runTool(.translit, wait: 3)) + "|" + tv.string, "done|Shevchenko Oleksandr")
+            print("діагностика: прапорці на момент тайм-ауту очікування = 0x\(String(SystemSelectionIO.lastHeldFlags, radix: 16))")
+            expect("виділене (буфер): шлях — буфер обміну", pbIO.lastReadPath + "/" + pbIO.lastWritePath, "pasteboard/pasteboard")
+            expect("виділене (буфер): буфер обміну людини відновлено", NSPasteboard.general.string(forType: .string) ?? "", sv1)
+            select("", in: tv)
+            expect("виділене (буфер): нічого не виділено — без змін, буфер цілий", outcome(runTool(.translit, wait: 3)) + "|" + tv.string + "|" + ((NSPasteboard.general.string(forType: .string) ?? "") == sv1 ? "clip-ok" : "clip-changed"), "noSelection||clip-ok")
+
+            // 21.3 захист: поле пароля, виняток, пауза — обома шляхами
+            for (name, io) in [("AX", axIO), ("буфер", pbIO)] {
+                tools.io = io; let svx = sentinel(); freshOn(cur, us)
+                secure.stringValue = "Привіт"; win.makeFirstResponder(secure); secure.selectText(nil); pump(0.2)
+                expect("виділене (\(name)): поле пароля — нічого не читаємо й не міняємо", outcome(runTool(.translit)) + "|" + secure.stringValue + "|" + ((NSPasteboard.general.string(forType: .string) ?? "") == svx ? "clip-ok" : "clip-changed"), "blocked(\"поле пароля\")|Привіт|clip-ok")
+                secure.stringValue = ""
+                select("Шевченко", in: tv); fakeFront = exApp
+                expect("виділене (\(name)): програма-виняток — без змін", outcome(runTool(.translit)) + "|" + tv.string, "blocked(\"програма-виняток\")|Шевченко")
+                fakeFront = okApp; cur.paused = true
+                expect("виділене (\(name)): пауза — без змін", outcome(runTool(.translit)) + "|" + tv.string, "blocked(\"пауза\")|Шевченко")
+                cur.paused = false
+            }
+
+            // 21.4 фокус змінився під час операції (шлях через буфер асинхронний): у жоднє поле нічого не вставляється
+            tools.io = pbIO; let svf = sentinel(); freshOn(cur, us); tv2.string = ""
+            select("Шевченко Олександр", in: tv)
+            var fo: Outcome?; tools.run(.translit, viaMenu: true) { fo = $0 }
+            win.makeFirstResponder(tv2)
+            let fend = Date().addingTimeInterval(3); while fo == nil && Date() < fend { pump(0.02) }
+            expect("виділене: фокус змінився під час операції — поля не змінено, буфер відновлено", tv.string + "|" + tv2.string + "|" + ((NSPasteboard.general.string(forType: .string) ?? "") == svf ? "clip-ok" : "clip-changed") + "|" + (fo == .done ? "done" : "not-done"), "Шевченко Олександр||clip-ok|not-done")
+
+            // 21.5 регістр по колу для щойно набраного слова (прямий виклик)
+            tools.io = axIO; freshOn(cur, us); type("hello"); pump(0.3)
+            var w: [String] = []
+            for _ in 0..<3 { _ = runTool(.cycleCase, menu: false); pump(0.3); w.append(tv.string) }
+            expect("слово: регістр по колу одразу після слова — HELLO / Hello / hello", w.joined(separator: " / "), "HELLO / Hello / hello")
+            freshOn(cur, us); type("hello "); pump(0.3); _ = runTool(.cycleCase, menu: false); pump(0.3)
+            expect("слово: пробіл після слова зберігається", tv.string, "HELLO ")
+
+            // 21.6 глобальні гарячі клавіші ⌃⌥+клавіша (Carbon): літери-цифри 7/8/9, щоб не зіткнутись зі справжнім запущеним UaSwitch
+            cur.toolKeys = TextToolKeys(translit: 55, amount: 56, cycleCase: 57)
+            HotkeyCenter.shared.handler = { tool in tools.run(tool, viaMenu: false) }
+            let failedKeys = HotkeyCenter.shared.apply(to: cur)
+            expect("гарячі клавіші: ⌃⌥7/8/9 зареєстровано", String(failedKeys.count) + "|" + String(cur.ownHotkeyCodes.count), "0|3")
+            /// ⌃⌥+клавіша «як з клавіатури»: Control і Option натискаються й відпускаються окремими подіями, стан модифікаторів системи не «залипає»
+            func chord(_ key: CGKeyCode) {
+                func post(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, flagsChanged: Bool = false) {
+                    let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down)
+                    if flagsChanged { e?.type = .flagsChanged }
+                    e?.flags = flags; e?.post(tap: .cghidEventTap); pump(0.02)
+                }
+                post(0x3B, down: true, flags: .maskControl, flagsChanged: true)
+                post(0x3A, down: true, flags: [.maskControl, .maskAlternate], flagsChanged: true)
+                post(key, down: true, flags: [.maskControl, .maskAlternate]); post(key, down: false, flags: [.maskControl, .maskAlternate])
+                post(0x3A, down: false, flags: .maskControl, flagsChanged: true)
+                post(0x3B, down: false, flags: [], flagsChanged: true)
+                pump(0.6)
+            }
+            tools.io = axIO; freshOn(cur, us); select("Шевченко Олександр", in: tv); chord(26)
+            expect("гаряча клавіша ⌃⌥7: транслітерація виділеного", tv.string, "Shevchenko Oleksandr")
+            select("1250,50", in: tv); chord(28)
+            expect("гаряча клавіша ⌃⌥8: сума прописом", tv.string, "Одна тисяча двісті п'ятдесят гривень 50 копійок")
+            freshOn(cur, us); type("hello"); pump(0.3); chord(25)
+            expect("гаряча клавіша ⌃⌥9 одразу після слова: регістр слова", tv.string, "HELLO")
+            // вимкнена гаряча клавіша й пауза знімають реєстрацію: натискання доходить до вікна, нічого не перетворюється
+            cur.hotkeyTranslit = false; HotkeyCenter.shared.apply(to: cur)
+            freshOn(cur, us); select("Шевченко", in: tv); chord(26)
+            expect("гаряча клавіша: вимкнений перемикач — транслітерації немає (клавіша дійшла до вікна)", tv.string.contains("Shevchenko") ? "transliterated" : "not-transliterated", "not-transliterated")
+            cur.hotkeyTranslit = true; cur.paused = true; HotkeyCenter.shared.apply(to: cur)
+            freshOn(cur, us); select("Шевченко", in: tv); chord(26)
+            expect("гаряча клавіша: на паузі реєстрацію знято — транслітерації немає (клавіша дійшла до вікна)", tv.string.contains("Shevchenko") ? "transliterated" : "not-transliterated", "not-transliterated")
+            cur.paused = false
+            HotkeyCenter.shared.unregisterAll(); cur.ownHotkeyCodes = []; HotkeyCenter.shared.handler = nil
+            print("діагностика: прапорці модифікаторів після секції 21 = 0x\(flagsNow())")
+            userClipboard.restore(to: .general)
+        }
         cur.paused = true; cur.resetAll()
         ud.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist"))

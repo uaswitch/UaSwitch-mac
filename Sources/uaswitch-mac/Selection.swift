@@ -1,0 +1,351 @@
+import Carbon
+import Cocoa
+
+/// Інструменти для виділеного тексту (`TransformSelection`, `TransliterateSelection`, `AmountSelection`, `CycleCase` у Windows):
+/// транслітерація, сума прописом, регістр по колу. Чисті функції — у `TextTools.swift`, тут безпечне читання й заміна виділеного.
+/// Приватність: виділений текст нікуди не пишеться й не логується; буфер обміну (якщо без нього не обійтись) відновлюється.
+
+enum TextTool: CaseIterable {
+    case translit, amount, cycleCase
+
+    /// Ключ налаштування гарячої клавіші у Windows (`HotkeyTranslit`, `HotkeyAmount`, `HotkeyCase`).
+    var title: String { switch self { case .translit: return "Транслітерація виділеного"; case .amount: return "Сума прописом"; case .cycleCase: return "Регістр по колу" } }
+    var toggleTitle: String { switch self { case .translit: return "Гаряча клавіша: транслітерація"; case .amount: return "Гаряча клавіша: сума прописом"; case .cycleCase: return "Гаряча клавіша: регістр по колу" } }
+    /// Повідомлення, якщо виділеного немає чи воно не підходить (ті самі, що у Windows)
+    var failTitle: String { switch self { case .translit: return "Виділіть текст українською"; case .amount: return "Виділіть суму числом"; case .cycleCase: return "Виділіть текст" } }
+    var failText: String {
+        switch self {
+        case .translit: return "Наприклад, ім'я та прізвище: «Шевченко Олександр»."
+        case .amount: return "Наприклад: 1250,50 або 1 250.50 грн."
+        case .cycleCase: return "Або натисніть одразу після слова — зміниться його регістр: малі → ВЕЛИКІ → З великої."
+        }
+    }
+    func transform(_ s: String) -> String? {
+        switch self {
+        case .translit: return TextTools.hasCyrillic(s) ? TextTools.transliterate(s) : nil
+        case .amount: return TextTools.amountInWords(s)
+        case .cycleCase: return TextTools.cycleCase(s)
+        }
+    }
+}
+
+/// Літери гарячих клавіш (`TranslitKey`, `AmountKey`, `CaseKey` у Windows): літера A–Z або цифра 0–9; сполучення завжди ⌃⌥ + клавіша.
+struct TextToolKeys: Equatable {
+    var translit: Int = 84 // 'T'
+    var amount: Int = 83   // 'S'
+    var cycleCase: Int = 82 // 'R'
+
+    static func isValid(_ k: Int) -> Bool { (65...90).contains(k) || (48...57).contains(k) }
+    func key(_ t: TextTool) -> Int { switch t { case .translit: return translit; case .amount: return amount; case .cycleCase: return cycleCase } }
+    mutating func set(_ t: TextTool, _ k: Int) { switch t { case .translit: translit = k; case .amount: amount = k; case .cycleCase: cycleCase = k } }
+    /// Символ для меню: «T»
+    func label(_ t: TextTool) -> String { String(UnicodeScalar(UInt8(key(t)))) }
+
+    /// Віртуальний код клавіші (ANSI) за літерою чи цифрою: не залежить від розкладки, тож працює і в UA.
+    static func keyCode(_ k: Int) -> UInt16? {
+        let m: [Character: UInt16] = ["A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5, "Z": 6, "X": 7, "C": 8, "V": 9, "B": 11, "Q": 12, "W": 13, "E": 14, "R": 15,
+                                      "Y": 16, "T": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "9": 25, "7": 26, "8": 28, "0": 29, "O": 31, "U": 32,
+                                      "I": 34, "P": 35, "L": 37, "J": 38, "K": 40, "N": 45, "M": 46]
+        guard isValid(k), let sc = Unicode.Scalar(UInt32(k)) else { return nil }
+        return m[Character(sc)]
+    }
+}
+
+// MARK: читання й заміна виділеного
+
+/// Фокус: застосунок і елемент (для перевірки, що за час операції людина нікуди не перейшла).
+struct SelectionFocus {
+    let pid: pid_t
+    let el: AXUIElement?
+    func same(_ o: SelectionFocus?) -> Bool { o.map { Monitor.sameFocus((pid, el), ($0.pid, $0.el)) } ?? false }
+}
+
+enum SelectionRead: Equatable { case text(String), empty, unavailable }
+
+/// Спосіб читати й міняти виділене. Системна реалізація — `SystemSelectionIO`; у тестах підставляється підробна.
+protocol SelectionIO: AnyObject {
+    func focus() -> SelectionFocus?
+    /// Прочитати виділене. `.unavailable` — прочитати не вдалось (ні Accessibility, ні буфер).
+    func read(_ done: @escaping (SelectionRead) -> Void)
+    /// Замінити виділене на `text` (`original` — що було прочитано). `true`, якщо заміну виконано.
+    func write(_ text: String, original: String, _ done: @escaping (Bool) -> Void)
+    /// Операцію скасовано після читання: прибрати за собою (відновити буфер обміну).
+    func abort()
+}
+
+enum Outcome: Equatable {
+    case done, word, noSelection, unchanged, busy, failed
+    case blocked(String) // причина: технічна, без тексту
+}
+
+final class SelectionTools {
+    let monitor: Monitor
+    var io: SelectionIO
+    /// Повідомлення людині (заголовок, текст): виділеного немає чи воно не підходить.
+    var onNotify: ((String, String) -> Void)?
+    /// Поле пароля / Secure Input: у тестах підміняється.
+    lazy var isSecure: () -> Bool = { [unowned self] in IsSecureEventInputEnabled() || self.monitor.secureFieldFocused() }
+    static let maxLength = 100_000 // довші виділення не чіпаємо (захист від випадково виділеного документа)
+    private(set) var busy = false
+    private var watchdog: Timer?
+    private(set) var stats = (done: 0, word: 0, blocked: 0)
+
+    init(monitor: Monitor, io: SelectionIO = SystemSelectionIO()) { self.monitor = monitor; self.io = io }
+
+    /// Виконати інструмент для виділеного тексту. `viaMenu` — запуск з меню (а не гарячою клавішею): слово, що щойно набрали, не чіпаємо.
+    func run(_ tool: TextTool, viaMenu: Bool, completion: ((Outcome) -> Void)? = nil) {
+        func finish(_ o: Outcome, notify: Bool = false) {
+            watchdog?.invalidate(); busy = false
+            if case .blocked = o { stats.blocked += 1 }
+            if notify { onNotify?(tool.failTitle, tool.failText) }
+            completion?(o)
+        }
+        guard !busy else { completion?(.busy); return }
+        guard !monitor.paused else { stats.blocked += 1; completion?(.blocked("пауза")); return }
+        guard !monitor.isExcludedNow() else { stats.blocked += 1; completion?(.blocked("програма-виняток")); return }
+        guard !isSecure() else { stats.blocked += 1; completion?(.blocked("поле пароля")); return }
+        // Регістр по колу одразу після слова (гарячою клавішею): змінює саме це слово (як у Windows)
+        if tool == .cycleCase, !viaMenu, monitor.cycleWordCase() { stats.word += 1; completion?(.word); return }
+        busy = true
+        watchdog = after(6) { [weak self] in self?.busy = false; self?.io.abort() } // читання не завершилось: не блокуємо назавжди
+        let f0 = io.focus()
+        io.read { [self] r in
+            guard case .text(let text) = r else { io.abort(); finish(r == .unavailable ? .blocked("виділене недоступне") : .noSelection, notify: r == .empty); return }
+            guard text.utf16.count <= Self.maxLength else { io.abort(); finish(.blocked("надто довге виділення")); return }
+            guard !text.allSatisfy({ $0.isWhitespace }), let result = tool.transform(text), result != text else { io.abort(); finish(.unchanged, notify: true); return }
+            // Перед записом: нічого не змінилось (пауза, виняток, пароль, фокус)
+            guard !monitor.paused, !monitor.isExcludedNow(), !isSecure(), f0 != nil ? f0!.same(io.focus()) : true else { io.abort(); finish(.blocked("умови змінились")); return }
+            io.write(result, original: text) { [self] ok in
+                monitor.resetAll()
+                if ok { stats.done += 1 }
+                finish(ok ? .done : .failed)
+            }
+        }
+    }
+}
+
+// MARK: системна реалізація
+
+/// Буфер обміну повністю (усі елементи й типи), щоб повернути його після тимчасового використання.
+struct PasteboardBackup {
+    let items: [[NSPasteboard.PasteboardType: Data]]
+    init(_ pb: NSPasteboard) {
+        items = (pb.pasteboardItems ?? []).map { it in
+            var d: [NSPasteboard.PasteboardType: Data] = [:]
+            for t in it.types { if let x = it.data(forType: t) { d[t] = x } }
+            return d
+        }
+    }
+    func restore(to pb: NSPasteboard) {
+        pb.clearContents()
+        let objs: [NSPasteboardItem] = items.map { d in
+            let it = NSPasteboardItem(); for (t, x) in d { it.setData(x, forType: t) }; return it
+        }
+        if !objs.isEmpty { pb.writeObjects(objs) }
+    }
+}
+
+final class SystemSelectionIO: SelectionIO {
+    /// Спершу Accessibility (без буфера обміну); вимкнено в тестах буфера.
+    var useAX = true
+    let pasteboard: NSPasteboard
+    /// Яким шляхом виконано останнє читання й запис: "ax" чи "pasteboard" (для діагностики й тестів; без тексту)
+    private(set) var lastReadPath = "", lastWritePath = ""
+    private var backup: PasteboardBackup?
+    private var countAfterCopy: Int?
+    static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType") // менеджери буфера не зберігають такий вміст
+
+    init(pasteboard: NSPasteboard = .general) { self.pasteboard = pasteboard }
+
+    func focus() -> SelectionFocus? { let f = Self.focusSnapshot(); return SelectionFocus(pid: f.pid, el: f.el) }
+    static func focusSnapshot() -> (pid: pid_t, el: AXUIElement?) {
+        let sys = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(sys, 0.15)
+        var f: CFTypeRef?
+        let el: AXUIElement? = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &f) == .success ? (f as! AXUIElement?) : nil
+        return (NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0, el)
+    }
+
+    // MARK: читання
+
+    func read(_ done: @escaping (SelectionRead) -> Void) {
+        if useAX, let el = Self.focusSnapshot().el, case .text(let s) = Self.axSelected(el) { lastReadPath = "ax"; done(.text(s)); return }
+        lastReadPath = "pasteboard"
+        readViaPasteboard(done)
+    }
+
+    static func axSelected(_ el: AXUIElement) -> SelectionRead {
+        AXUIElementSetMessagingTimeout(el, 0.3)
+        var v: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXSelectedTextAttribute as CFString, &v) == .success, let s = v as? String else { return .unavailable }
+        return s.isEmpty ? .empty : .text(s) // порожнє значення не вважаємо вироком: деякі застосунки не віддають виділене через AX
+    }
+
+    /// Деякі редактори (VS Code тощо) без виділення копіюють увесь рядок — такий випадок пропускаємо (у Windows так робить лише ConvertSelection).
+    static func isWholeLineCopy(_ t: String) -> Bool { t.hasSuffix("\n") && t.firstIndex(of: "\n") == t.index(before: t.endIndex) }
+
+    private func readViaPasteboard(_ done: @escaping (SelectionRead) -> Void) {
+        Self.waitModifiersReleased(1.0) { [self] ok in
+            guard ok else { done(.unavailable); return }
+            backup = PasteboardBackup(pasteboard)
+            let before = pasteboard.changeCount
+            Self.postChord(8, .maskCommand) // ⌘C
+            var waited = 0.0
+            func poll() {
+                if pasteboard.changeCount != before {
+                    countAfterCopy = pasteboard.changeCount
+                    let t = pasteboard.string(forType: .string)
+                    done(t.map { $0.isEmpty || Self.isWholeLineCopy($0) ? .empty : .text($0) } ?? .empty)
+                } else if waited >= 0.7 { done(.empty) }
+                else { waited += 0.01; _ = after(0.01) { poll() } }
+            }
+            poll()
+        }
+    }
+
+    // MARK: заміна
+
+    func write(_ text: String, original: String, _ done: @escaping (Bool) -> Void) {
+        if useAX, let el = Self.focusSnapshot().el, Self.axReplace(el, original: original, with: text) { lastWritePath = "ax"; backup = nil; done(true); return }
+        lastWritePath = "pasteboard"
+        writeViaPasteboard(text, done)
+    }
+
+    /// Заміна через Accessibility з перевіркою результату: застосунок міг відповісти «успіх» і нічого не змінити.
+    /// Без читання `AXValue` перевірити неможливо — тоді повертаємо false й працює вставка з буфера.
+    static func axReplace(_ el: AXUIElement, original: String, with text: String) -> Bool {
+        var settable = DarwinBoolean(false)
+        guard AXUIElementIsAttributeSettable(el, kAXSelectedTextAttribute as CFString, &settable) == .success, settable.boolValue else { return false }
+        guard case .text(let cur) = axSelected(el), cur == original else { return false } // виділення змінилось
+        var vv: CFTypeRef?, rv: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &vv) == .success, let before = vv as? String,
+              AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &rv) == .success, let rvv = rv, CFGetTypeID(rvv) == AXValueGetTypeID() else { return false }
+        var range = CFRange()
+        guard AXValueGetValue(rvv as! AXValue, .cfRange, &range), range.length > 0 else { return false }
+        let ns = before as NSString
+        guard range.location >= 0, range.location + range.length <= ns.length else { return false }
+        let expected = ns.replacingCharacters(in: NSRange(location: range.location, length: range.length), with: text)
+        guard AXUIElementSetAttributeValue(el, kAXSelectedTextAttribute as CFString, text as CFString) == .success else { return false }
+        var after: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &after) == .success, let a = after as? String else { return false }
+        return a == expected
+    }
+
+    private func writeViaPasteboard(_ text: String, _ done: @escaping (Bool) -> Void) {
+        Self.waitModifiersReleased(1.0) { [self] ok in
+            guard ok else { abort(); done(false); return }
+            if backup == nil { backup = PasteboardBackup(pasteboard) }
+            let it = NSPasteboardItem()
+            it.setString(text, forType: .string); it.setData(Data(), forType: Self.transientType)
+            pasteboard.clearContents(); pasteboard.writeObjects([it])
+            let mine = pasteboard.changeCount
+            Self.postChord(9, .maskCommand) // ⌘V
+            _ = after(0.25) { [self] in // застосунок має встигнути прочитати буфер
+                if pasteboard.changeCount == mine { backup?.restore(to: pasteboard) } // не чіпаємо, якщо людина за цей час скопіювала щось своє
+                backup = nil; countAfterCopy = nil
+                done(true)
+            }
+        }
+    }
+
+    func abort() {
+        if let b = backup, countAfterCopy == nil || pasteboard.changeCount == countAfterCopy { b.restore(to: pasteboard) }
+        backup = nil; countAfterCopy = nil
+    }
+
+    // MARK: синтетичні клавіші
+
+    /// Чекаємо, поки людина відпустить модифікатори (гаряча клавіша ⌃⌥): інакше ⌘C/⌘V піде разом із ними.
+    /// Стан модифікаторів сесії на момент останнього тайм-ауту очікування (лише біти прапорців; для діагностики).
+    nonisolated(unsafe) static var lastHeldFlags: UInt64 = 0
+    static func waitModifiersReleased(_ timeout: Double, _ done: @escaping (Bool) -> Void) {
+        let held: () -> Bool = {
+            let f = CGEventSource.flagsState(.combinedSessionState)
+            let h = !f.intersection([.maskControl, .maskAlternate, .maskShift, .maskCommand]).isEmpty
+            if h { lastHeldFlags = f.rawValue }
+            return h
+        }
+        var waited = 0.0
+        func poll() {
+            if !held() { done(true) } else if waited >= timeout { done(false) } else { waited += 0.02; _ = after(0.02) { poll() } }
+        }
+        poll()
+    }
+
+    /// ⌘+клавіша «як з клавіатури»: Command натискається й відпускається окремими подіями, а не лише прапорцем на подіях клавіші.
+    /// Інакше система вважає Command затиснутим, поки не прийде справжня подія модифікатора (так було б видно у ⌘-кліках інших програм).
+    static func postChord(_ key: CGKeyCode, _ flags: CGEventFlags) {
+        let src = CGEventSource(stateID: .hidSystemState)
+        func post(_ code: CGKeyCode, down: Bool, flags f: CGEventFlags, modifier: Bool = false) {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
+            if modifier { e?.type = .flagsChanged }
+            e?.flags = f
+            e?.setIntegerValueField(.eventSourceUserData, value: Monitor.magic)
+            e?.post(tap: .cghidEventTap)
+        }
+        precondition(flags == .maskCommand, "підтримано лише ⌘")
+        post(0x37, down: true, flags: .maskCommand, modifier: true)
+        post(key, down: true, flags: .maskCommand)
+        post(key, down: false, flags: .maskCommand)
+        post(0x37, down: false, flags: [], modifier: true)
+    }
+}
+
+// MARK: глобальні гарячі клавіші
+
+/// Гарячі клавіші ⌃⌥+літера через Carbon `RegisterEventHotKey` (як `RegisterHotKey` у Windows): система віддає натискання нам і
+/// не передає застосунку; дозволів не потребує. Реєструються лише ввімкнені інструменти, на паузі — жоден.
+final class HotkeyCenter {
+    static let shared = HotkeyCenter()
+    var handler: ((TextTool) -> Void)?
+    private var refs: [EventHotKeyRef] = []
+    private var installed = false
+    private static let signature: OSType = 0x55615478 // «UaTx»
+
+    /// Зареєструвати вказані інструменти (попередні реєстрації знімаються). Повертає ті, що не вдалось зареєструвати (клавіша зайнята).
+    @discardableResult
+    func set(_ tools: [(TextTool, Int)]) -> [TextTool] {
+        unregisterAll()
+        if !installed { install() }
+        var failed: [TextTool] = []
+        for (tool, key) in tools {
+            guard let code = TextToolKeys.keyCode(key) else { failed.append(tool); continue }
+            var ref: EventHotKeyRef?
+            let id = EventHotKeyID(signature: Self.signature, id: UInt32(TextTool.allCases.firstIndex(of: tool)! + 1))
+            let st = RegisterEventHotKey(UInt32(code), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &ref)
+            if st == noErr, let r = ref { refs.append(r) } else { failed.append(tool); log("гаряча клавіша ⌃⌥\(UnicodeScalar(UInt8(key))) не зареєстрована (код \(st))") }
+        }
+        return failed
+    }
+
+    func unregisterAll() { for r in refs { UnregisterEventHotKey(r) }; refs.removeAll() }
+
+    private func install() {
+        installed = true
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, ev, _ -> OSStatus in
+            var hk = EventHotKeyID()
+            guard GetEventParameter(ev, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hk) == noErr,
+                  hk.signature == HotkeyCenter.signature, (1...TextTool.allCases.count).contains(Int(hk.id)) else { return OSStatus(eventNotHandledErr) }
+            let tool = TextTool.allCases[Int(hk.id) - 1]
+            HotkeyCenter.shared.handler?(tool)
+            return noErr
+        }, 1, &spec, nil, nil)
+    }
+}
+
+extension Monitor {
+    func hotkeyEnabled(_ t: TextTool) -> Bool { switch t { case .translit: return hotkeyTranslit; case .amount: return hotkeyAmount; case .cycleCase: return hotkeyCase } }
+}
+
+extension HotkeyCenter {
+    /// Привести реєстрацію у відповідність до стану: лише ввімкнені інструменти й не на паузі (як `_hotkeys.Set(id, HotkeyX && Enabled)` у Windows).
+    /// `ownHotkeyCodes` Monitor-а містить лише справді зареєстровані клавіші.
+    @discardableResult
+    func apply(to m: Monitor) -> [TextTool] {
+        let want = TextTool.allCases.filter { !m.paused && m.hotkeyEnabled($0) }.map { ($0, m.toolKeys.key($0)) }
+        let failed = set(want)
+        m.ownHotkeyCodes = Set(want.filter { !failed.contains($0.0) }.compactMap { TextToolKeys.keyCode($0.1) })
+        return failed
+    }
+}

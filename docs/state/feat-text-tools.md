@@ -22,3 +22,11 @@
 
 ## Not run
 - E2E (змін у поведінці Monitor немає); останній повний E2E: 202/202 на feat/excluded-apps.
+
+## Update: інтеграція з виділеним текстом (E2E пройдено)
+- `Selection.swift`: `TextTool`, `TextToolKeys`, `SelectionTools` (захисти: пауза, виняток, пароль/Secure Input, фокус до й після читання, ліміт довжини, busy), `SystemSelectionIO` (AX із перевіркою, резервно буфер обміну з повною резервною копією), `HotkeyCenter` (Carbon ⌃⌥+літера).
+- `Monitor`: `cycleWordCase()` (регістр слова одразу після набору), `hotkeyTranslit/Amount/Case`, `toolKeys`, `ownHotkeyCodes` (⌃⌥+наша клавіша не скидає слово).
+- `SettingsStore`: `HotkeyTranslit`, `HotkeyAmount`, `HotkeyCase`, `TranslitKey`, `AmountKey`, `CaseKey`; меню «Текстові інструменти».
+- Selftest 362/362 (секція 17). Повний E2E (full5): 228/228, секція 21: AX-шлях (`ax/ax`, перевірка AXValue, буфер не чіпали), шлях через буфер справді виконався (`pasteboard/pasteboard`, буфер людини відновлено, `noSelection` без виділення), захисти (пароль, виняток, пауза, зміна фокуса), цикл регістру слова, Carbon ⌃⌥7/8/9 (0 збоїв реєстрації). Прапорці модифікаторів сесії до й після секції 21: `0x20000000` (нічого не залишилось затиснутим).
+- Історія: у full3/full4 шлях через буфер блокувався в `waitModifiersReleased` (⌘ у прапорцях сесії, `0x20100000`). Виправлено `postChord`: ⌘ тепер натискається й відпускається окремими `flagsChanged`-подіями. `waitModifiersReleased` не змінювався. Причину підтверджено прогоном full5 (прапорці чисті, блокування зникло). Також `chord()` у тесті гарячих клавіш відпускає Ctrl/Option.
+- Push не робити.

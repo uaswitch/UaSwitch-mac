@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import CoreGraphics
 
 /// Перевірка без дозволів і без клавіатури: словники, детектор, таблиці розкладок.
@@ -263,14 +264,14 @@ func runSelfTest() -> Bool {
     let store = SettingsStore(defaults: ud)
     let m0 = fresh()
     check("налаштування: стандартні значення Monitor збігаються зі стандартними в сховищі", SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
-    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 12 && Set(SettingsStore.items.map { $0.key }).count == 12)
+    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 15 && Set(SettingsStore.items.map { $0.key }).count == 15)
     check("налаштування: без запису лишаються стандартні, нічого не застосовано", store.load(into: m0) == 0 && SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
     check("налаштування: завантаження нічого не пише у сховище", SettingsStore.items.allSatisfy { ud.object(forKey: $0.key) == nil })
     // усе вимкнено (і пауза увімкнена) → «перезапуск» → відновлено
     for i in SettingsStore.items { m0[keyPath: i.path] = i.inverted ? true : false }
     store.save(from: m0)
     let m1 = fresh()
-    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 13 /* 12 перемикачів + список виключень */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException)
+    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 19 /* 15 перемикачів + список виключень + 3 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase)
     check("налаштування: «Enabled» у сховищі — протилежне до паузи (як у Windows)", ud.object(forKey: "Enabled") as? Bool == false && ud.object(forKey: "AutoMode") as? Bool == false)
     // один перемикач
     m1.autoReplace = true; store.save(from: m1)
@@ -298,7 +299,7 @@ func runSelfTest() -> Bool {
     check("налаштування: текст true/false приймається, число 0 — ні (не булеве)", store.load(into: m6) == 2 && !m6.autoMode && m6.fixCaps && m6.fixTwoCaps)
     ud.set(true, forKey: "НевідомийКлюч"); ud.set(false, forKey: "FixApostrophe")
     let m7 = fresh()
-    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 12)
+    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 15)
     // ізоляція: справжній домен не змінено
     check("налаштування: тести не чіпали справжній домен", SettingsStore.items.map { UserDefaults(suiteName: SettingsStore.suiteName)!.object(forKey: $0.key) as? Bool } == realBefore)
     // 13. Відкладені дії afterQuiet: покоління стану, пауза, stop, перевищення очікування (без жодного вводу, без tap)
@@ -712,6 +713,178 @@ func runSelfTest() -> Bool {
         check("numberToWords: приклади", TextTools.numberToWords(0, feminine: true) == "нуль" && TextTools.numberToWords(21, feminine: true) == "двадцять одна" && TextTools.numberToWords(21, feminine: false) == "двадцять один"
               && TextTools.numberToWords(1_001_001, feminine: false) == "один мільйон одна тисяча один" && TextTools.numberToWords(12_345, feminine: true) == "дванадцять тисяч триста сорок п'ять")
         check("form: 1, 2–4, 5–20 і хвости 11–14", TextTools.form(1, "а", "б", "в") == "а" && TextTools.form(3, "а", "б", "в") == "б" && TextTools.form(0, "а", "б", "в") == "в" && TextTools.form(111, "а", "б", "в") == "в" && TextTools.form(114, "а", "б", "в") == "в" && TextTools.form(122, "а", "б", "в") == "б")
+    }
+    // 17. Інструменти для виділеного тексту: логіка й захист (без системних викликів: підробне читання/запис, жодного вводу)
+    do {
+        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        final class FakeIO: SelectionIO {
+            var pid: pid_t = 100, read: SelectionRead = .text(""), writeOK = true
+            var reads = 0, aborts = 0, writes: [(String, String)] = []
+            var duringRead: (() -> Void)?, hold: ((@escaping (SelectionRead) -> Void) -> Void)?
+            func focus() -> SelectionFocus? { SelectionFocus(pid: pid, el: nil) }
+            func read(_ done: @escaping (SelectionRead) -> Void) { reads += 1; if let h = hold { h(done); return }; duringRead?(); done(read) }
+            func write(_ text: String, original: String, _ done: @escaping (Bool) -> Void) { writes.append((original, text)); done(writeOK) }
+            func abort() { aborts += 1 }
+        }
+        var front: String? = "com.example.allowed", secure = false
+        func make(_ sel: SelectionRead) -> (Monitor, FakeIO, SelectionTools) {
+            let m = fresh(); m.frontBundleID = { front }; m.excluded = ExcludedApps(["com.example.excluded"])
+            let io = FakeIO(); io.read = sel
+            let t = SelectionTools(monitor: m, io: io); t.isSecure = { secure }
+            return (m, io, t)
+        }
+        func run(_ tool: TextTool, _ sel: SelectionRead, menu: Bool = true, setup: ((Monitor, FakeIO) -> Void)? = nil) -> (Outcome?, FakeIO, [String], Monitor) {
+            front = "com.example.allowed"; secure = false
+            let (m, io, t) = make(sel); setup?(m, io)
+            var out: Outcome?, notes: [String] = []
+            t.onNotify = { title, _ in notes.append(title) }
+            t.run(tool, viaMenu: menu) { out = $0 }
+            return (out, io, notes, m)
+        }
+        // а) успішні операції: Windows-приклади
+        var r = run(.translit, .text("Шевченко Олександр"))
+        check("виділене: транслітерація — заміна «Shevchenko Oleksandr»", r.0 == .done && r.1.writes.count == 1 && r.1.writes[0].0 == "Шевченко Олександр" && r.1.writes[0].1 == "Shevchenko Oleksandr" && r.2.isEmpty)
+        r = run(.amount, .text("1250,50"))
+        check("виділене: сума прописом", r.0 == .done && r.1.writes.first?.1 == "Одна тисяча двісті п'ятдесят гривень 50 копійок")
+        r = run(.cycleCase, .text("привіт світе"))
+        check("виділене: регістр по колу (меню): малі → ВЕЛИКІ", r.0 == .done && r.1.writes.first?.1 == "ПРИВІТ СВІТЕ")
+        // б) нічого робити: повідомлення, запису немає, буфер відновлюється (abort)
+        r = run(.translit, .text("hello world"))
+        check("виділене: транслітерація без кирилиці — без заміни, повідомлення Windows, abort", r.0 == .unchanged && r.1.writes.isEmpty && r.1.aborts == 1 && r.2 == ["Виділіть текст українською"])
+        r = run(.amount, .text("не число"))
+        check("виділене: сума з нечислом — без заміни, повідомлення", r.0 == .unchanged && r.1.writes.isEmpty && r.2 == ["Виділіть суму числом"])
+        r = run(.cycleCase, .text("123"))
+        check("виділене: регістр без літер — без заміни, повідомлення", r.0 == .unchanged && r.1.writes.isEmpty && r.2 == ["Виділіть текст"])
+        r = run(.cycleCase, .text("   "))
+        check("виділене: лише пробіли — без заміни", r.0 == .unchanged && r.1.writes.isEmpty)
+        r = run(.translit, .empty)
+        check("виділене: нічого не виділено — повідомлення, без запису", r.0 == .noSelection && r.1.writes.isEmpty && r.2 == ["Виділіть текст українською"] && r.1.aborts == 1)
+        r = run(.translit, .unavailable)
+        check("виділене: прочитати не вдалось — блок без повідомлення і без запису", r.0 == .blocked("виділене недоступне") && r.1.writes.isEmpty && r.2.isEmpty)
+        r = run(.translit, .text(String(repeating: "а", count: SelectionTools.maxLength + 1)))
+        check("виділене: надто довге виділення не чіпаємо", r.0 == .blocked("надто довге виділення") && r.1.writes.isEmpty)
+        r = run(.translit, .text("Привіт")) { _, io in io.writeOK = false }
+        check("виділене: невдалий запис → failed", r.0 == .failed)
+        // в) захист до читання
+        r = run(.translit, .text("Привіт")) { m, _ in m.paused = true }
+        check("виділене: пауза — нічого не читаємо й не пишемо", r.0 == .blocked("пауза") && r.1.reads == 0 && r.1.writes.isEmpty)
+        r = run(.translit, .text("Привіт")) { m, _ in front = "com.example.excluded" }
+        check("виділене: програма-виняток — нічого не читаємо й не пишемо", r.0 == .blocked("програма-виняток") && r.1.reads == 0 && r.1.writes.isEmpty)
+        front = "com.example.allowed"
+        do { front = "com.example.allowed"; secure = true
+            let (_, io, t) = make(.text("Привіт")); var out: Outcome?; t.isSecure = { true }; t.run(.translit, viaMenu: true) { out = $0 }
+            check("виділене: поле пароля / Secure Input — нічого не читаємо й не пишемо", out == .blocked("поле пароля") && io.reads == 0 && io.writes.isEmpty); secure = false }
+        // г) захист між читанням і записом
+        r = run(.translit, .text("Привіт")) { _, io in io.duringRead = { io.pid = 200 } }
+        check("виділене: фокус змінився між читанням і записом — запису немає, abort", r.0 == .blocked("умови змінились") && r.1.writes.isEmpty && r.1.aborts == 1)
+        r = run(.translit, .text("Привіт")) { _, io in io.duringRead = { front = "com.example.excluded" } }
+        check("виділене: програма стала виключеною між читанням і записом — запису немає", r.0 == .blocked("умови змінились") && r.1.writes.isEmpty)
+        front = "com.example.allowed"
+        r = run(.translit, .text("Привіт")) { m, io in io.duringRead = { m.paused = true } }
+        check("виділене: пауза між читанням і записом — запису немає", r.0 == .blocked("умови змінились") && r.1.writes.isEmpty)
+        r = run(.translit, .text("Привіт")) { _, io in io.duringRead = { secure = true } }
+        check("виділене: поле пароля між читанням і записом — запису немає", r.0 == .blocked("умови змінились") && r.1.writes.isEmpty)
+        secure = false
+        // д) одночасні запуски
+        do { front = "com.example.allowed"
+            let (_, io, t) = make(.text("Привіт")); var held: ((SelectionRead) -> Void)?; io.hold = { held = $0 }
+            var o1: Outcome?, o2: Outcome?
+            t.run(.translit, viaMenu: true) { o1 = $0 }; t.run(.translit, viaMenu: true) { o2 = $0 }
+            check("виділене: другий запуск під час першого → busy", o2 == .busy && t.busy && o1 == nil)
+            held?(.text("Привіт"))
+            check("виділене: після завершення перший виконано, знову вільно", o1 == .done && !t.busy && io.writes.count == 1) }
+        // е) після заміни слово Monitor скидається
+        do { front = "com.example.allowed"
+            let (m, io, t) = make(.text("Привіт")); _ = io
+            if let en = layouts.en { m.primeWord(codes: [4, 14, 37, 37, 31], layout: en)
+                let before = m.cycleWordCase() // слово є, але dryRun не задано: перевіряємо лише скидання нижче
+                _ = before }
+            var out: Outcome?; t.run(.translit, viaMenu: true) { out = $0 }
+            check("виділене: після заміни слово Monitor скинуто (resetAll)", out == .done && !m.cycleWordCase()) }
+        // є) регістр по колу для щойно набраного слова (гаряча клавіша) і гарячі клавіші, що не скидають слово
+        if let en = layouts.en {
+            front = "com.example.allowed"
+            func prime(trailingSpace: Bool = false) -> (Monitor, () -> [(Int, String)], SelectionTools) {
+                let (m, io, t) = make(.text("мама")); _ = io
+                m.autoMode = false; m.autoReplace = false
+                var got: [(Int, String)] = []; m.dryRun = { got.append(($0, $1)) }
+                m.primeWord(codes: [4, 14, 37, 37, 31], layout: en) // h e l l o
+                if trailingSpace { m.handle(.keyDown, CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)!) }
+                return (m, { got }, t)
+            }
+            var (m, got, t) = prime()
+            var o: Outcome?; t.run(.cycleCase, viaMenu: false) { o = $0 }
+            check("слово: гаряча клавіша одразу після слова — «hello» → «HELLO», без читання виділеного", o == .word && got().last?.0 == 5 && got().last?.1 == "HELLO")
+            t.run(.cycleCase, viaMenu: false) { o = $0 }; let second = got().last
+            t.run(.cycleCase, viaMenu: false) { o = $0 }; let third = got().last
+            check("слово: цикл продовжується — «HELLO» → «Hello» → «hello»", second?.1 == "Hello" && third?.1 == "hello" && got().count == 3)
+            (m, got, t) = prime(trailingSpace: true)
+            t.run(.cycleCase, viaMenu: false) { o = $0 }
+            check("слово: пробіл після слова стирається й повертається", o == .word && got().last?.0 == 6 && got().last?.1 == "HELLO ")
+            (m, got, t) = prime()
+            let ioM = (t.io as! FakeIO); ioM.read = .text("мама")
+            t.run(.cycleCase, viaMenu: true) { o = $0 }
+            check("слово: з меню слово не чіпаємо — працює виділений текст", o == .done && got().isEmpty && ioM.writes.first?.1 == "МАМА")
+            (m, got, t) = prime(); m.paused = true
+            check("слово: пауза — не змінюємо", !m.cycleWordCase() && got().isEmpty)
+            (m, got, t) = prime(); front = "com.example.excluded"
+            check("слово: програма-виняток — не змінюємо", !m.cycleWordCase() && got().isEmpty); front = "com.example.allowed"
+            // гаряча клавіша ⌃⌥ не скидає слово, інша комбінація — скидає
+            func chord(_ code: CGKeyCode, _ f: CGEventFlags) -> CGEvent { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = f; return e }
+            (m, got, t) = prime(); m.ownHotkeyCodes = [15]
+            m.handle(.keyDown, chord(15, [.maskControl, .maskAlternate]))
+            check("слово: ⌃⌥ + зареєстрована клавіша не скидає слово", m.cycleWordCase() && got().last?.1 == "HELLO")
+            (m, got, t) = prime(); m.ownHotkeyCodes = [15]
+            m.handle(.keyDown, chord(8, [.maskControl, .maskAlternate]))
+            check("слово: інша ⌃⌥-комбінація скидає слово", !m.cycleWordCase())
+            (m, got, t) = prime(); m.ownHotkeyCodes = []
+            m.handle(.keyDown, chord(15, [.maskControl, .maskAlternate]))
+            check("слово: ⌃⌥ + незареєстрована клавіша (інструмент вимкнено) скидає слово", !m.cycleWordCase())
+            (m, got, t) = prime(); m.ownHotkeyCodes = [15]
+            m.handle(.keyDown, chord(15, [.maskControl, .maskAlternate, .maskCommand]))
+            check("слово: з ⌘ це вже не наша клавіша — слово скидається", !m.cycleWordCase())
+        }
+        // ж) літери гарячих клавіш і налаштування
+        check("гарячі клавіші: стандартні ⌃⌥T, ⌃⌥S, ⌃⌥R", TextToolKeys().label(.translit) == "T" && TextToolKeys().label(.amount) == "S" && TextToolKeys().label(.cycleCase) == "R")
+        check("гарячі клавіші: літери й цифри мають коди, інше — ні", TextToolKeys.keyCode(84) == 17 && TextToolKeys.keyCode(82) == 15 && TextToolKeys.keyCode(83) == 1 && TextToolKeys.keyCode(55) == 26 && TextToolKeys.keyCode(64) == nil && TextToolKeys.keyCode(97) == nil && TextToolKeys.keyCode(0) == nil)
+        check("гарячі клавіші: усі літери A–Z і цифри 0–9 мають унікальні коди", Set((65...90).compactMap { TextToolKeys.keyCode($0) } + (48...57).compactMap { TextToolKeys.keyCode($0) }).count == 36)
+        check("інструменти: повідомлення й назви як у Windows", TextTool.allCases.count == 3 && TextTool.amount.failText == "Наприклад: 1250,50 або 1 250.50 грн." && TextTool.translit.failTitle == "Виділіть текст українською")
+        do {
+            let suite3 = "ua.uaswitch.mac.selftest-tools-\(ProcessInfo.processInfo.processIdentifier)"
+            let ud3 = UserDefaults(suiteName: suite3)!; ud3.removePersistentDomain(forName: suite3)
+            defer { ud3.removePersistentDomain(forName: suite3); try? FileManager.default.removeItem(atPath: NSHomeDirectory() + "/Library/Preferences/\(suite3).plist") }
+            let st3 = SettingsStore(defaults: ud3)
+            let a = fresh()
+            check("налаштування: гарячі клавіші за замовчуванням увімкнені, літери T S R", a.hotkeyTranslit && a.hotkeyAmount && a.hotkeyCase && a.toolKeys == TextToolKeys())
+            a.hotkeyTranslit = false; a.hotkeyCase = false; a.toolKeys.set(.amount, 55); st3.save(from: a)
+            let b = fresh(); st3.load(into: b)
+            check("налаштування: вимкнені гарячі клавіші й змінена літера зберігаються", !b.hotkeyTranslit && b.hotkeyAmount && !b.hotkeyCase && b.toolKeys.amount == 55 && b.toolKeys.translit == 84)
+            for (bad, name) in [(ud3, "TranslitKey")] { _ = bad; _ = name }
+            ud3.set(33, forKey: "TranslitKey"); ud3.set("ab", forKey: "AmountKey"); ud3.set(true, forKey: "CaseKey")
+            let c = fresh(); st3.load(into: c)
+            check("налаштування: некоректні літери (знак, довгий текст, булів) → стандартні", c.toolKeys == TextToolKeys())
+            ud3.set("r", forKey: "TranslitKey"); ud3.set(57, forKey: "AmountKey"); ud3.set(["x"], forKey: "CaseKey"); ud3.set(65.5, forKey: "HotkeyAmount")
+            let d = fresh(); st3.load(into: d)
+            check("налаштування: літера малою, число, масив, дріб — «r» → R, 57 → 9, решта стандартні", d.toolKeys.translit == 82 && d.toolKeys.amount == 57 && d.toolKeys.cycleCase == 82 && d.hotkeyAmount)
+        }
+        // з) буфер обміну: повна резервна копія й відновлення (на приватному буфері, справжній не чіпаємо)
+        do {
+            let pb = NSPasteboard(name: NSPasteboard.Name("ua.uaswitch.mac.selftest-pb-\(ProcessInfo.processInfo.processIdentifier)"))
+            defer { pb.releaseGlobally() }
+            pb.clearContents()
+            let i1 = NSPasteboardItem(); i1.setString("перший", forType: .string); i1.setData(Data([1, 2, 3]), forType: NSPasteboard.PasteboardType("ua.test.custom"))
+            let i2 = NSPasteboardItem(); i2.setString("другий", forType: .string)
+            pb.writeObjects([i1, i2])
+            let bk = PasteboardBackup(pb)
+            pb.clearContents(); pb.setString("тимчасове", forType: .string)
+            bk.restore(to: pb)
+            let back = pb.pasteboardItems ?? []
+            check("буфер: відновлення повертає елементи, типи й дані", back.count == 2 && back[0].string(forType: .string) == "перший" && back[0].data(forType: NSPasteboard.PasteboardType("ua.test.custom")) == Data([1, 2, 3]) && back[1].string(forType: .string) == "другий")
+            pb.clearContents()
+            PasteboardBackup(pb).restore(to: pb)
+            check("буфер: порожній буфер відновлюється порожнім", (pb.pasteboardItems ?? []).isEmpty)
+        }
+        check("буфер: копіювання цілого рядка без виділення (VS Code) розпізнається", SystemSelectionIO.isWholeLineCopy("рядок\n") && !SystemSelectionIO.isWholeLineCopy("рядок") && !SystemSelectionIO.isWholeLineCopy("а\nб\n") && !SystemSelectionIO.isWholeLineCopy("\n\n"))
     }
     print("\(total - fail)/\(total) пройдено")
     return fail == 0

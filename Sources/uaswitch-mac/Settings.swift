@@ -27,6 +27,9 @@ final class SettingsStore {
         Item(key: "SentenceCaps", path: \.sentenceCaps, standard: true, inverted: false),
         Item(key: "AutoReplace", path: \.autoReplace, standard: true, inverted: false),
         Item(key: "RespectManual", path: \.respectManual, standard: true, inverted: false),
+        Item(key: "HotkeyTranslit", path: \.hotkeyTranslit, standard: true, inverted: false),
+        Item(key: "HotkeyAmount", path: \.hotkeyAmount, standard: true, inverted: false),
+        Item(key: "HotkeyCase", path: \.hotkeyCase, standard: true, inverted: false),
         // Лише macOS-меню: у Settings.cs окремих ключів для них немає
         Item(key: "BackspaceUndo", path: \.backspaceUndo, standard: true, inverted: false),
         Item(key: "UndoAddsException", path: \.undoAddsException, standard: true, inverted: false),
@@ -59,11 +62,26 @@ final class SettingsStore {
         }
     }
 
+    /// Ключі літер гарячих клавіш (`TranslitKey`, `AmountKey`, `CaseKey` у Windows): код літери A–Z чи цифри 0–9 числом; текст з одним символом теж приймається.
+    static let toolKeyNames: [(TextTool, String)] = [(.translit, "TranslitKey"), (.amount, "AmountKey"), (.cycleCase, "CaseKey")]
+    private func storedKey(_ name: String) -> Int? {
+        var v: Int?
+        switch defaults.object(forKey: name) {
+        case let n as NSNumber where CFGetTypeID(n) != CFBooleanGetTypeID(): v = n.doubleValue == n.doubleValue.rounded() ? n.intValue : nil
+        case let s as String: if s.utf8.count == 1 { v = Int(s.uppercased().utf8.first!) } else { v = Int(s) }
+        default: break
+        }
+        return v.flatMap { TextToolKeys.isValid($0) ? $0 : nil } // не літера й не цифра → стандартна
+    }
+
     /// Застосувати збережене до Monitor; усе, чого немає чи що пошкоджено, лишається стандартним.
     @discardableResult
     func load(into m: Monitor) -> Int {
         var applied = 0
         if let e = storedExcluded() { m.excluded = e; applied += 1 } else { m.excluded = ExcludedApps() }
+        var keys = TextToolKeys()
+        for (tool, name) in Self.toolKeyNames { if let k = storedKey(name) { keys.set(tool, k); applied += 1 } }
+        m.toolKeys = keys
         for i in Self.items {
             let v = stored(i.key) ?? i.standard
             if stored(i.key) != nil { applied += 1 }
@@ -76,8 +94,9 @@ final class SettingsStore {
     func save(from m: Monitor) {
         for i in Self.items { defaults.set(i.inverted ? !m[keyPath: i.path] : m[keyPath: i.path], forKey: i.key) }
         defaults.set(m.excluded.joined, forKey: Self.excludedKey)
+        for (tool, name) in Self.toolKeyNames { defaults.set(m.toolKeys.key(tool), forKey: name) }
     }
 
     /// Прибрати всі записи (повернення до стандартних значень).
-    func reset() { for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey) }
+    func reset() { for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey); for (_, n) in Self.toolKeyNames { defaults.removeObject(forKey: n) } }
 }

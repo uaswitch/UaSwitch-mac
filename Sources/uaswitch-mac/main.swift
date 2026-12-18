@@ -54,7 +54,16 @@ final class Target: NSObject, NSMenuDelegate {
     private func appName(_ id: String) -> String? {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
     }
+    // Текстові інструменти (виділений текст): пункти меню й перемикачі гарячих клавіш
+    var tools: SelectionTools?
+    var toolItems: [(TextTool, NSMenuItem)] = []
+    @objc func runTool(_ s: NSMenuItem) {
+        guard let i = s.representedObject as? Int else { return }
+        // Меню закривається, а фокус лишається в програмі, де виділено текст; даємо меню зникнути (як 150 мс у Windows)
+        _ = after(0.15) { [self] in tools?.run(TextTool.allCases[i], viaMenu: true) }
+    }
     func menuWillOpen(_ menu: NSMenu) {
+        for (t, mi) in toolItems { mi.title = "\(t.title)  (⌃⌥\(monitor.toolKeys.label(t)))" }
         // Меню статус-рядка не активує UaSwitch: активною лишається програма, в якій людина друкувала
         if let f = NSWorkspace.shared.frontmostApplication { noteActivated(f) }
         if let a = lastApp, let id = a.bundleIdentifier {
@@ -84,11 +93,11 @@ final class Target: NSObject, NSMenuDelegate {
     @objc func resetExcluded() { monitor.excluded = ExcludedApps(); excludedChanged() }
     @objc func toggleAuto(_ s: NSMenuItem) { monitor.autoMode.toggle(); s.state = monitor.autoMode ? .on : .off; settings.save(from: monitor) }
     @objc func toggleEarly(_ s: NSMenuItem) { monitor.earlySwitch.toggle(); s.state = monitor.earlySwitch ? .on : .off; settings.save(from: monitor) }
-    @objc func togglePause(_ s: NSMenuItem) { monitor.paused.toggle(); monitor.resetAll(); s.state = monitor.paused ? .on : .off; settings.save(from: monitor); onPauseChanged?() }
+    @objc func togglePause(_ s: NSMenuItem) { monitor.paused.toggle(); monitor.resetAll(); s.state = monitor.paused ? .on : .off; settings.save(from: monitor); HotkeyCenter.shared.apply(to: monitor); onPauseChanged?() }
     /// Окремі перемикачі правил (як у Windows): кожен пункт тримає шлях до свого прапорця в Monitor.
     @objc func toggleFlag(_ s: NSMenuItem) {
         guard let kp = s.representedObject as? ReferenceWritableKeyPath<Monitor, Bool> else { return }
-        monitor[keyPath: kp].toggle(); s.state = monitor[keyPath: kp] ? .on : .off; settings.save(from: monitor)
+        monitor[keyPath: kp].toggle(); s.state = monitor[keyPath: kp] ? .on : .off; settings.save(from: monitor); HotkeyCenter.shared.apply(to: monitor)
     }
     @objc func openExceptions() { monitor.exceptions.openInEditor() }
     @objc func openForce() { monitor.force.openInEditor() }
@@ -113,6 +122,11 @@ func runMenuBar(_ monitor: Monitor) {
     }
     let menu = NSMenu()
     let t = Target(monitor)
+    // Текстові інструменти: виділений текст, меню й глобальні гарячі клавіші ⌃⌥+літера
+    let sel = SelectionTools(monitor: monitor); t.tools = sel
+    sel.onNotify = { title, text in item.button?.title = "⚠︎ " + title; item.button?.toolTip = text; _ = after(2.5) { refresh(); item.button?.toolTip = nil } }
+    HotkeyCenter.shared.handler = { tool in sel.run(tool, viaMenu: false) }
+    HotkeyCenter.shared.apply(to: monitor)
     for (title, sel, on) in [("Автоматичне виправлення", #selector(Target.toggleAuto(_:)), monitor.autoMode), ("Раннє автовиправлення", #selector(Target.toggleEarly(_:)), monitor.earlySwitch), ("Пауза", #selector(Target.togglePause(_:)), monitor.paused)] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; mi.state = on ? .on : .off; menu.addItem(mi)
     }
@@ -132,6 +146,18 @@ func runMenuBar(_ monitor: Monitor) {
     for (title, sel) in [("Слова-винятки…", #selector(Target.openExceptions)), ("Примусовий переклад…", #selector(Target.openForce)), ("Автозаміна…", #selector(Target.openReplacements))] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; menu.addItem(mi)
     }
+    // Текстові інструменти для виділеного тексту
+    let toolsMenu = NSMenu(); toolsMenu.autoenablesItems = false
+    for (i, tl) in TextTool.allCases.enumerated() {
+        let mi = NSMenuItem(title: tl.title, action: #selector(Target.runTool(_:)), keyEquivalent: ""); mi.target = t; mi.representedObject = i
+        toolsMenu.addItem(mi); t.toolItems.append((tl, mi))
+    }
+    toolsMenu.addItem(.separator())
+    for (tl, kp) in [(TextTool.translit, \Monitor.hotkeyTranslit), (.amount, \Monitor.hotkeyAmount), (.cycleCase, \Monitor.hotkeyCase)] {
+        let mi = NSMenuItem(title: tl.toggleTitle, action: #selector(Target.toggleFlag(_:)), keyEquivalent: ""); mi.target = t
+        mi.representedObject = kp; mi.state = monitor[keyPath: kp] ? .on : .off; toolsMenu.addItem(mi)
+    }
+    let toolsItem = NSMenuItem(title: "Текстові інструменти", action: nil, keyEquivalent: ""); toolsItem.submenu = toolsMenu; menu.addItem(toolsItem)
     menu.addItem(.separator())
     let q = NSMenuItem(title: "Вийти", action: #selector(Target.quit), keyEquivalent: "q"); q.target = t; menu.addItem(q)
     menu.delegate = t
