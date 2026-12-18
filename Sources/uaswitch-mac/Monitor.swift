@@ -11,6 +11,8 @@ final class Monitor {
     var autoMode = true, earlySwitch = true, paused = false
     // Окремі перемикачі, як у Windows (Settings.cs): ком, пробілів після пунктуації, Caps Lock, двох великих, великої літери на початку речення
     var autoComma = true, spaceAfterPunct = true, fixCaps = true, fixTwoCaps = true, sentenceCaps = true
+    /// Backspace одразу після автовиправлення скасовує його (`BackspaceUndo` у Windows, за замовчуванням увімкнено)
+    var backspaceUndo = true
     var onCorrected: ((_ auto: Bool) -> Void)?
     var verbose = false
 
@@ -39,7 +41,7 @@ final class Monitor {
     // Подвійний Shift
     private var shiftDownAt = 0.0, lastTapAt = 0.0, otherKey = false, shiftIsDown = false
     private(set) var seen = 0
-    private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, tail: 0, comma: 0)
+    private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, tail: 0, comma: 0, undone: 0)
 
     /// Слова-винятки й примусовий переклад (локальні файли, як exceptions.txt і force.txt у Windows).
     let exceptions: WordList, force: WordList
@@ -48,6 +50,43 @@ final class Monitor {
     /// Це єдине місце, де програма пише набране слово на диск (локально, у exceptions.txt); вимикається в меню.
     var undoAddsException = true
     private var autoOriginal: String?        // що було набрано до автовиправлення (для винятку при скасуванні)
+
+    /// Стан слова до автодії: за ним Backspace повертає все як було (аналог `ArmedVersion`/`UndoAuto` у Windows).
+    private struct Snap { let keys: [Key], shown: Layouts.Source?, wordLayout: Layouts.Source?, shownCount: Int, screenText: String?
+                          let autoFix: Fix, autoLayout: Bool, earlyDone: Bool, commaDone: Bool, recentWords: [String], autoOriginal: String?, lagFrom: String? }
+    /// Що зробити, коли людина натисне Backspace одразу після автодії. Живе до наступної клавіші чи кліку.
+    private struct Undo { let erase: Int, text: String, snap: Snap, exception: String?, layout: Layouts.Source? }
+    private var undo: Undo?
+    private func snap() -> Snap { Snap(keys: keys, shown: shown, wordLayout: wordLayout, shownCount: shownCount, screenText: screenText, autoFix: autoFix, autoLayout: autoLayout, earlyDone: earlyDone, commaDone: commaDone, recentWords: recentWords, autoOriginal: autoOriginal, lagFrom: lagFrom) }
+
+    /// Запам'ятати, як скасувати щойно виконану заміну слова: на екрані зараз `shownCount + trailing` символів, треба повернути початкові.
+    private func armUndo(_ s: Snap, exception: String? = nil, layout: Layouts.Source? = nil) {
+        guard backspaceUndo, let sh = s.shown, let orig = s.screenText ?? reading(sh, s.keys) else { return }
+        undo = Undo(erase: shownCount + trailing, text: orig + String(repeating: " ", count: trailing), snap: s, exception: exception, layout: layout)
+    }
+
+    /// Справжній Backspace застосунок уже обробив (слухач не вміє «з'їдати» клавіші): він стер один символ, решту стираємо й друкуємо оригінал.
+    private func undoNow(_ u: Undo) {
+        let mark = seen
+        later { [self] in
+            guard seen == mark, canWrite() else { reset(); return } // людина вже друкує далі або перейшла в інше поле
+            earlyTimer?.invalidate(); tailTimer?.invalidate()
+            let src = CGEventSource(stateID: .privateState)
+            for _ in 0..<max(0, u.erase - 1) { post(src, key: 51) }
+            typeString(src, u.text)
+            let s = u.snap
+            keys = s.keys; shown = s.shown; wordLayout = s.wordLayout; shownCount = s.shownCount; screenText = s.screenText
+            autoFix = s.autoFix; autoLayout = s.autoLayout; earlyDone = s.earlyDone; commaDone = s.commaDone; recentWords = s.recentWords
+            autoOriginal = s.autoOriginal; lagFrom = s.lagFrom
+            if u.layout != nil, let p = s.shown { lay.select(p) } // розкладка, в якій слово набирали
+            noAuto = true // слово вже скасовано людиною: авто його більше не чіпає
+            if undoAddsException, let w = u.exception { exceptions.add(w) }
+            autoOriginal = nil
+            stats.undone += 1
+            onCorrected?(false)
+            if verbose { log("Backspace: автовиправлення скасовано") }
+        }
+    }
 
     init(detector: Detector, layouts: Layouts, dataDir: URL = WordList.defaultDir) {
         det = detector; lay = layouts
@@ -72,7 +111,7 @@ final class Monitor {
         return true
     }
 
-    func reset() { autoOriginal = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
+    func reset() { undo = nil; autoOriginal = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
     func resetAll() { reset(); recent.removeAll() }
 
     private func handle(_ type: CGEventType, _ ev: CGEvent) {
@@ -90,10 +129,12 @@ final class Monitor {
 
         let code = UInt16(ev.getIntegerValueField(.keyboardEventKeycode))
         let f = ev.flags
+        let armed = undo; undo = nil // скасування можливе лише для найближчої клавіші після автодії
         if f.contains(.maskCommand) || f.contains(.maskControl) || f.contains(.maskAlternate) { reset(); return }
 
         switch code {
         case 51: // Backspace
+            if let u = armed { undoNow(u); return } // одразу після автовиправлення — скасовує його
             if trailing > 0 { trailing -= 1 } else if !keys.isEmpty { keys.removeLast(); shownCount = max(0, shownCount - 1); screenText = nil }
             if keys.isEmpty { reset() }
         case 49: // Пробіл
@@ -179,8 +220,9 @@ final class Monitor {
         earlyTimer?.invalidate()
         earlyTimer = after(Self.settle) { [self] in
             guard let r = earlyReady() else { return }
-            let from = r.cur.id
+            let from = r.cur.id, s = snap()
             if replace(with: r.at, layout: r.alt, auto: true) {
+                armUndo(s, exception: r.ct.lowercased(), layout: r.alt)
                 earlyDone = true; autoLayout = true; autoOriginal = r.ct.lowercased(); lagFrom = from; lagUntil = ProcessInfo.processInfo.systemUptime + Self.lagWindow
             }
         }
@@ -220,9 +262,10 @@ final class Monitor {
         let n = keys.count // до виконання блоку користувач міг уже друкувати далі — тоді нічого не чіпаємо
         func schedule(_ act: @escaping () -> Void) { later { if self.trailing == 1, self.keys.count == n, !self.noAuto { act() } } }
         func spelling() -> String? { cur.isUa ? det.fixSpelling(ct, apo: "'", apostrophe: true, g: true) : nil }
+        func fixText(_ f: String, comma: Bool = false) { let s = snap(); if replace(with: f, layout: nil, auto: true) { if comma { commaDone = true }; armUndo(s) } }
 
         if earlyDone { // уже виправлено на льоту: лишаються апостроф/ґ, велика літера на початку речення і кома
-            if let f = spelling() { schedule { self.replace(with: f, layout: nil, auto: true) } }
+            if let f = spelling() { schedule { fixText(f) } }
             else if wantsSentenceCap(ct) { schedule { self.applyAuto(.sentence, nil) } }
             else { schedule { self.tryComma() } }
             return
@@ -235,7 +278,7 @@ final class Monitor {
         let wholeAlt = !excepted && at.allSatisfy(Rules.isWordChar) && det.shouldConvert(ct, at, curIsUa: isUa, ctxUa: cu, ctxEn: ce)
         if !wholeAlt, spaceAfterPunct, let sp = Rules.splitAtPunct(ct), det.isKnownWord(sp.left, isUa: isUa), det.isKnownWord(sp.right, isUa: isUa) {
             let f = sp.left + String(sp.punct) + " " + sp.right // «Привіт,як» → «Привіт, як»
-            schedule { if self.replace(with: f, layout: nil, auto: true) { self.commaDone = true } }
+            schedule { fixText(f, comma: true) }
             return
         }
         if Rules.hasInnerPunct(ct) && !at.allSatisfy(Rules.isWordChar) || Rules.looksLikeFileOrDomain(ct) { schedule { self.tryComma() }; return }
@@ -255,7 +298,7 @@ final class Monitor {
         if !layout && fix == .twoCaps && !det.isKnownWord(ctF, isUa: isUa) { fix = .none }
         if fix == .none && wantsSentenceCap(layout ? at : ct) { fix = .sentence }
         if !layout && fix == .none {
-            if let f = spelling() { schedule { self.replace(with: f, layout: nil, auto: true) } } else { schedule { self.tryComma() } }
+            if let f = spelling() { schedule { fixText(f) } } else { schedule { self.tryComma() } }
             return
         }
         schedule { self.applyAuto(fix, layout ? alt : nil) }
@@ -278,9 +321,10 @@ final class Monitor {
         let fk = Self.flipped(keys, fix)
         guard let t = reading(l, fk) else { return }
         let orig = shown.flatMap { reading($0) }?.lowercased() // що було набрано: для винятку при скасуванні
-        let before = keys
+        let before = keys, s = snap()
         keys = fk
         if replace(with: t, layout: target, auto: true) {
+            armUndo(s, exception: target != nil || fix != .sentence ? orig : nil, layout: target) // лише велика літера на початку речення у винятки не потрапляє
             if target != nil || fix != .sentence { autoOriginal = orig } // лише велика літера на початку речення у винятки не потрапляє
             autoFix = fix; if target != nil { autoLayout = true } // після раннього виправлення мова вже змінена автоматикою
             if fix == .caps { turnCapsOff() }
@@ -293,6 +337,7 @@ final class Monitor {
         guard autoComma, !commaDone, trailing >= 1, let sh = shown, sh.isUa, let word = onScreen() else { return false }
         let w = Rules.commaWhere(recentWords, word)
         guard w >= 0, canWrite() else { return false }
+        let s = snap()
         let tail = (w == 1 ? recentWords[recentWords.count - 1] + " " : "") + word + String(repeating: " ", count: trailing)
         let src = CGEventSource(stateID: .privateState)
         for _ in 0..<(tail.count + 1) { post(src, key: 51) }
@@ -300,6 +345,7 @@ final class Monitor {
         let target = recentWords.count - 1 - w // слово, після якого стала кома
         if target >= 0 && target < recentWords.count { recentWords[target] += "," }
         commaDone = true
+        if backspaceUndo { undo = Undo(erase: tail.count + 2, text: " " + tail, snap: s, exception: nil, layout: nil) }
         stats.comma += 1
         onCorrected?(true)
         return true
@@ -340,6 +386,7 @@ final class Monitor {
     // MARK: ручне виправлення
 
     func manualConvert() {
+        undo = nil
         guard lay.ready, !keys.isEmpty, !blocked, !paused, let cur = shown, let ua = lay.ua, let en = lay.en else {
             if verbose { log("manual: немає щойно набраного слова (виправлення виділеного не входить у прототип)") }
             return

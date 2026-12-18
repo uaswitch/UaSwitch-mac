@@ -74,7 +74,7 @@ func runMenuBar(_ monitor: Monitor) {
     menu.addItem(.separator())
     let flags: [(String, ReferenceWritableKeyPath<Monitor, Bool>)] = [
         ("Коми перед сполучниками", \.autoComma), ("Пробіл після розділових знаків", \.spaceAfterPunct),
-        ("Запам'ятовувати скасовані слова (виняток)", \.undoAddsException), ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
+        ("Backspace скасовує автовиправлення", \.backspaceUndo), ("Запам'ятовувати скасовані слова (виняток)", \.undoAddsException), ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
         ("Велика літера на початку речення", \.sentenceCaps)]
     for (title, kp) in flags {
         let mi = NSMenuItem(title: title, action: #selector(Target.toggleFlag(_:)), keyEquivalent: ""); mi.target = t
