@@ -35,3 +35,7 @@
 - `TextTool.fixLayout`, `Layouts.convertDirected` (єдине джерело напрямку), `Monitor.switchLayout(toUa:)`, `Monitor.onManualSelection` (колбек; `manualConvert` без слова), `Outcome.switchFailed`, пункт меню «Виправити виділене».
 - Selftest 394/394; release build і `git diff --check` чисті. Повний E2E (full6) 250/250, секція 22 пройдена повністю (`ax/ax`, `pasteboard/pasteboard`, буфер відновлено, прапорці модифікаторів після секції `0x20000000`).
 - Не робити: M5.3–M5.8, коміт і push без прохання.
+
+## Update: M5.3 налаштування ручних тригерів (E2E пройдено)
+- `Monitor.doubleShift/doubleCtrl`, ключі `DoubleShift`/`DoubleCtrl` у `SettingsStore`, пункт меню «Подвійний Shift виправляє слово чи виділене» (DoubleCtrl у меню не показується до M5.4).
+- Selftest 412/412; Повний E2E (full7) 260/260, секція 23 пройдена (вмик/вимк без перезапуску, збереження між запусками). M5.4–M5.8 не починати; push не робити.

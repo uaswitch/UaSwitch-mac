@@ -24,6 +24,10 @@ final class Monitor {
     var toolKeys = TextToolKeys()
     /// Віртуальні коди зареєстрованих гарячих клавіш: їх натискання не скидає слово (потрібне для «регістр по колу» одразу після слова)
     var ownHotkeyCodes: Set<UInt16> = []
+    /// Подвійний Shift виправляє слово чи виділене (`DoubleShift` у Windows, за замовчуванням увімкнено). Зміна діє одразу, незавершений тап скидається.
+    var doubleShift = true { didSet { lastTapAt = 0 } }
+    /// Подвійний Ctrl (`DoubleCtrl` у Windows, за замовчуванням увімкнено). Лише налаштування: обробки поки немає (M5.4), у меню не показується.
+    var doubleCtrl = true
     /// Ручне виправлення, коли свіжого слова немає: виправити виділений текст (`ConvertSmart` у Windows). Колбек, щоб Monitor не залежав від `SelectionTools`.
     var onManualSelection: (() -> Void)?
     /// Програми-виключення (bundle id): там нічого не збираємо й не виправляємо (`IsExcludedApp` у Windows)
@@ -233,6 +237,7 @@ final class Monitor {
 
     private func handleFlags(_ ev: CGEvent) {
         let down = ev.flags.contains(.maskShift)
+        if !doubleShift { lastTapAt = 0; shiftIsDown = down; return } // вимкнено в налаштуваннях
         if isExcludedNow() { lastTapAt = 0; shiftIsDown = down; return } // у виключених програмах подвійний Shift не діє
         let now = ProcessInfo.processInfo.systemUptime
         let others = ev.flags.intersection([.maskCommand, .maskControl, .maskAlternate])

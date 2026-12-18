@@ -264,14 +264,14 @@ func runSelfTest() -> Bool {
     let store = SettingsStore(defaults: ud)
     let m0 = fresh()
     check("налаштування: стандартні значення Monitor збігаються зі стандартними в сховищі", SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
-    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 15 && Set(SettingsStore.items.map { $0.key }).count == 15)
+    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 17 && Set(SettingsStore.items.map { $0.key }).count == 17)
     check("налаштування: без запису лишаються стандартні, нічого не застосовано", store.load(into: m0) == 0 && SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
     check("налаштування: завантаження нічого не пише у сховище", SettingsStore.items.allSatisfy { ud.object(forKey: $0.key) == nil })
     // усе вимкнено (і пауза увімкнена) → «перезапуск» → відновлено
     for i in SettingsStore.items { m0[keyPath: i.path] = i.inverted ? true : false }
     store.save(from: m0)
     let m1 = fresh()
-    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 19 /* 15 перемикачів + список виключень + 3 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase)
+    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 21 /* 17 перемикачів + список виключень + 3 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.doubleShift && !m1.doubleCtrl)
     check("налаштування: «Enabled» у сховищі — протилежне до паузи (як у Windows)", ud.object(forKey: "Enabled") as? Bool == false && ud.object(forKey: "AutoMode") as? Bool == false)
     // один перемикач
     m1.autoReplace = true; store.save(from: m1)
@@ -299,7 +299,33 @@ func runSelfTest() -> Bool {
     check("налаштування: текст true/false приймається, число 0 — ні (не булеве)", store.load(into: m6) == 2 && !m6.autoMode && m6.fixCaps && m6.fixTwoCaps)
     ud.set(true, forKey: "НевідомийКлюч"); ud.set(false, forKey: "FixApostrophe")
     let m7 = fresh()
-    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 15)
+    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 17)
+    // M5.3: DoubleShift / DoubleCtrl (стандартно true, як у Windows) — збереження, відновлення, пошкоджені значення
+    do {
+        store.reset()
+        let d0 = fresh()
+        check("DoubleShift/DoubleCtrl: стандартно увімкнені (як у Windows)", d0.doubleShift && d0.doubleCtrl && SettingsStore.items.filter { $0.key.hasPrefix("Double") }.allSatisfy { $0.standard && !$0.inverted } && SettingsStore.items.filter { $0.key.hasPrefix("Double") }.count == 2)
+        check("DoubleShift/DoubleCtrl: без запису нічого не застосовано", store.load(into: d0) == 0 && d0.doubleShift && d0.doubleCtrl)
+        d0.doubleShift = false; store.save(from: d0)
+        check("DoubleShift/DoubleCtrl: у сховищі під іменами Windows", ud.object(forKey: "DoubleShift") as? Bool == false && ud.object(forKey: "DoubleCtrl") as? Bool == true)
+        let d1 = fresh()
+        check("DoubleShift: вимкнений відновлюється, DoubleCtrl лишається ввімкненим", store.load(into: d1) >= 2 && !d1.doubleShift && d1.doubleCtrl)
+        d1.doubleCtrl = false; d1.doubleShift = true; store.save(from: d1)
+        let d2 = fresh(); store.load(into: d2)
+        check("DoubleShift/DoubleCtrl: незалежне збереження кожного", d2.doubleShift && !d2.doubleCtrl)
+        store.reset()
+        ud.set("абракадабра", forKey: "DoubleShift"); ud.set(5, forKey: "DoubleCtrl")
+        let d3 = fresh()
+        check("DoubleShift/DoubleCtrl: пошкоджені значення → стандартні (увімкнено)", store.load(into: d3) == 0 && d3.doubleShift && d3.doubleCtrl)
+        ud.set(["a": 1], forKey: "DoubleShift"); ud.set(Data([1, 2]), forKey: "DoubleCtrl")
+        let d4 = fresh()
+        check("DoubleShift/DoubleCtrl: словник і дані → стандартні", store.load(into: d4) == 0 && d4.doubleShift && d4.doubleCtrl)
+        ud.set("false", forKey: "DoubleShift")
+        let d5 = fresh()
+        check("DoubleShift: текст «false» приймається", store.load(into: d5) == 1 && !d5.doubleShift && d5.doubleCtrl)
+        store.reset()
+        check("DoubleShift/DoubleCtrl: reset прибирає записи", ud.object(forKey: "DoubleShift") == nil && ud.object(forKey: "DoubleCtrl") == nil)
+    }
     // ізоляція: справжній домен не змінено
     check("налаштування: тести не чіпали справжній домен", SettingsStore.items.map { UserDefaults(suiteName: SettingsStore.suiteName)!.object(forKey: $0.key) as? Bool } == realBefore)
     // 13. Відкладені дії afterQuiet: покоління стану, пауза, stop, перевищення очікування (без жодного вводу, без tap)
@@ -545,6 +571,46 @@ func runSelfTest() -> Bool {
             for d in [true, false, true, false] { f.handle(.flagsChanged, shiftEv(d)) }
             spin(0.05)
             check("виключення: подвійний Shift у дозволеній програмі виправляє слово", gf().count == 1)
+            // M5.3: налаштування DoubleShift
+            do {
+                front = "com.example.allowed"
+                let (a, ga) = make(); a.doubleShift = false; a.primeWord(codes: btw, layout: en)
+                for d in [true, false, true, false] { a.handle(.flagsChanged, shiftEv(d)) }
+                spin(0.05)
+                check("DoubleShift вимкнений: подвійний Shift не виправляє слово", ga().isEmpty)
+                a.doubleShift = true // повторне ввімкнення діє одразу, без перезапуску
+                for d in [true, false, true, false] { a.handle(.flagsChanged, shiftEv(d)) }
+                spin(0.05)
+                check("DoubleShift: повторне ввімкнення — подвійний Shift знову виправляє слово", ga().count == 1)
+                for d in [true, false, true, false] { a.handle(.flagsChanged, shiftEv(d)) }
+                spin(0.05)
+                check("DoubleShift: повторне ручне виправлення слова повертає назад", ga().count == 2 && ga()[1].1 != ga()[0].1)
+                // вимкнення на льоту: перший тап зроблено, налаштування вимкнули й ввімкнули — незавершений стан скинуто
+                let (b, gb) = make(); b.primeWord(codes: btw, layout: en)
+                for d in [true, false] { b.handle(.flagsChanged, shiftEv(d)) }
+                b.doubleShift = false; b.doubleShift = true
+                for d in [true, false] { b.handle(.flagsChanged, shiftEv(d)) }
+                spin(0.05)
+                check("DoubleShift: перемикання налаштування скидає незавершений подвійний тап", gb().isEmpty)
+                for d in [true, false] { b.handle(.flagsChanged, shiftEv(d)) }
+                spin(0.05)
+                check("DoubleShift: після скидання повний подвійний тап знову працює", gb().count == 1)
+                // вимкнений DoubleShift не блокує ручні шляхи: меню/колбек виділеного й прямий виклик
+                let (c, gc) = make(); c.doubleShift = false; c.primeWord(codes: btw, layout: en); c.manualConvert()
+                check("DoubleShift вимкнений: manualConvert (меню, гаряча клавіша) працює", gc().count == 1)
+                var calls = 0; let (e2, ge2) = make(); e2.doubleShift = false; e2.onManualSelection = { calls += 1 }
+                for d in [true, false, true, false] { e2.handle(.flagsChanged, shiftEv(d)) }
+                spin(0.05)
+                check("DoubleShift вимкнений: виправлення виділеного подвійним Shift не викликається", calls == 0 && ge2().isEmpty)
+                e2.manualConvert()
+                check("DoubleShift вимкнений: пункт меню (manualConvert без слова) викликає виділене", calls == 1)
+                // DoubleCtrl поки не має обробки: прапорець Control не спричиняє жодної дії
+                func ctrlEv(_ down: Bool) -> CGEvent { let e = CGEvent(source: nil)!; e.type = .flagsChanged; e.flags = down ? .maskControl : []; return e }
+                let (f2, gf2) = make(); f2.primeWord(codes: btw, layout: en)
+                for d in [true, false, true, false] { f2.handle(.flagsChanged, ctrlEv(d)) }
+                spin(0.05)
+                check("DoubleCtrl: обробки ще немає (M5.4) — подвійний Ctrl нічого не робить", gf2().isEmpty)
+            }
             // manualConvert напряму
             front = "com.example.excluded"
             let (g, gg) = make(); g.primeWord(codes: btw, layout: en); g.manualConvert()

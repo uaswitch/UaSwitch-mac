@@ -30,6 +30,8 @@ final class SettingsStore {
         Item(key: "HotkeyTranslit", path: \.hotkeyTranslit, standard: true, inverted: false),
         Item(key: "HotkeyAmount", path: \.hotkeyAmount, standard: true, inverted: false),
         Item(key: "HotkeyCase", path: \.hotkeyCase, standard: true, inverted: false),
+        Item(key: "DoubleShift", path: \.doubleShift, standard: true, inverted: false),
+        Item(key: "DoubleCtrl", path: \.doubleCtrl, standard: true, inverted: false), // поки лише налаштування (обробка — M5.4)
         // Лише macOS-меню: у Settings.cs окремих ключів для них немає
         Item(key: "BackspaceUndo", path: \.backspaceUndo, standard: true, inverted: false),
         Item(key: "UndoAddsException", path: \.undoAddsException, standard: true, inverted: false),

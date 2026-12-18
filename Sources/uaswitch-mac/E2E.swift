@@ -889,6 +889,39 @@ func runE2E(_ m: Monitor) {
             print("діагностика: прапорці модифікаторів після секції 21 = 0x\(flagsNow())")
             userClipboard.restore(to: .general)
         }
+        // 23. Налаштування ручних тригерів (M5.3): DoubleShift діє одразу й зберігається між запусками; DoubleCtrl лише зберігається.
+        // Ізольований домен налаштувань; справжні налаштування не чіпаємо.
+        do {
+            fakeFront = okApp; cur.paused = false; useFake(cur)
+            func ds(_ name: String, _ m: Monitor, expectFixed: Bool) {
+                m.earlySwitch = false; m.autoMode = false // слово без пробілу, лише ручне виправлення
+                freshOn(m, us); type("ghbdsn"); pump(0.1); shiftTap(); shiftTap(); pump(0.5)
+                if expectFixed { expect(name, tv.string, "привіт", layout: ua) } else { expect(name, tv.string, "ghbdsn", layout: us) }
+            }
+            expect("DoubleShift/DoubleCtrl: стандартно увімкнені", String(cur.doubleShift) + "|" + String(cur.doubleCtrl), "true|true")
+            ds("DoubleShift увімкнений: подвійний Shift виправляє слово", cur, expectFixed: true)
+            cur.doubleShift = false
+            ds("DoubleShift вимкнений: подвійний Shift слово не чіпає", cur, expectFixed: false)
+            freshOn(cur, us); type("ghbdsn"); pump(0.1); cur.manualConvert(); pump(0.5)
+            expect("DoubleShift вимкнений: ручне виправлення з меню (manualConvert) працює", tv.string, "привіт", layout: ua)
+            cur.doubleShift = true
+            ds("DoubleShift увімкнений знову без перезапуску: виправляє слово", cur, expectFixed: true)
+            shiftTap(); shiftTap(); pump(0.5)
+            expect("DoubleShift: повторне ручне виправлення слова повертає назад", tv.string, "ghbdsn", layout: us)
+            // збереження між запусками: вимкнений DoubleShift і DoubleCtrl
+            cur.earlySwitch = true; cur.autoMode = true
+            cur.doubleShift = false; cur.doubleCtrl = false; store.save(from: cur)
+            cur = restart(cur); useFake(cur)
+            expect("збережено: DoubleShift і DoubleCtrl вимкнені після перезапуску", String(cur.doubleShift) + "|" + String(cur.doubleCtrl), "false|false")
+            ds("збережено: після перезапуску подвійний Shift не діє", cur, expectFixed: false)
+            // повторне ввімкнення зберігається
+            cur.earlySwitch = true; cur.autoMode = true
+            cur.doubleShift = true; cur.doubleCtrl = true; store.save(from: cur)
+            cur = restart(cur); useFake(cur)
+            expect("збережено: повторне ввімкнення DoubleShift і DoubleCtrl після перезапуску", String(cur.doubleShift) + "|" + String(cur.doubleCtrl), "true|true")
+            ds("збережено: після повторного ввімкнення подвійний Shift виправляє слово", cur, expectFixed: true)
+            cur.earlySwitch = true; cur.autoMode = true
+        }
         cur.paused = true; cur.resetAll()
         ud.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist"))
