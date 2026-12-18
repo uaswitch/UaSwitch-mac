@@ -116,6 +116,14 @@ enum Rules {
         return sentenceEnded(recent)
     }
 
+    // MARK: примусовий переклад (TypedForced у Converter.cs)
+
+    /// У списку записано саме набране кирилицею («пеф», а не «gta»): рахуємо лише кирилицю, яка не є українським словом,
+    /// і лише коли переклад — латинські літери. Так «gta», набране правильно, не стане «пеф».
+    static func typedForced(cur: String, alt: String, curIsUa: Bool, curListed: Bool, curKnownUa: Bool) -> Bool {
+        curIsUa && curListed && !curKnownUa && trimEnd(alt, trailingPunct).allSatisfy { $0.isASCII && $0.isLetter }
+    }
+
     // MARK: пробіл після розділового знака (TrySpaceAfterPunct)
 
     /// «Привіт,як» → («Привіт», «,», «як»), якщо знак один, стоїть усередині, а обидві частини — слова. Перевірку словника робить виклик.

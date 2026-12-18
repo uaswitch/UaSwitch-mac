@@ -24,7 +24,9 @@ guard loadModel() else { exit(2) }
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
-let monitor = Monitor(detector: detector, layouts: layouts)
+// E2E працює з тимчасовою текою списків: справжні exceptions.txt / force.txt користувача не чіпаємо
+let e2eData = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-e2e-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+let monitor = Monitor(detector: detector, layouts: layouts, dataDir: args.contains("--e2e") ? e2eData : WordList.defaultDir)
 monitor.verbose = true
 
 if args.contains("--e2e") {
@@ -45,6 +47,8 @@ final class Target: NSObject {
         guard let kp = s.representedObject as? ReferenceWritableKeyPath<Monitor, Bool> else { return }
         monitor[keyPath: kp].toggle(); s.state = monitor[keyPath: kp] ? .on : .off
     }
+    @objc func openExceptions() { monitor.exceptions.openInEditor() }
+    @objc func openForce() { monitor.force.openInEditor() }
     @objc func quit() { NSApp.terminate(nil) }
 }
 
@@ -70,11 +74,15 @@ func runMenuBar(_ monitor: Monitor) {
     menu.addItem(.separator())
     let flags: [(String, ReferenceWritableKeyPath<Monitor, Bool>)] = [
         ("Коми перед сполучниками", \.autoComma), ("Пробіл після розділових знаків", \.spaceAfterPunct),
-        ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
+        ("Запам'ятовувати скасовані слова (виняток)", \.undoAddsException), ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
         ("Велика літера на початку речення", \.sentenceCaps)]
     for (title, kp) in flags {
         let mi = NSMenuItem(title: title, action: #selector(Target.toggleFlag(_:)), keyEquivalent: ""); mi.target = t
         mi.representedObject = kp; mi.state = monitor[keyPath: kp] ? .on : .off; menu.addItem(mi)
+    }
+    menu.addItem(.separator())
+    for (title, sel) in [("Слова-винятки…", #selector(Target.openExceptions)), ("Примусовий переклад…", #selector(Target.openForce))] {
+        let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; menu.addItem(mi)
     }
     menu.addItem(.separator())
     let q = NSMenuItem(title: "Вийти", action: #selector(Target.quit), keyEquivalent: "q"); q.target = t; menu.addItem(q)

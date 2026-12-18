@@ -41,7 +41,18 @@ final class Monitor {
     private(set) var seen = 0
     private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, tail: 0, comma: 0)
 
-    init(detector: Detector, layouts: Layouts) { det = detector; lay = layouts }
+    /// Слова-винятки й примусовий переклад (локальні файли, як exceptions.txt і force.txt у Windows).
+    let exceptions: WordList, force: WordList
+    /// Скасування автовиправлення подвійним Shift додає слово у винятки (як `UndoAddsException` у Windows).
+    /// За замовчуванням ВИМКНЕНО: цей прототип за задумом не пише набраний текст на диск, тож це свідомий вибір користувача.
+    var undoAddsException = false
+    private var autoOriginal: String?        // що було набрано до автовиправлення (для винятку при скасуванні)
+
+    init(detector: Detector, layouts: Layouts, dataDir: URL = WordList.defaultDir) {
+        det = detector; lay = layouts
+        exceptions = WordList(dir: dataDir, file: "exceptions.txt", header: WordList.exceptionsHeader)
+        force = WordList(dir: dataDir, file: "force.txt", header: WordList.forceHeader)
+    }
 
     // MARK: tap
 
@@ -60,7 +71,7 @@ final class Monitor {
         return true
     }
 
-    func reset() { recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
+    func reset() { autoOriginal = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
     func resetAll() { reset(); recent.removeAll() }
 
     private func handle(_ type: CGEventType, _ ev: CGEvent) {
@@ -155,7 +166,7 @@ final class Monitor {
         guard autoMode, earlySwitch, !earlyDone, !noAuto, !hasLate, trailing == 0, keys.count >= 4, lay.ready, !keys.contains(where: { $0.caps != capsOn }),
               let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return nil }
         let alt = cur.id == ua.id ? en : ua
-        guard let ct = reading(cur), let at = reading(alt), det.shouldSwitchEarly(ct, at, curIsUa: cur.isUa) else { return nil }
+        guard let ct = reading(cur), let at = reading(alt), !exceptions.blocks(ct), det.shouldSwitchEarly(ct, at, curIsUa: cur.isUa) else { return nil }
         return (cur, alt, ct, at)
     }
 
@@ -169,7 +180,7 @@ final class Monitor {
             guard let r = earlyReady() else { return }
             let from = r.cur.id
             if replace(with: r.at, layout: r.alt, auto: true) {
-                earlyDone = true; autoLayout = true; lagFrom = from; lagUntil = ProcessInfo.processInfo.systemUptime + Self.lagWindow
+                earlyDone = true; autoLayout = true; autoOriginal = r.ct.lowercased(); lagFrom = from; lagUntil = ProcessInfo.processInfo.systemUptime + Self.lagWindow
             }
         }
     }
@@ -215,11 +226,12 @@ final class Monitor {
             else { schedule { self.tryComma() } }
             return
         }
+        let excepted = exceptions.blocks(ct) // слово-виняток: розкладку й регістр не чіпаємо, але велику літеру, апостроф і кому — так
         if Rules.looksLikeSecret(ct) { return } // «Qwe12rty», «p@ss»
         let (cu, ce) = context()
         let isUa = cur.isUa
         // «D;t» — це «Вже» в іншій розкладці, а не два слова через крапку з комою
-        let wholeAlt = at.allSatisfy(Rules.isWordChar) && det.shouldConvert(ct, at, curIsUa: isUa, ctxUa: cu, ctxEn: ce)
+        let wholeAlt = !excepted && at.allSatisfy(Rules.isWordChar) && det.shouldConvert(ct, at, curIsUa: isUa, ctxUa: cu, ctxEn: ce)
         if !wholeAlt, spaceAfterPunct, let sp = Rules.splitAtPunct(ct), det.isKnownWord(sp.left, isUa: isUa), det.isKnownWord(sp.right, isUa: isUa) {
             let f = sp.left + String(sp.punct) + " " + sp.right // «Привіт,як» → «Привіт, як»
             schedule { if self.replace(with: f, layout: nil, auto: true) { self.commaDone = true } }
@@ -231,11 +243,14 @@ final class Monitor {
         // увімкненого посеред слова («п» без Caps, «РИВІТ» з Caps): на macOS Shift+Caps дає ВЕЛИКУ літеру, тож пРИВІТ виникає саме так.
 
         var fix = Fix.none
-        if fixCaps && capsOn && (Rules.isCapsPattern(ct) || Rules.isCapsPattern(at)) { fix = .caps }
+        if excepted { }
+        else if fixCaps && capsOn && (Rules.isCapsPattern(ct) || Rules.isCapsPattern(at)) { fix = .caps }
         else if fixTwoCaps && (Rules.isTwoCapsPattern(ct) || Rules.isTwoCapsPattern(at)) { fix = .twoCaps }
         let fk = Self.flipped(keys, fix)
         let ctF = reading(cur, fk) ?? ct, atF = reading(alt, fk) ?? at
-        let layout = det.shouldConvert(ctF, atF, curIsUa: isUa, ctxUa: cu, ctxEn: ce)
+        // Примусовий переклад: у списку є те, що вийде («gta»), або те, що набрано кирилицею («пеф»); виняток сильніший
+        let forced = !excepted && (force.contains(atF) || Rules.typedForced(cur: ctF, alt: atF, curIsUa: isUa, curListed: force.contains(ctF), curKnownUa: det.isKnownWord(ctF, isUa: true)))
+        let layout = !excepted && (forced || det.shouldConvert(ctF, atF, curIsUa: isUa, ctxUa: cu, ctxEn: ce))
         if !layout && fix == .twoCaps && !det.isKnownWord(ctF, isUa: isUa) { fix = .none }
         if fix == .none && wantsSentenceCap(layout ? at : ct) { fix = .sentence }
         if !layout && fix == .none {
@@ -261,9 +276,11 @@ final class Monitor {
         guard let l = target ?? shown else { return }
         let fk = Self.flipped(keys, fix)
         guard let t = reading(l, fk) else { return }
+        let orig = shown.flatMap { reading($0) }?.lowercased() // що було набрано: для винятку при скасуванні
         let before = keys
         keys = fk
         if replace(with: t, layout: target, auto: true) {
+            if target != nil || fix != .sentence { autoOriginal = orig } // лише велика літера на початку речення у винятки не потрапляє
             autoFix = fix; if target != nil { autoLayout = true } // після раннього виправлення мова вже змінена автоматикою
             if fix == .caps { turnCapsOff() }
         } else if !keys.isEmpty { keys = before }
@@ -329,13 +346,21 @@ final class Monitor {
         if autoFix != .none { // як RevertAuto у Windows: спершу повертаємо регістр, який виправила автоматика
             keys = Self.flipped(keys, autoFix); autoFix = .none
             if !autoLayout { // автоматика змінила лише регістр — подвійний Shift скасовує саме його
-                if let t = reading(cur), replace(with: t, layout: nil, auto: false) { noAuto = true }
+                if let t = reading(cur), replace(with: t, layout: nil, auto: false) { noAuto = true; learnException() }
                 return
             }
         }
         let target = cur.id == ua.id ? en : ua
         guard let t = reading(target) else { return }
-        if replace(with: t, layout: target, auto: false) { noAuto = true; earlyDone = false; autoLayout = false } // ручний вибір людини: авто це слово більше не чіпає
+        if replace(with: t, layout: target, auto: false) { noAuto = true; earlyDone = false; autoLayout = false; learnException() } // ручний вибір людини: авто це слово більше не чіпає
+    }
+
+    /// Скасування автовиправлення людиною: слово більше не виправляти (`RevertAuto` у Windows), якщо це дозволено.
+    private func learnException() {
+        defer { autoOriginal = nil }
+        guard undoAddsException, let o = autoOriginal else { return }
+        exceptions.add(o)
+        if verbose { log("Скасовано автовиправлення, слово додано у винятки") } // самого слова в журнал не пишемо
     }
 
     // MARK: заміна тексту синтетичними подіями
