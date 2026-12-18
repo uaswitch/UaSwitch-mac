@@ -1,17 +1,22 @@
 import Foundation
 import Compression
 
-/// Читає ті самі словники `src/*.txt.gz`, що й Windows-версія (без змін, один рядок = одне слово/ключ).
+/// Читає п'ять спільних словників `*.txt.gz` (ті самі файли, що й у Windows-версії, без змін; один рядок = одне слово/ключ).
 enum Dictionaries {
-    /// Шукає каталог зі словниками: $UASWITCH_DICT → поруч із програмою (Resources) → `src/` репозиторію.
+    /// Шукає каталог зі словниками: $UASWITCH_DICT → ресурси пакета поруч із програмою → Resources застосунку → каталог у вихідниках.
+    /// Від жодного зовнішнього репозиторію чи старого каталогу не залежить.
     static func directory() -> URL? {
         let fm = FileManager.default
         var candidates: [URL] = []
         if let env = ProcessInfo.processInfo.environment["UASWITCH_DICT"] { candidates.append(URL(fileURLWithPath: env)) }
+        // SwiftPM кладе ресурси в «<пакет>_<ціль>.bundle» поруч зі зібраною програмою
+        if let exe = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent() {
+            candidates.append(exe.appendingPathComponent("uaswitch-mac_uaswitch-mac.bundle/Dictionaries"))
+        }
+        candidates.append(Bundle.main.resourceURL?.appendingPathComponent("Dictionaries") ?? URL(fileURLWithPath: "/nonexistent"))
         candidates.append(Bundle.main.resourceURL ?? URL(fileURLWithPath: "/nonexistent"))
-        // .../macos-prototype/Sources/uaswitch-mac/Dictionaries.swift → .../src
-        candidates.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("src"))
+        // .../Sources/uaswitch-mac/Dictionaries.swift → .../Sources/uaswitch-mac/Dictionaries (запуск з вихідників)
+        candidates.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Dictionaries"))
         return candidates.first { fm.fileExists(atPath: $0.appendingPathComponent("uk.txt.gz").path) }
     }
 

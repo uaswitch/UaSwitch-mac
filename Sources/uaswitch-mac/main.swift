@@ -7,7 +7,7 @@ let detector = Detector(), layouts = Layouts()
 
 func loadModel() -> Bool {
     let t0 = Date()
-    guard detector.load() else { log("Немає словників (UASWITCH_DICT або ../src/uk.txt.gz)"); return false }
+    guard detector.load() else { log("Немає словників (UASWITCH_DICT або Sources/uaswitch-mac/Dictionaries)"); return false }
     layouts.refresh()
     log("Словники: UA \(detector.ua.rank.count), EN \(detector.en.rank.count), \(Int(Date().timeIntervalSince(t0) * 1000)) мс; розкладки: UA=\(layouts.ua?.id ?? "—") EN=\(layouts.en?.id ?? "—")")
     return layouts.ready

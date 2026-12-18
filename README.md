@@ -1,11 +1,10 @@
 # UaSwitch для macOS — прототип (Proof of Concept)
 
-Локальний прототип для оцінки порту. **Не реліз, не PR, Windows-код не змінено.** Каталог `macos-prototype/` самодостатній.
+Прототип порту [UaSwitch](https://github.com/uaswitch/UaSwitch) на macOS. **Не реліз.** Репозиторій самодостатній: Windows-код тут немає, словники лежать у `Sources/uaswitch-mac/Dictionaries/`.
 
 ## Запуск
 
 ```bash
-cd macos-prototype
 swift build -c release                      # ~20 с, лише Command Line Tools, без залежностей
 .build/release/uaswitch-mac --selftest      # словники, детектор, таблиці розкладок (без дозволів)
 .build/release/uaswitch-mac --status        # який дозвіл видано
@@ -13,7 +12,7 @@ swift build -c release                      # ~20 с, лише Command Line Tool
 .build/release/uaswitch-mac                 # меню-бар: індикатор UA/EN, Автовиправлення, Пауза, Вийти
 ```
 
-Словники беруться з `../src/*.txt.gz` (або `$UASWITCH_DICT`) — **ті самі файли, що й у Windows-версії, без змін**.
+Словники (`uk/en/ru/apo/g.txt.gz`) — **ті самі п'ять файлів, що й у Windows-версії, без змін**; їх SwiftPM збирає як ресурси поруч із програмою. Інший каталог можна вказати в `$UASWITCH_DICT`. Ліцензії й авторство — у [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 Потрібні штатні дозволи: **Моніторинг введення** (слухати натискання) та **Універсальний доступ** (надсилати виправлення, читати роль поля). Інших немає.
 
 ## Що в прототипі
