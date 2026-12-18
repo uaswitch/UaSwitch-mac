@@ -652,6 +652,55 @@ func runE2E(_ m: Monitor) {
         cur = restart(cur)
         freshOn(cur, us); cur.replacements.setAll([("cgc", "дякую")]); type("ghbdsn cgc "); pump(0.9)
         expect("повторне ввімкнення автовиправлення й автозаміни: обидва працюють", tv.string, "привіт дякую ", layout: ua)
+        // 20. Програми-виключення (IsExcludedApp): вводимо лише у власне вікно тесту, «активну програму» підміняємо через frontBundleID.
+        // Ізольований домен, справжні налаштування не чіпаємо; після кожного «перезапуску» підміну ставимо заново.
+        let okApp = "test.allowed.app", exApp = "test.excluded.app"
+        var fakeFront: String? = okApp
+        func useFake(_ mon: Monitor) { mon.frontBundleID = { fakeFront } }
+        defaultsOn(cur); cur.excluded = ExcludedApps(); cur.excluded.set(exApp, excluded: true); store.reset(); store.save(from: cur)
+        cur = restart(cur); useFake(cur)
+        expect("виключення: список збережено й відновлено після перезапуску", String(cur.excluded.contains(exApp)) + String(cur.excluded.contains("com.apple.Terminal")), "truetrue")
+        // 20.1 дозволена програма
+        fakeFront = okApp; freshOn(cur, us); type("ghbdsn "); pump(0.7)
+        expect("виключення: у дозволеній програмі автовиправлення працює", tv.string, "привіт ", layout: ua)
+        // 20.2 виключена програма: ні автовиправлення, ні раннього, ні автозаміни, ні подвійного Shift
+        fakeFront = exApp; cur.frontAppChanged(); freshOn(cur, us); type("ghbdsn "); pump(0.7)
+        expect("виключення: у виключеній програмі слово не виправляється", tv.string, "ghbdsn ", layout: us)
+        freshOn(cur, us); type("ghbdsn"); pump(0.6)
+        expect("виключення: у виключеній програмі раннє виправлення мовчить", tv.string, "ghbdsn", layout: us)
+        freshOn(cur, ua); cur.replacements.setAll([("спс", "дякую")]); typeUa("спс "); pump(0.7)
+        expect("виключення: у виключеній програмі автозаміна не діє", tv.string, "спс ", layout: ua)
+        freshOn(cur, us); type("ghbdsn"); pump(0.2); shiftTap(); shiftTap(); pump(0.5)
+        expect("виключення: у виключеній програмі подвійний Shift не діє", tv.string, "ghbdsn", layout: us)
+        // 20.3 перехід посеред слова: дозволена → виключена → дозволена
+        fakeFront = okApp; cur.frontAppChanged(); freshOn(cur, us); type("ghb"); pump(0.1)
+        fakeFront = exApp; cur.frontAppChanged(); type("dsn "); pump(0.7)
+        expect("виключення: слово, що почалось у дозволеній програмі, у виключеній не чіпається", tv.string, "ghbdsn ", layout: us)
+        fakeFront = okApp; cur.frontAppChanged(); type("ghbdsn "); pump(0.7)
+        expect("виключення: після повернення в дозволену працює лише нове слово", tv.string, "ghbdsn привіт ", layout: ua)
+        // 20.4 відкладена заміна не потрапляє у виключену програму: HID «не мовчить», тож дія чекає; за цей час «змінюємо програму»
+        let realIdle = cur.hidIdle
+        fakeFront = okApp; cur.frontAppChanged(); freshOn(cur, us); cur.hidIdle = { 0.0 }
+        type("ghbdsn "); pump(0.1)
+        fakeFront = exApp; cur.frontAppChanged(); cur.hidIdle = realIdle; pump(0.7)
+        expect("виключення: відкладена заміна після переходу у виключену програму не виконується", tv.string, "ghbdsn ", layout: us)
+        fakeFront = okApp; cur.frontAppChanged(); freshOn(cur, us); cur.hidIdle = { 0.0 }
+        type("ghbdsn "); pump(0.1); cur.hidIdle = realIdle; pump(0.7)
+        expect("виключення (контроль): без переходу та сама відкладена заміна виконується", tv.string, "привіт ", layout: ua)
+        // 20.5 видалення зі списку (пункт меню) → збереження → перезапуск
+        cur.excluded.set(exApp, excluded: false); store.save(from: cur)
+        cur = restart(cur); useFake(cur); fakeFront = exApp
+        expect("виключення: видалення зі списку збережено", String(cur.excluded.contains(exApp)), "false")
+        freshOn(cur, us); type("ghbdsn "); pump(0.7)
+        expect("виключення: після видалення зі списку програма знову обробляється", tv.string, "привіт ", layout: ua)
+        // 20.6 додавання поточної програми (пункт меню) без перезапуску: діє одразу
+        cur.excluded.set(exApp, excluded: true); cur.resetAll(); store.save(from: cur)
+        freshOn(cur, us); type("ghbdsn "); pump(0.7)
+        expect("виключення: щойно додана програма одразу не виправляється", tv.string, "ghbdsn ", layout: us)
+        // 20.7 скидання до стандартного списку
+        cur.excluded = ExcludedApps(); store.save(from: cur)
+        cur = restart(cur); useFake(cur)
+        expect("виключення: скидання до стандартного списку збережено", String(cur.excluded == ExcludedApps()) + String(cur.excluded.contains(exApp)), "truefalse")
         cur.paused = true; cur.resetAll()
         ud.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist"))

@@ -270,7 +270,7 @@ func runSelfTest() -> Bool {
     for i in SettingsStore.items { m0[keyPath: i.path] = i.inverted ? true : false }
     store.save(from: m0)
     let m1 = fresh()
-    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 12 && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException)
+    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 13 /* 12 перемикачів + список виключень */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException)
     check("налаштування: «Enabled» у сховищі — протилежне до паузи (як у Windows)", ud.object(forKey: "Enabled") as? Bool == false && ud.object(forKey: "AutoMode") as? Bool == false)
     // один перемикач
     m1.autoReplace = true; store.save(from: m1)
@@ -438,6 +438,128 @@ func runSelfTest() -> Bool {
         m7.autoReplace = false; m7.autoMode = false
         m7.primeWord(codes: btw, layout: en); m7.handle(.keyDown, space())
         check("регресія: вимкнена автозаміна — без заміни", got7().isEmpty)
+    }
+    // 15. Програми-виключення (IsExcludedApp у Windows → bundle id): список, збереження, поведінка Monitor без жодного вводу
+    do {
+        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        // а) список: розбір, регістр, розділювачі, дублікати, стандартні значення
+        let p1 = ExcludedApps.parse(" Com.Apple.Terminal ; org.x.A,,org.x.a , b.c ")
+        check("виключення: розбір «,» і «;», обрізання пробілів, дублікати без урахування регістру", p1.list == ["Com.Apple.Terminal", "org.x.A", "b.c"], "\(p1.list)")
+        check("виключення: порівняння без урахування регістру", p1.contains("com.apple.terminal") && p1.contains("ORG.X.A") && !p1.contains("org.x.b"))
+        check("виключення: невідома програма (без bundle id) не виключена", !p1.contains(nil) && !p1.contains(""))
+        check("виключення: порожній рядок — порожній список", ExcludedApps.parse("").list.isEmpty && ExcludedApps.parse(" , ; ").list.isEmpty)
+        var p2 = ExcludedApps(); let n0 = p2.list.count
+        p2.set("com.example.Some", excluded: true); p2.set("COM.EXAMPLE.SOME", excluded: true)
+        check("виключення: додавання без дублікатів", p2.list.count == n0 + 1 && p2.contains("com.example.some"))
+        p2.set("COM.example.some", excluded: false)
+        check("виключення: прибирання без урахування регістру", p2.list.count == n0 && !p2.contains("com.example.some"))
+        let std = ExcludedApps()
+        check("виключення: стандартний список — термінали, менеджери паролів, віддалений стіл, VM; без дублікатів",
+              ["com.apple.Terminal", "com.googlecode.iterm2", "org.keepassxc.keepassxc", "com.1password.1password", "com.bitwarden.desktop", "com.microsoft.rdc.macos", "com.parallels.desktop.console"].allSatisfy(std.contains)
+              && std.list.count == Set(std.list.map { $0.lowercased() }).count && std.list.allSatisfy { !$0.contains(",") && !$0.contains(";") && !$0.contains(" ") })
+        check("виключення: parse(joined) повертає той самий список", ExcludedApps.parse(std.joined) == std)
+
+        // б) збереження в ізольованому домені
+        let suite2 = "ua.uaswitch.mac.selftest-excl-\(ProcessInfo.processInfo.processIdentifier)"
+        let ud2 = UserDefaults(suiteName: suite2)!; ud2.removePersistentDomain(forName: suite2)
+        defer { ud2.removePersistentDomain(forName: suite2); try? FileManager.default.removeItem(atPath: NSHomeDirectory() + "/Library/Preferences/\(suite2).plist") }
+        let st = SettingsStore(defaults: ud2)
+        let mA = fresh()
+        check("виключення: без запису — стандартний список, нічого не застосовано", st.load(into: mA) == 0 && mA.excluded == ExcludedApps())
+        mA.excluded.set("com.example.Mine", excluded: true); mA.excluded.set("com.apple.Terminal", excluded: false)
+        st.save(from: mA)
+        let mB = fresh(); st.load(into: mB)
+        check("виключення: збереження й відновлення після «перезапуску»", mB.excluded == mA.excluded && mB.excluded.contains("com.example.mine") && !mB.excluded.contains("com.apple.Terminal"))
+        mA.excluded = ExcludedApps([]); st.save(from: mA)
+        let mC = fresh(); st.load(into: mC)
+        check("виключення: свідомо порожній список зберігається порожнім (не стандартним)", mC.excluded.list.isEmpty)
+        for bad: Any in [42, 3.5, ["a": 1], Data([1, 2]), [1, 2], true] { ud2.set(bad, forKey: SettingsStore.excludedKey)
+            let mD = fresh(); st.load(into: mD)
+            if mD.excluded != ExcludedApps() { check("виключення: пошкоджений запис → стандартний список", false, "\(bad)") }
+        }
+        check("виключення: пошкоджені записи (число, словник, дані, масив чисел, булів) → стандартний список", true)
+        ud2.set(["a.b.C", "d.e.f"], forKey: SettingsStore.excludedKey)
+        let mE = fresh(); st.load(into: mE)
+        check("виключення: масив рядків теж приймається", mE.excluded.list == ["a.b.C", "d.e.f"])
+        st.reset()
+        check("виключення: reset прибирає запис", ud2.object(forKey: SettingsStore.excludedKey) == nil)
+
+        // в) поведінка Monitor (без tap, без вводу): dryRun фіксує, що було б надруковано
+        if let en = layouts.en {
+            func space() -> CGEvent { CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)! }
+            func shiftEv(_ down: Bool) -> CGEvent { let e = CGEvent(source: nil)!; e.type = .flagsChanged; e.flags = down ? .maskShift : []; return e }
+            var front: String? = "com.example.allowed"
+            func make(_ idle: @escaping () -> Double = { 1.0 }) -> (Monitor, () -> [(Int, String)]) {
+                let m = fresh(); m.autoReplace = true; m.hidIdle = idle; m.frontBundleID = { front }
+                m.excluded = ExcludedApps(["com.example.excluded"])
+                m.replacements.setAll([(key: "btw", text: "by the way")])
+                var got: [(Int, String)] = []
+                m.dryRun = { got.append(($0, $1)) }
+                return (m, { got })
+            }
+            let btw: [UInt16] = [11, 17, 13]
+            // дозволена програма: працює як раніше
+            front = "com.example.allowed"
+            let (a, ga) = make(); a.primeWord(codes: btw, layout: en); a.handle(.keyDown, space()); spin(0.05)
+            check("виключення: у дозволеній програмі автозамінa працює", ga().count == 1)
+            // виключена: ні автозаміни, ні автовиправлення
+            front = "com.example.excluded"
+            let (b, gb) = make(); b.primeWord(codes: btw, layout: en); b.handle(.keyDown, space()); spin(0.05)
+            check("виключення: у виключеній програмі автозаміна не спрацьовує", gb().isEmpty)
+            let (b2, gb2) = make(); b2.replacements.setAll([]); b2.primeWord(codes: [5, 4, 11, 2, 1, 45], layout: en); b2.handle(.keyDown, space()); spin(0.05)
+            check("виключення: у виключеній програмі автовиправлення розкладки не спрацьовує", gb2().isEmpty)
+            check("виключення: слово у виключеній програмі скинуто, лічильник пропусків росте", b.stats.skippedExcluded >= 1)
+            // регістр bundle id
+            front = "COM.Example.EXCLUDED"
+            let (b3, gb3) = make(); b3.primeWord(codes: btw, layout: en); b3.handle(.keyDown, space()); spin(0.05)
+            check("виключення: bundle id порівнюється без урахування регістру", gb3().isEmpty)
+            // програма без bundle id не виключена
+            front = nil
+            let (b4, gb4) = make(); b4.primeWord(codes: btw, layout: en); b4.handle(.keyDown, space()); spin(0.05)
+            check("виключення: програма без bundle id не виключена", gb4().count == 1)
+            // перехід дозволена → виключена до виконання відкладеної дії
+            front = "com.example.allowed"; var quiet = false
+            let (c, gc) = make { quiet ? 1.0 : 0.0 }
+            c.primeWord(codes: btw, layout: en); c.handle(.keyDown, space()); spin(0.03)
+            front = "com.example.excluded"; quiet = true; spin(0.1)
+            check("виключення: перехід у виключену програму до виконання скасовує відкладену заміну", gc().isEmpty)
+            // перехід назад: старе слово не повертається, нове працює
+            front = "com.example.allowed"; c.frontAppChanged(); spin(0.05)
+            check("виключення: після повернення в дозволену програму стара заміна не виконується", gc().isEmpty)
+            c.primeWord(codes: btw, layout: en); c.handle(.keyDown, space()); spin(0.05)
+            check("виключення: у дозволеній програмі нове слово знову замінюється", gc().count == 1)
+            // зміна програми скидає слово (і без виключень)
+            front = "com.example.allowed"; quiet = false
+            let (d, gd) = make { quiet ? 1.0 : 0.0 }
+            d.primeWord(codes: btw, layout: en); d.handle(.keyDown, space()); d.frontAppChanged(); quiet = true; spin(0.1)
+            check("виключення: зміна активної програми скидає слово й відкладену дію", gd().isEmpty)
+            // подвійний Shift (ручне виправлення)
+            front = "com.example.excluded"
+            let (e, ge) = make(); e.primeWord(codes: btw, layout: en)
+            for d in [true, false, true, false] { e.handle(.flagsChanged, shiftEv(d)) }
+            spin(0.05)
+            check("виключення: подвійний Shift у виключеній програмі нічого не робить", ge().isEmpty)
+            front = "com.example.allowed"
+            let (f, gf) = make(); f.primeWord(codes: btw, layout: en)
+            for d in [true, false, true, false] { f.handle(.flagsChanged, shiftEv(d)) }
+            spin(0.05)
+            check("виключення: подвійний Shift у дозволеній програмі виправляє слово", gf().count == 1)
+            // manualConvert напряму
+            front = "com.example.excluded"
+            let (g, gg) = make(); g.primeWord(codes: btw, layout: en); g.manualConvert()
+            check("виключення: ручне виправлення у виключеній програмі заблоковане", gg().isEmpty)
+            // зміна списку на льоту: прибрали з виключень — працює
+            front = "com.example.excluded"
+            let (h, gh) = make(); h.excluded.set("com.example.excluded", excluded: false)
+            h.primeWord(codes: btw, layout: en); h.handle(.keyDown, space()); spin(0.05)
+            check("виключення: після видалення зі списку програма знову обробляється", gh().count == 1)
+            // зміна програми під час очікування тиші не дає запису навіть на останній перевірці (canWrite)
+            front = "com.example.allowed"
+            let (k, gk) = make(); k.primeWord(codes: btw, layout: en); k.handle(.keyDown, space())
+            front = "com.example.excluded"; spin(0.05)
+            check("виключення: перехід між «пробіл» і підтвердженням тиші (2 мс) — запису немає", gk().isEmpty)
+            front = nil
+        }
     }
     print("\(total - fail)/\(total) пройдено")
     return fail == 0

@@ -42,9 +42,46 @@ app.run()
 /// Оновити значок меню-бару після зміни паузи з меню.
 var onPauseChanged: (() -> Void)?
 
-final class Target: NSObject {
+final class Target: NSObject, NSMenuDelegate {
     let monitor: Monitor
     init(_ m: Monitor) { monitor = m }
+    // Програми-виключення (меню): остання активна програма, відмінна від самої UaSwitch (як `_lastApp` у Windows)
+    var lastApp: NSRunningApplication?
+    let excludeItem = NSMenuItem(title: "Не виправляти в цій програмі", action: nil, keyEquivalent: "")
+    let excludedListItem = NSMenuItem(title: "Програми-винятки", action: nil, keyEquivalent: "")
+    private func isOwn(_ a: NSRunningApplication) -> Bool { a.processIdentifier == ProcessInfo.processInfo.processIdentifier }
+    func noteActivated(_ a: NSRunningApplication?) { if let a, !isOwn(a), a.bundleIdentifier != nil { lastApp = a } }
+    private func appName(_ id: String) -> String? {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
+    }
+    func menuWillOpen(_ menu: NSMenu) {
+        // Меню статус-рядка не активує UaSwitch: активною лишається програма, в якій людина друкувала
+        if let f = NSWorkspace.shared.frontmostApplication { noteActivated(f) }
+        if let a = lastApp, let id = a.bundleIdentifier {
+            excludeItem.title = "Не виправляти в «\(a.localizedName ?? id)»"; excludeItem.isEnabled = true
+            excludeItem.state = monitor.excluded.contains(id) ? .on : .off
+        } else { excludeItem.title = "Не виправляти в цій програмі"; excludeItem.isEnabled = false; excludeItem.state = .off }
+        let sub = NSMenu(); sub.autoenablesItems = false
+        for id in monitor.excluded.list {
+            let mi = NSMenuItem(title: appName(id).map { "\($0) (\(id))" } ?? id, action: #selector(removeExcluded(_:)), keyEquivalent: "")
+            mi.target = self; mi.representedObject = id; mi.state = .on; sub.addItem(mi)
+        }
+        if monitor.excluded.list.isEmpty { let e = NSMenuItem(title: "(список порожній)", action: nil, keyEquivalent: ""); e.isEnabled = false; sub.addItem(e) }
+        sub.addItem(.separator())
+        let r = NSMenuItem(title: "Скинути до стандартного списку", action: #selector(resetExcluded), keyEquivalent: ""); r.target = self; sub.addItem(r)
+        excludedListItem.submenu = sub
+        excludedListItem.title = "Програми-винятки (\(monitor.excluded.list.count))"
+    }
+    private func excludedChanged() { monitor.resetAll(); settings.save(from: monitor); onPauseChanged?() }
+    @objc func toggleExcludeApp(_ s: NSMenuItem) {
+        guard let id = lastApp?.bundleIdentifier else { return }
+        monitor.excluded.set(id, excluded: !monitor.excluded.contains(id)); excludedChanged()
+    }
+    @objc func removeExcluded(_ s: NSMenuItem) {
+        guard let id = s.representedObject as? String else { return }
+        monitor.excluded.set(id, excluded: false); excludedChanged()
+    }
+    @objc func resetExcluded() { monitor.excluded = ExcludedApps(); excludedChanged() }
     @objc func toggleAuto(_ s: NSMenuItem) { monitor.autoMode.toggle(); s.state = monitor.autoMode ? .on : .off; settings.save(from: monitor) }
     @objc func toggleEarly(_ s: NSMenuItem) { monitor.earlySwitch.toggle(); s.state = monitor.earlySwitch ? .on : .off; settings.save(from: monitor) }
     @objc func togglePause(_ s: NSMenuItem) { monitor.paused.toggle(); monitor.resetAll(); s.state = monitor.paused ? .on : .off; settings.save(from: monitor); onPauseChanged?() }
@@ -71,7 +108,8 @@ func runMenuBar(_ monitor: Monitor) {
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let refresh = {
         let c = layouts.current()
-        item.button?.title = monitor.paused ? "⏸" : (c?.isUa == true ? "UA" : (c?.id == layouts.en?.id ? "EN" : "··"))
+        let base = c?.isUa == true ? "UA" : (c?.id == layouts.en?.id ? "EN" : "··")
+        item.button?.title = monitor.paused ? "⏸" : (monitor.isExcludedNow() ? base + "×" : base) // × — активна програма з виключень
     }
     let menu = NSMenu()
     let t = Target(monitor)
@@ -88,18 +126,28 @@ func runMenuBar(_ monitor: Monitor) {
         mi.representedObject = kp; mi.state = monitor[keyPath: kp] ? .on : .off; menu.addItem(mi)
     }
     menu.addItem(.separator())
+    t.excludeItem.action = #selector(Target.toggleExcludeApp(_:)); t.excludeItem.target = t
+    menu.addItem(t.excludeItem); menu.addItem(t.excludedListItem)
+    menu.addItem(.separator())
     for (title, sel) in [("Слова-винятки…", #selector(Target.openExceptions)), ("Примусовий переклад…", #selector(Target.openForce)), ("Автозаміна…", #selector(Target.openReplacements))] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; menu.addItem(mi)
     }
     menu.addItem(.separator())
     let q = NSMenuItem(title: "Вийти", action: #selector(Target.quit), keyEquivalent: "q"); q.target = t; menu.addItem(q)
+    menu.delegate = t
     item.menu = menu
+    t.noteActivated(NSWorkspace.shared.frontmostApplication)
     refresh()
     onPauseChanged = refresh
     DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { _ in
         layouts.refresh(); refresh()
     }
-    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in monitor.resetAll() }
+    // Змінилась активна програма: слово й відкладені дії скидаються, щоб заміна не потрапила в чужу (зокрема виключену) програму
+    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
+        monitor.frontAppChanged()
+        t.noteActivated(n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+        refresh()
+    }
     log("UaSwitch-mac запущено. \(permissions())")
     withExtendedLifetime(t) {}
     objc_setAssociatedObject(app, "t", t, .OBJC_ASSOCIATION_RETAIN)

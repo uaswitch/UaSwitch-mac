@@ -18,6 +18,14 @@ final class Monitor {
     var autoReplace = true
     /// Перше слово після ручної зміни розкладки не перекладається автоматично (`RespectManual` у Windows, за замовчуванням увімкнено)
     var respectManual = true
+    /// Програми-виключення (bundle id): там нічого не збираємо й не виправляємо (`IsExcludedApp` у Windows)
+    var excluded = ExcludedApps()
+    /// Bundle id активної програми. У тестах підміняється (E2E не вводить у сторонні застосунки).
+    var frontBundleID: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
+    /// Чи активна зараз програма з виключень. Перевіряється на кожній клавіші, перед кожним записом і перед виконанням відкладеної дії.
+    func isExcludedNow() -> Bool { excluded.contains(frontBundleID()) }
+    /// Змінилась активна програма (сповіщення системи): слово, відкладені дії й історія мов скидаються.
+    func frontAppChanged() { resetAll() }
     var onCorrected: ((_ auto: Bool) -> Void)?
     var verbose = false
 
@@ -54,7 +62,7 @@ final class Monitor {
     // Подвійний Shift
     private var shiftDownAt = 0.0, lastTapAt = 0.0, otherKey = false, shiftIsDown = false
     private(set) var seen = 0
-    private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, tail: 0, comma: 0, undone: 0, replaced: 0)
+    private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, skippedExcluded: 0, tail: 0, comma: 0, undone: 0, replaced: 0)
 
     /// Слова-винятки й примусовий переклад (локальні файли, як exceptions.txt і force.txt у Windows).
     let exceptions: WordList, force: WordList
@@ -152,6 +160,7 @@ final class Monitor {
         if type == .leftMouseDown || type == .rightMouseDown { reset(); return }
         if type == .flagsChanged { handleFlags(ev); return }
         guard type == .keyDown, !paused else { return }
+        if isExcludedNow() { reset(); stats.skippedExcluded += 1; return } // програма-виняток: слова не збираємо, нічого не чіпаємо
         seen += 1; generation &+= 1 // нова клавіша: усі відкладені дії попереднього стану втрачають чинність
         otherKey = true; lastTapAt = 0
         if let tr = trace {
@@ -215,6 +224,7 @@ final class Monitor {
 
     private func handleFlags(_ ev: CGEvent) {
         let down = ev.flags.contains(.maskShift)
+        if isExcludedNow() { lastTapAt = 0; shiftIsDown = down; return } // у виключених програмах подвійний Shift не діє
         let now = ProcessInfo.processInfo.systemUptime
         let others = ev.flags.intersection([.maskCommand, .maskControl, .maskAlternate])
         if down && !shiftIsDown { shiftDownAt = now; otherKey = !others.isEmpty }
@@ -297,7 +307,7 @@ final class Monitor {
     func afterQuiet(_ quiet: Double, gen: Int? = nil, state: (keys: Int, trailing: Int)? = nil, waited: Double = 0, confirm: Bool = false, _ act: @escaping () -> Void) {
         let g = gen ?? generation, st = state ?? (keys.count, trailing)
         // покоління, пауза й стан слова мають збігатися з моментом планування — і зараз, і при підтвердженні
-        guard g == generation, !paused, st == (keys.count, trailing) else { return }
+        guard g == generation, !paused, st == (keys.count, trailing), !isExcludedNow() else { return }
         let since = hidIdle()
         if since >= quiet {
             // HID-годинник оновлюється за долі мілісекунди після відправки клавіші: першу «тишу» підтверджуємо ще раз через `confirmDelay`
@@ -487,6 +497,7 @@ final class Monitor {
 
     /// Захист перед будь-яким записом у чуже поле: Secure Input, поле пароля, той самий застосунок і елемент.
     private func canWrite() -> Bool {
+        if isExcludedNow() { reset(); stats.skippedExcluded += 1; return false } // програма-виняток: ніколи нічого не пишемо
         if dryRun != nil { return true } // тест: нічого не пишемо в систему
         guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return false }
         guard focusUnchanged() else { reset(); return false }
@@ -497,6 +508,7 @@ final class Monitor {
 
     func manualConvert() {
         undo = nil
+        if isExcludedNow() { reset(); return }
         guard lay.ready, !keys.isEmpty, !blocked, !paused, let cur = shown, let ua = lay.ua, let en = lay.en else {
             if verbose { log("manual: немає щойно набраного слова (виправлення виділеного не входить у прототип)") }
             return

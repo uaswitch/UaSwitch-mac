@@ -46,10 +46,24 @@ final class SettingsStore {
         }
     }
 
+    /// Ключ списку програм-виключень: як `ExcludedApps` у Settings.cs, але значення — bundle id через кому.
+    static let excludedKey = "ExcludedApps"
+
+    /// Збережений список виключень або nil (немає запису чи він пошкоджений): тоді діє стандартний.
+    /// Порожній рядок — свідомо порожній список. Масив рядків теж приймаємо (`defaults write -array`).
+    private func storedExcluded() -> ExcludedApps? {
+        switch defaults.object(forKey: Self.excludedKey) {
+        case let s as String: return ExcludedApps.parse(s)
+        case let a as [String]: return ExcludedApps(a)
+        default: return nil
+        }
+    }
+
     /// Застосувати збережене до Monitor; усе, чого немає чи що пошкоджено, лишається стандартним.
     @discardableResult
     func load(into m: Monitor) -> Int {
         var applied = 0
+        if let e = storedExcluded() { m.excluded = e; applied += 1 } else { m.excluded = ExcludedApps() }
         for i in Self.items {
             let v = stored(i.key) ?? i.standard
             if stored(i.key) != nil { applied += 1 }
@@ -61,8 +75,9 @@ final class SettingsStore {
     /// Записати поточні значення всіх перемикачів.
     func save(from m: Monitor) {
         for i in Self.items { defaults.set(i.inverted ? !m[keyPath: i.path] : m[keyPath: i.path], forKey: i.key) }
+        defaults.set(m.excluded.joined, forKey: Self.excludedKey)
     }
 
     /// Прибрати всі записи (повернення до стандартних значень).
-    func reset() { for i in Self.items { defaults.removeObject(forKey: i.key) } }
+    func reset() { for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey) }
 }
