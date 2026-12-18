@@ -1,5 +1,6 @@
 import Carbon
 import Cocoa
+import IOKit
 
 /// Глобальний слухач клавіатури (CGEventTap) + виправлення слова.
 /// Приватність: текст нікуди не пишеться й не передається. У пам'яті живе лише код клавіш поточного слова
@@ -8,10 +9,12 @@ final class Monitor {
     static let magic: Int64 = 0x55615377 // «UaSw»: позначка власних синтетичних подій
     private let det: Detector, lay: Layouts
     var autoMode = true, earlySwitch = true, paused = false
+    // Окремі перемикачі, як у Windows (Settings.cs): ком, пробілів після пунктуації, Caps Lock, двох великих, великої літери на початку речення
+    var autoComma = true, spaceAfterPunct = true, fixCaps = true, fixTwoCaps = true, sentenceCaps = true
     var onCorrected: ((_ auto: Bool) -> Void)?
     var verbose = false
 
-    private struct Key { let code: UInt16; let shift: Bool; let caps: Bool; var late = false } // late: надруковано ще в старій розкладці (перемикання запізнилось)
+    private struct Key { let code: UInt16; var shift: Bool; var caps: Bool; var late = false } // late: надруковано ще в старій розкладці (перемикання запізнилось)
     private var keys: [Key] = []
     private var trailing = 0                 // пробіли після слова
     private var wordLayout: Layouts.Source?  // розкладка, в якій слово набирали
@@ -24,13 +27,19 @@ final class Monitor {
     private var lagFrom: String?, lagUntil = 0.0 // розкладка до раннього виправлення і до якого часу літери в ній вважаємо запізнілими
     private static let settle = 0.04, lagWindow = 0.5
     private var focus: (pid: pid_t, el: AXUIElement?)? // де почали слово: відкладена заміна не має потрапити в інше поле чи застосунок
+    private enum Fix { case none, caps, twoCaps, sentence } // CaseFix у Windows
+    private var recentWords: [String] = []   // попередні слова речення як на екрані (через один пробіл) — для ком і великої літери; не довше 8
+    private var screenText: String?          // як слово виглядає на екрані, якщо відрізняється від прочитання клавіш («м'ясо», «Привіт, як»)
+    private var commaDone = false            // у цьому слові кому чи пробіл уже вставлено
+    private var autoFix = Fix.none, autoLayout = false // що автоматика зробила зі словом: подвійний Shift скасовує саме це
+    private var capsOn = false               // Caps Lock за прапорами останньої події
     private var noAuto = false               // людина вже втрутилась у це слово (ручне перемикання) — авто його не чіпає
     private var recent: [Int8] = []          // 1 = укр., 2 = англ., 0 = кінець речення
     private var tap: CFMachPort?
     // Подвійний Shift
     private var shiftDownAt = 0.0, lastTapAt = 0.0, otherKey = false, shiftIsDown = false
     private(set) var seen = 0
-    private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, tail: 0)
+    private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, tail: 0, comma: 0)
 
     init(detector: Detector, layouts: Layouts) { det = detector; lay = layouts }
 
@@ -51,12 +60,13 @@ final class Monitor {
         return true
     }
 
-    func reset() { earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
+    func reset() { recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
     func resetAll() { reset(); recent.removeAll() }
 
     private func handle(_ type: CGEventType, _ ev: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return }
         if ev.getIntegerValueField(.eventSourceUserData) == Self.magic { return }
+        if type == .keyDown || type == .flagsChanged { capsOn = ev.flags.contains(.maskAlphaShift) }
         if type == .leftMouseDown || type == .rightMouseDown { reset(); return }
         if type == .flagsChanged { handleFlags(ev); return }
         guard type == .keyDown, !paused else { return }
@@ -72,7 +82,7 @@ final class Monitor {
 
         switch code {
         case 51: // Backspace
-            if trailing > 0 { trailing -= 1 } else if !keys.isEmpty { keys.removeLast(); shownCount = max(0, shownCount - 1) }
+            if trailing > 0 { trailing -= 1 } else if !keys.isEmpty { keys.removeLast(); shownCount = max(0, shownCount - 1); screenText = nil }
             if keys.isEmpty { reset() }
         case 49: // Пробіл
             if keys.isEmpty || blocked { reset(); return }
@@ -82,7 +92,13 @@ final class Monitor {
         case _ where Layouts.charKeys.contains(code):
             guard let cur = lay.current() else { reset(); return }
             var late = false
-            if trailing > 0 { flushTail(); pushHistory(); reset() }
+            if trailing > 0 {
+                flushTail(); pushHistory()
+                // Наступне слово через рівно один пробіл — речення триває: переносимо екранні слова (як `Recent` у Windows)
+                var carry = trailing == 1 ? recentWords + (onScreen() ?? "").split(separator: " ").map(String.init) : []
+                if carry.count > 8 { carry.removeFirst(carry.count - 8) }
+                reset(); recentWords = carry
+            }
             if keys.isEmpty {
                 wordLayout = cur; shown = cur
                 blocked = secureFieldFocused()
@@ -95,7 +111,7 @@ final class Monitor {
             if blocked { return }
             if keys.count >= 64 { reset(); return }
             keys.append(Key(code: code, shift: f.contains(.maskShift), caps: f.contains(.maskAlphaShift), late: late))
-            shownCount += 1
+            shownCount += 1; screenText = nil
             if late || hasLate { scheduleTail() } else if keys.count >= 4 { earlyCheck() }
         default: reset() // Enter, Tab, стрілки, Esc тощо — межа
         }
@@ -116,9 +132,9 @@ final class Monitor {
 
     // MARK: автоматика
 
-    private func reading(_ s: Layouts.Source) -> String? {
+    private func reading(_ s: Layouts.Source, _ ks: [Key]? = nil) -> String? {
         var out = ""
-        for k in keys { guard let c = lay.char(key: k.code, shift: k.shift, caps: k.caps, in: s) else { return nil }; out.append(c) }
+        for k in ks ?? keys { guard let c = lay.char(key: k.code, shift: k.shift, caps: k.caps, in: s) else { return nil }; out.append(c) }
         return out
     }
 
@@ -136,7 +152,7 @@ final class Monitor {
     }
 
     private func earlyReady() -> (cur: Layouts.Source, alt: Layouts.Source, ct: String, at: String)? {
-        guard autoMode, earlySwitch, !earlyDone, !noAuto, !hasLate, trailing == 0, keys.count >= 4, lay.ready,
+        guard autoMode, earlySwitch, !earlyDone, !noAuto, !hasLate, trailing == 0, keys.count >= 4, lay.ready, !keys.contains(where: { $0.caps != capsOn }),
               let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return nil }
         let alt = cur.id == ua.id ? en : ua
         guard let ct = reading(cur), let at = reading(alt), det.shouldSwitchEarly(ct, at, curIsUa: cur.isUa) else { return nil }
@@ -153,7 +169,7 @@ final class Monitor {
             guard let r = earlyReady() else { return }
             let from = r.cur.id
             if replace(with: r.at, layout: r.alt, auto: true) {
-                earlyDone = true; lagFrom = from; lagUntil = ProcessInfo.processInfo.systemUptime + Self.lagWindow
+                earlyDone = true; autoLayout = true; lagFrom = from; lagUntil = ProcessInfo.processInfo.systemUptime + Self.lagWindow
             }
         }
     }
@@ -168,8 +184,7 @@ final class Monitor {
     private func fixTail() {
         tailTimer?.invalidate()
         guard let first = keys.firstIndex(where: { $0.late }), let l = wordLayout else { return }
-        guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return }
-        guard focusUnchanged() else { reset(); return }
+        guard canWrite() else { return }
         var text = ""
         for k in keys[first...] {
             guard let c = lay.char(key: k.code, shift: k.shift, caps: k.caps, in: l) else { reset(); return }
@@ -178,24 +193,129 @@ final class Monitor {
         let src = CGEventSource(stateID: .privateState)
         for _ in 0..<(keys.count - first + trailing) { post(src, key: 51) }
         typeString(src, text + String(repeating: " ", count: trailing))
-        lay.select(l); shown = l
+        lay.select(l); shown = l; screenText = nil
         for i in first..<keys.count { keys[i].late = false }
         stats.tail += 1
         if verbose { log("tail: дописано \(keys.count - first) літ. після запізнілого перемикання") }
     }
 
+    /// Слово закінчилось пробілом: правила Windows `AutoCheckCore` у тому ж порядку. Саму дію виконуємо через `later`
+    /// (лише якщо за цей час нічого не набрано й слово не скасовано людиною).
     private func wordEnded() {
         guard autoMode, !noAuto, lay.ready, let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return }
         let alt = cur.id == ua.id ? en : ua
         guard let ct = reading(cur), let at = reading(alt) else { return }
-        let (cu, ce) = context()
-        if !earlyDone, det.shouldConvert(ct, at, curIsUa: cur.isUa, ctxUa: cu, ctxEn: ce) {
-            let n = keys.count // до виконання блоку користувач міг уже друкувати далі — тоді нічого не чіпаємо
-            later { if self.trailing == 1, self.keys.count == n { self.replace(with: at, layout: alt, auto: true) } }
-        } else if cur.isUa, let fixed = det.fixSpelling(ct, apo: "'", apostrophe: true, g: true) {
-            let n = keys.count
-            later { if self.trailing == 1, self.keys.count == n { self.replace(with: fixed, layout: nil, auto: true) } }
+        let n = keys.count // до виконання блоку користувач міг уже друкувати далі — тоді нічого не чіпаємо
+        func schedule(_ act: @escaping () -> Void) { later { if self.trailing == 1, self.keys.count == n, !self.noAuto { act() } } }
+        func spelling() -> String? { cur.isUa ? det.fixSpelling(ct, apo: "'", apostrophe: true, g: true) : nil }
+
+        if earlyDone { // уже виправлено на льоту: лишаються апостроф/ґ, велика літера на початку речення і кома
+            if let f = spelling() { schedule { self.replace(with: f, layout: nil, auto: true) } }
+            else if wantsSentenceCap(ct) { schedule { self.applyAuto(.sentence, nil) } }
+            else { schedule { self.tryComma() } }
+            return
         }
+        if Rules.looksLikeSecret(ct) { return } // «Qwe12rty», «p@ss»
+        let (cu, ce) = context()
+        let isUa = cur.isUa
+        // «D;t» — це «Вже» в іншій розкладці, а не два слова через крапку з комою
+        let wholeAlt = at.allSatisfy(Rules.isWordChar) && det.shouldConvert(ct, at, curIsUa: isUa, ctxUa: cu, ctxEn: ce)
+        if !wholeAlt, spaceAfterPunct, let sp = Rules.splitAtPunct(ct), det.isKnownWord(sp.left, isUa: isUa), det.isKnownWord(sp.right, isUa: isUa) {
+            let f = sp.left + String(sp.punct) + " " + sp.right // «Привіт,як» → «Привіт, як»
+            schedule { if self.replace(with: f, layout: nil, auto: true) { self.commaDone = true } }
+            return
+        }
+        if Rules.hasInnerPunct(ct) && !at.allSatisfy(Rules.isWordChar) || Rules.looksLikeFileOrDomain(ct) { schedule { self.tryComma() }; return }
+        // Стан Caps Lock розійшовся з тим, що було при наборі: регістр літер невідомий — слово пропускаємо
+        if keys.contains(where: { $0.caps != capsOn }) { return }
+
+        var fix = Fix.none
+        if fixCaps && capsOn && (Rules.isCapsPattern(ct) || Rules.isCapsPattern(at)) { fix = .caps }
+        else if fixTwoCaps && (Rules.isTwoCapsPattern(ct) || Rules.isTwoCapsPattern(at)) { fix = .twoCaps }
+        let fk = Self.flipped(keys, fix)
+        let ctF = reading(cur, fk) ?? ct, atF = reading(alt, fk) ?? at
+        let layout = det.shouldConvert(ctF, atF, curIsUa: isUa, ctxUa: cu, ctxEn: ce)
+        if !layout && fix == .twoCaps && !det.isKnownWord(ctF, isUa: isUa) { fix = .none }
+        if fix == .none && wantsSentenceCap(layout ? at : ct) { fix = .sentence }
+        if !layout && fix == .none {
+            if let f = spelling() { schedule { self.replace(with: f, layout: nil, auto: true) } } else { schedule { self.tryComma() } }
+            return
+        }
+        schedule { self.applyAuto(fix, layout ? alt : nil) }
+    }
+
+    private static func flipped(_ ks: [Key], _ fix: Fix) -> [Key] {
+        var k = ks
+        switch fix {
+        case .caps: for i in k.indices { k[i].caps.toggle() }
+        case .twoCaps: if k.count > 1 { k[1].shift.toggle() }
+        case .sentence: if !k.isEmpty { k[0].shift.toggle() }
+        case .none: break
+        }
+        return k
+    }
+
+    /// Виправлення регістру (і мови, якщо `target`): змінюємо модифікатори клавіш слова й друкуємо його заново.
+    private func applyAuto(_ fix: Fix, _ target: Layouts.Source?) {
+        guard let l = target ?? shown else { return }
+        let fk = Self.flipped(keys, fix)
+        guard let t = reading(l, fk) else { return }
+        let before = keys
+        keys = fk
+        if replace(with: t, layout: target, auto: true) {
+            autoFix = fix; if target != nil { autoLayout = true } // після раннього виправлення мова вже змінена автоматикою
+            if fix == .caps { turnCapsOff() }
+        } else if !keys.isEmpty { keys = before }
+    }
+
+    /// Кома перед підрядним (`CommaRules`): « слово » → «, слово ». Дописуємо через стирання хвоста, як `TryComma` у Windows.
+    @discardableResult
+    private func tryComma() -> Bool {
+        guard autoComma, !commaDone, trailing >= 1, let sh = shown, sh.isUa, let word = onScreen() else { return false }
+        let w = Rules.commaWhere(recentWords, word)
+        guard w >= 0, canWrite() else { return false }
+        let tail = (w == 1 ? recentWords[recentWords.count - 1] + " " : "") + word + String(repeating: " ", count: trailing)
+        let src = CGEventSource(stateID: .privateState)
+        for _ in 0..<(tail.count + 1) { post(src, key: 51) }
+        typeString(src, ", " + tail)
+        let target = recentWords.count - 1 - w // слово, після якого стала кома
+        if target >= 0 && target < recentWords.count { recentWords[target] += "," }
+        commaDone = true
+        stats.comma += 1
+        onCorrected?(true)
+        return true
+    }
+
+    private func onScreen() -> String? { screenText ?? shown.flatMap { reading($0) } }
+
+    // Програми з власною автозаміною: там велику літеру на початку речення ставить сама програма
+    private static let ownAutocorrect: Set<String> = ["com.microsoft.Word", "com.microsoft.Outlook", "com.microsoft.Powerpoint",
+                                                      "com.microsoft.onenote.mac", "com.microsoft.Excel", "org.libreoffice.script"]
+    private func wantsSentenceCap(_ text: String) -> Bool {
+        sentenceCaps && !capsOn && !(NSWorkspace.shared.frontmostApplication?.bundleIdentifier.map(Self.ownAutocorrect.contains) ?? false)
+            && Rules.wantsSentenceCap(text, recent: recentWords)
+    }
+
+    /// Вимкнути справжній Caps Lock (лише якщо він увімкнений: інакше натискання його б увімкнуло).
+    private func turnCapsOff() {
+        capsOn = false
+        let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass))
+        guard svc != 0 else { return }
+        defer { IOObjectRelease(svc) }
+        var conn: io_connect_t = 0
+        guard IOServiceOpen(svc, mach_task_self_, UInt32(kIOHIDParamConnectType), &conn) == KERN_SUCCESS else { return }
+        defer { IOServiceClose(conn) }
+        var on = false
+        if IOHIDGetModifierLockState(conn, Int32(kIOHIDCapsLockState), &on) == KERN_SUCCESS, on {
+            IOHIDSetModifierLockState(conn, Int32(kIOHIDCapsLockState), false)
+        }
+    }
+
+    /// Захист перед будь-яким записом у чуже поле: Secure Input, поле пароля, той самий застосунок і елемент.
+    private func canWrite() -> Bool {
+        guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return false }
+        guard focusUnchanged() else { reset(); return false }
+        return true
     }
 
     // MARK: ручне виправлення
@@ -205,24 +325,30 @@ final class Monitor {
             if verbose { log("manual: немає щойно набраного слова (виправлення виділеного не входить у прототип)") }
             return
         }
+        if autoFix != .none { // як RevertAuto у Windows: спершу повертаємо регістр, який виправила автоматика
+            keys = Self.flipped(keys, autoFix); autoFix = .none
+            if !autoLayout { // автоматика змінила лише регістр — подвійний Shift скасовує саме його
+                if let t = reading(cur), replace(with: t, layout: nil, auto: false) { noAuto = true }
+                return
+            }
+        }
         let target = cur.id == ua.id ? en : ua
         guard let t = reading(target) else { return }
-        if replace(with: t, layout: target, auto: false) { noAuto = true; earlyDone = false } // ручний вибір людини: авто це слово більше не чіпає
+        if replace(with: t, layout: target, auto: false) { noAuto = true; earlyDone = false; autoLayout = false } // ручний вибір людини: авто це слово більше не чіпає
     }
 
     // MARK: заміна тексту синтетичними подіями
 
     @discardableResult
     private func replace(with text: String, layout: Layouts.Source?, auto: Bool) -> Bool {
-        guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return false }
-        guard focusUnchanged() else { reset(); return false }
+        guard canWrite() else { return false }
         earlyTimer?.invalidate(); tailTimer?.invalidate()
         let src = CGEventSource(stateID: .privateState)
         let erase = shownCount + trailing // слово + пробіли після нього
         for _ in 0..<erase { post(src, key: 51) }
         typeString(src, text + String(repeating: " ", count: trailing))
         if let l = layout { lay.select(l); shown = l; wordLayout = l } // далі слово продовжують набирати вже в новій розкладці
-        shownCount = text.count
+        shownCount = text.count; screenText = text
         for i in keys.indices { keys[i].late = false } // слово надруковано заново цілком
         if auto { stats.auto += 1 } else { stats.manual += 1 }
         onCorrected?(auto)

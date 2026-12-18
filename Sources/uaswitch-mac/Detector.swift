@@ -94,6 +94,13 @@ final class Detector {
         return ready
     }
 
+    /// Чи є слово (без хвостових розділових знаків) у словнику мови (`IsKnownWord` у Windows).
+    func isKnownWord(_ text: String, isUa: Bool) -> Bool {
+        guard ready else { return false }
+        let w = Rules.trimEnd(Self.normalize(text), Rules.trailingPunct).lowercased()
+        return !w.isEmpty && (isUa ? ua! : en!).rank[w] != nil
+    }
+
     private static let earlyMinLen = 4
     private static let earlyAltWeight = 0.02
 

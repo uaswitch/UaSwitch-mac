@@ -40,6 +40,11 @@ final class Target: NSObject {
     @objc func toggleAuto(_ s: NSMenuItem) { monitor.autoMode.toggle(); s.state = monitor.autoMode ? .on : .off }
     @objc func toggleEarly(_ s: NSMenuItem) { monitor.earlySwitch.toggle(); s.state = monitor.earlySwitch ? .on : .off }
     @objc func togglePause(_ s: NSMenuItem) { monitor.paused.toggle(); monitor.resetAll(); s.state = monitor.paused ? .on : .off }
+    /// Окремі перемикачі правил (як у Windows): кожен пункт тримає шлях до свого прапорця в Monitor.
+    @objc func toggleFlag(_ s: NSMenuItem) {
+        guard let kp = s.representedObject as? ReferenceWritableKeyPath<Monitor, Bool> else { return }
+        monitor[keyPath: kp].toggle(); s.state = monitor[keyPath: kp] ? .on : .off
+    }
     @objc func quit() { NSApp.terminate(nil) }
 }
 
@@ -61,6 +66,15 @@ func runMenuBar(_ monitor: Monitor) {
     let t = Target(monitor)
     for (title, sel, on) in [("Автоматичне виправлення", #selector(Target.toggleAuto(_:)), true), ("Раннє автовиправлення", #selector(Target.toggleEarly(_:)), true), ("Пауза", #selector(Target.togglePause(_:)), false)] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; mi.state = on ? .on : .off; menu.addItem(mi)
+    }
+    menu.addItem(.separator())
+    let flags: [(String, ReferenceWritableKeyPath<Monitor, Bool>)] = [
+        ("Коми перед сполучниками", \.autoComma), ("Пробіл після розділових знаків", \.spaceAfterPunct),
+        ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
+        ("Велика літера на початку речення", \.sentenceCaps)]
+    for (title, kp) in flags {
+        let mi = NSMenuItem(title: title, action: #selector(Target.toggleFlag(_:)), keyEquivalent: ""); mi.target = t
+        mi.representedObject = kp; mi.state = monitor[keyPath: kp] ? .on : .off; menu.addItem(mi)
     }
     menu.addItem(.separator())
     let q = NSMenuItem(title: "Вийти", action: #selector(Target.quit), keyEquivalent: "q"); q.target = t; menu.addItem(q)
