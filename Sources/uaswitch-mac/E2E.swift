@@ -33,11 +33,14 @@ func runE2E(_ m: Monitor) {
             log("e2e: вікно тесту втратило фокус — зупиняюсь, нічого більше не друкую"); exit(4)
         }
     }
-    func key(_ code: CGKeyCode, shift: Bool = false) {
+    func key(_ code: CGKeyCode, shift: Bool = false, caps: Bool = false) {
         for down in [true, false] {
             requireActive()
             let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down)
-            e?.flags = shift ? .maskShift : [] // явно: інакше Shift із попередньої події «залипає» в системному стані
+            var fl: CGEventFlags = []
+            if shift { fl.insert(.maskShift) }
+            if caps { fl.insert(.maskAlphaShift) }
+            e?.flags = fl // явно: інакше Shift із попередньої події «залипає» в системному стані
             e?.post(tap: .cghidEventTap); pump(0.012)
         }
     }
@@ -54,6 +57,14 @@ func runE2E(_ m: Monitor) {
                 if gap > 0 { pump(gap) }
             }
         } }
+    }
+    /// UA-текст клавішами US (як у «живому» наборі в UA-розкладці): що надрукується, визначає активна розкладка.
+    func typeUa(_ ua: String) { type(layouts.convertText(ua)) }
+    /// Набір, у якому Caps Lock вмикається посеред слова: клавіші від номера `capsFrom` (разом із пробілом) несуть прапор Caps.
+    /// На macOS Shift+Caps дає ВЕЛИКУ літеру (як і самий Caps), тож «пРИВІТ» виникає лише так: перша літера без Caps, решта з ним.
+    /// `shiftFirst` — Shift на першій літері (тоді вона велика і шаблон «пРИВІТ» не виходить).
+    func typeCaps(_ s: String, capsFrom: Int = 1, shiftFirst: Bool = false) {
+        for (i, ch) in s.enumerated() { if let (k, _) = usKey[ch] { key(CGKeyCode(k), shift: shiftFirst && i == 0, caps: i >= capsFrom) } }
     }
     func shiftTap() {
         for down in [true, false] {
@@ -177,6 +188,86 @@ func runE2E(_ m: Monitor) {
         expect("ручне посеред слова UA: префікс назад", tv.string, "рудд", layout: ua)
         type("o"); pump(0.4); shiftTap(); shiftTap(); pump(0.5)
         expect("ручне UA: після допису все слово в EN", tv.string, "hello", layout: us)
+        // 10f. Коми (CommaRules): окремий перемикач; правила й винятки з Windows
+        fresh(ua); typeUa("знаю що "); pump(0.7)
+        expect("кома: «знаю що» → «знаю, що»", tv.string, "знаю, що ", layout: ua)
+        fresh(ua); typeUa("знаю де він "); pump(0.7)
+        expect("кома: «знаю де він» → «знаю, де він»", tv.string, "знаю, де він ")
+        fresh(ua); typeUa("місто в якому "); pump(0.7)
+        expect("кома: «місто в якому» → «місто, в якому»", tv.string, "місто, в якому ")
+        fresh(ua); typeUa("такий як я тому що "); pump(0.7)
+        expect("кома: винятки «такий як я», «тому що» без коми", tv.string, "такий як я тому що ")
+        fresh(ua); m.autoComma = false; typeUa("знаю що "); pump(0.7); m.autoComma = true
+        expect("кома: перемикач вимкнено", tv.string, "знаю що ")
+        fresh(ua); typeUa("знаю що "); pump(0.7); shiftTap(); shiftTap(); pump(0.5)
+        expect("кома + подвійний Shift: слово стає EN, кома лишається", tv.string, "знаю, " + layouts.convertText("що") + " ", layout: us)
+        // Гілка 1 — ранню заміну дочекались ДО пробілу (до 1 с): тоді слово вже AutoConverted і після пробілу ставиться кома
+        fresh(ua); typeUa("знаю "); setLayout(us)
+        let a0 = m.stats.auto, c0 = m.stats.comma
+        type(layouts.convertText("якщо"))
+        let early = NSDate().addingTimeInterval(1)
+        while Date() < early as Date, tv.string != "знаю якщо" { pump(0.02) }
+        expect("рання заміна підтверджена до пробілу", tv.string, "знаю якщо", layout: ua)
+        expect("рання заміна: рівно одна автозаміна, коми ще немає", "\(m.stats.auto - a0) \(m.stats.comma - c0)", "1 0")
+        type(" "); pump(0.7)
+        expect("кома після раннього виправлення: «знаю, якщо»", tv.string, "знаю, якщо ", layout: ua)
+        expect("рання гілка: автозамін 1, ком 1", "\(m.stats.auto - a0) \(m.stats.comma - c0)", "1 1")
+        // Гілка 2 — швидкий набір без паузи: пробіл приходить раніше за дебаунс раннього виправлення, слово конвертується після пробілу.
+        // Як у Windows (AutoCheckCore), конвертація і кома в одному проході взаємовиключні — коми немає
+        fresh(ua); typeUa("знаю "); setLayout(us)
+        let a1 = m.stats.auto, c1 = m.stats.comma
+        typeFast(layouts.convertText("якщо") + " ", gap: 0); pump(0.8)
+        expect("швидкий набір без паузи: конвертація після пробілу, без коми", tv.string, "знаю якщо ", layout: ua)
+        expect("швидка гілка: автозамін 1, ком 0", "\(m.stats.auto - a1) \(m.stats.comma - c1)", "1 0")
+        // «zrof» — це «якща», не слово: розкладку посеред тексту змінили, а слово не чіпаємо (контекст між словами зберігається)
+        fresh(ua); typeUa("знаю "); setLayout(us); type("zrof "); pump(0.8)
+        expect("зміна розкладки між словами: не слово «zrof» лишається", tv.string, "знаю zrof ", layout: us)
+        // 10g. Пробіл після розділового знака
+        fresh(ua); typeUa("Привіт,як "); pump(0.7)
+        expect("пробіл після коми: «Привіт,як» → «Привіт, як»", tv.string, "Привіт, як ")
+        fresh(ua); m.spaceAfterPunct = false; typeUa("Привіт,як "); pump(0.7); m.spaceAfterPunct = true
+        expect("пробіл після коми: перемикач вимкнено", tv.string, "Привіт,як ")
+        // 10h. Caps Lock і дві великі літери
+        fresh(ua); typeCaps("ghbdsn "); pump(0.7)
+        expect("Caps Lock: «пРИВІТ» → «Привіт»", tv.string, "Привіт ", layout: ua)
+        fresh(us); typeCaps("hello "); pump(0.7)
+        expect("Caps Lock EN: «hELLO» → «Hello»", tv.string, "Hello ", layout: us)
+        fresh(us); m.fixCaps = false; typeCaps("hello "); pump(0.7); m.fixCaps = true
+        expect("Caps Lock: перемикач вимкнено", tv.string, "hELLO ")
+        // Shift+Caps = велика літера (macOS): усе слово великими — це не «пРИВІТ», не чіпаємо
+        fresh(ua); typeCaps("ghbdsn ", capsFrom: 0, shiftFirst: true); pump(0.7)
+        expect("Caps Lock з Shift: «ПРИВІТ» не чіпає", tv.string, "ПРИВІТ ", layout: ua)
+        fresh(us); typeCaps("hello ", capsFrom: 0); pump(0.7)
+        expect("Caps Lock з самого початку: «HELLO» не чіпає", tv.string, "HELLO ", layout: us)
+        fresh(ua); type("GHbdsn "); pump(0.7)
+        expect("дві великі: «ПРивіт» → «Привіт»", tv.string, "Привіт ", layout: ua)
+        fresh(us); type("HEllo "); pump(0.7)
+        expect("дві великі EN: «HEllo» → «Hello»", tv.string, "Hello ")
+        fresh(us); m.fixTwoCaps = false; type("HEllo "); pump(0.7); m.fixTwoCaps = true
+        expect("дві великі: перемикач вимкнено", tv.string, "HEllo ")
+        fresh(us); type("PFMEA NCR "); pump(0.6)
+        expect("абревіатури не чіпає", tv.string, "PFMEA NCR ")
+        // 10i. Велика літера на початку речення
+        fresh(ua); typeUa("Як справи. добре "); pump(0.7)
+        expect("речення UA: після крапки велика", tv.string, "Як справи. Добре ", layout: ua)
+        fresh(us); type("How are you? fine "); pump(0.7)
+        expect("речення EN: після «?» велика", tv.string, "How are you? Fine ")
+        fresh(ua); typeUa("Київ вул. добре "); pump(0.7)
+        expect("речення: після скорочення «вул.» без великої", tv.string, "Київ вул. добре ")
+        fresh(us); m.sentenceCaps = false; type("How are you? fine "); pump(0.7); m.sentenceCaps = true
+        expect("речення: перемикач вимкнено", tv.string, "How are you? fine ")
+        fresh(us); type("Hello. ghbdsn "); pump(0.8)
+        expect("рання + велика літера на початку речення", tv.string, "Hello. Привіт ", layout: ua)
+        // 10j. Ручне перемикання скасовує саме те, що зробила автоматика
+        fresh(us); type("How are you? fine "); pump(0.7); shiftTap(); shiftTap(); pump(0.5)
+        expect("подвійний Shift після великої літери: повертає малу, мова та сама", tv.string, "How are you? fine ", layout: us)
+        fresh(us); type("How are you? ghbdsn "); pump(0.9); shiftTap(); shiftTap(); pump(0.5)
+        expect("подвійний Shift після раннього + великої: усе назад", tv.string, "How are you? ghbdsn ", layout: us)
+        // Захист: у полі пароля правила ком і регістру не діють
+        m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(ua); pump(0.3)
+        typeUa("Як справи. добре "); pump(0.6)
+        expect("поле пароля: ком і регістру не чіпає", secure.stringValue, "Як справи. добре ")
+        win.makeFirstResponder(tv)
         // 10e. Зміна фокуса без кліку й клавіші, поки заміна ще відкладена (earlyTimer / tailTimer): нічого не має потрапити в нове поле
         fresh(us); type("ghbd"); win.makeFirstResponder(tv2); pump(0.4)
         expect("фокус змінився до ранньої заміни: старе поле", tv.string, "ghbd")

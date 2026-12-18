@@ -143,6 +143,19 @@ func runSelfTest() -> Bool {
     check("речення: слово з цифрою чи знаком — ні", !cap("Так.", "a1") && !cap("Так.", "a@b"))
     check("речення: розділовий знак у кінці слова — так", cap("Так.", "добре,"))
     check("речення: англійською — так", cap("Hello.", "world"))
+    // 9. Факти macOS про Shift і Caps Lock (за таблицями розкладок, без введення)
+    if let ua = layouts.ua, let en = layouts.en {
+        func ch(_ code: UInt16, _ sh: Bool, _ cp: Bool, _ l: Layouts.Source) -> String { layouts.char(key: code, shift: sh, caps: cp, in: l).map { String($0) } ?? "nil" }
+        let g = [ch(5, false, false, ua), ch(5, true, false, ua), ch(5, false, true, ua), ch(5, true, true, ua)]
+        check("macOS UA: клавіша g без/Shift/Caps/Shift+Caps", g == ["п", "П", "П", "П"], g.joined(separator: " "))
+        let h = [ch(4, false, false, en), ch(4, true, false, en), ch(4, false, true, en), ch(4, true, true, en)]
+        check("macOS EN: клавіша h без/Shift/Caps/Shift+Caps", h == ["h", "H", "H", "H"], h.joined(separator: " "))
+    }
+    // Дані e2e: «якщо» — це клавіші zroj (раніше помилково було zrof = «якща»)
+    check("дані e2e: «якщо» = клавіші zroj", layouts.convertText("якщо") == "zroj", layouts.convertText("якщо"))
+    check("дані e2e: zrof — не слово (якща)", layouts.convertText("zrof") == "якща" && !detector.isKnownWord("якща", isUa: true))
+    check("ранній вибір: «zroj» → «якщо» на 4-й літері", detector.shouldSwitchEarly("zroj", layouts.convertText("zroj"), curIsUa: false))
+    check("ранній вибір: «zrof» → «якща» не спрацьовує", !detector.shouldSwitchEarly("zrof", layouts.convertText("zrof"), curIsUa: false))
     print("\(total - fail)/\(total) пройдено")
     return fail == 0
 }

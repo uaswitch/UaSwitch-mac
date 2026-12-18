@@ -226,8 +226,9 @@ final class Monitor {
             return
         }
         if Rules.hasInnerPunct(ct) && !at.allSatisfy(Rules.isWordChar) || Rules.looksLikeFileOrDomain(ct) { schedule { self.tryComma() }; return }
-        // Стан Caps Lock розійшовся з тим, що було при наборі: регістр літер невідомий — слово пропускаємо
-        if keys.contains(where: { $0.caps != capsOn }) { return }
+        // На відміну від Windows, тут немає перевірки «стан Caps Lock розійшовся з тим, що було при наборі»: кожна подія macOS несе
+        // власний прапор Caps, тож регістр літер відомий точно (reading враховує його по кожній клавіші). Це потрібно для Caps Lock,
+        // увімкненого посеред слова («п» без Caps, «РИВІТ» з Caps): на macOS Shift+Caps дає ВЕЛИКУ літеру, тож пРИВІТ виникає саме так.
 
         var fix = Fix.none
         if fixCaps && capsOn && (Rules.isCapsPattern(ct) || Rules.isCapsPattern(at)) { fix = .caps }
