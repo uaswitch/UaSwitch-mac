@@ -44,8 +44,9 @@ final class Monitor {
     /// Слова-винятки й примусовий переклад (локальні файли, як exceptions.txt і force.txt у Windows).
     let exceptions: WordList, force: WordList
     /// Скасування автовиправлення подвійним Shift додає слово у винятки (як `UndoAddsException` у Windows).
-    /// За замовчуванням ВИМКНЕНО: цей прототип за задумом не пише набраний текст на диск, тож це свідомий вибір користувача.
-    var undoAddsException = false
+    /// За замовчуванням увімкнено, як у Windows (так задумано: слово, яке людина сама скасувала, більше не виправляється).
+    /// Це єдине місце, де програма пише набране слово на диск (локально, у exceptions.txt); вимикається в меню.
+    var undoAddsException = true
     private var autoOriginal: String?        // що було набрано до автовиправлення (для винятку при скасуванні)
 
     init(detector: Detector, layouts: Layouts, dataDir: URL = WordList.defaultDir) {

@@ -88,7 +88,7 @@ func runE2E(_ m: Monitor) {
         }
         guard ok() else { log("e2e: фокус не повернувся в tv за 2 с (firstResponder=\(String(describing: win.firstResponder))) — зупиняюсь без введення"); exit(5) }
     }
-    func fresh(_ s: Layouts.Source) { m.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(s); requireFocusInTv(); pump(0.1) }
+    func fresh(_ s: Layouts.Source, keepLists: Bool = false) { if !keepLists { m.exceptions.setAll([]); m.force.setAll([]); m.undoAddsException = true }; m.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(s); requireFocusInTv(); pump(0.1) }
 
     var fails = 0
     func expect(_ name: String, _ got: String, _ want: String, layout wantLayout: Layouts.Source? = nil) {
@@ -268,6 +268,52 @@ func runE2E(_ m: Monitor) {
         typeUa("Як справи. добре "); pump(0.6)
         expect("поле пароля: ком і регістру не чіпає", secure.stringValue, "Як справи. добре ")
         win.makeFirstResponder(tv)
+        // 10k. Слова-винятки: заблоковані слова не змінюють розкладку (списки — у тимчасовій теці)
+        fresh(us); m.earlySwitch = false; type("ghbdsn "); pump(0.6)
+        expect("контроль без винятку: «ghbdsn» → «привіт»", tv.string, "привіт ", layout: ua)
+        fresh(us); m.earlySwitch = false; m.exceptions.add("ghbdsn"); type("ghbdsn "); pump(0.6)
+        expect("виняток: «ghbdsn» не змінює розкладку", tv.string, "ghbdsn ", layout: us)
+        m.earlySwitch = true
+        fresh(us); m.exceptions.add("ghbd"); type("ghbdsn"); pump(0.5)
+        expect("виняток-префікс (4+ літери) блокує раннє виправлення", tv.string, "ghbdsn", layout: us)
+        type(" "); pump(0.5)
+        expect("виняток-префікс блокує й виправлення після пробілу", tv.string, "ghbdsn ", layout: us)
+        fresh(us); m.exceptions.add("ghbdtn"); type("ghbd"); pump(0.5)
+        expect("виняток довший за префікс не зупиняє раннє виправлення (як Blocks у Windows)", tv.string, "прив", layout: ua)
+        fresh(ua); m.exceptions.add("добре"); typeUa("Як справи. добре "); pump(0.7)
+        expect("виняток не забороняє велику літеру на початку речення", tv.string, "Як справи. Добре ", layout: ua)
+        fresh(ua); m.exceptions.add("що"); typeUa("знаю що "); pump(0.7)
+        expect("виняток не забороняє кому", tv.string, "знаю, що ", layout: ua)
+        fresh(us); m.exceptions.add("hello"); typeCaps("hello "); pump(0.7)
+        expect("виняток забороняє виправлення Caps Lock", tv.string, "hELLO ", layout: us)
+        // 10l. Примусовий переклад
+        fresh(ua); type("gta "); pump(0.6)
+        expect("контроль без списку: «пеф» (клавіші gta) не чіпає", tv.string, "пеф ", layout: ua)
+        fresh(ua); m.force.add("gta"); type("gta "); pump(0.6)
+        expect("примусово: запис «gta» → «пеф» у UA стає «gta»", tv.string, "gta ", layout: us)
+        fresh(ua); m.force.add("пеф"); type("gta "); pump(0.6)
+        expect("примусово: запис «пеф» (як набрано) → «gta»", tv.string, "gta ", layout: us)
+        fresh(ua); m.force.add("gta"); m.exceptions.add("пеф"); type("gta "); pump(0.6)
+        expect("виняток сильніший за примусовий список", tv.string, "пеф ", layout: ua)
+        fresh(us); m.force.add("gta"); type("gta "); pump(0.6) // лише «gta»: у Windows запис «пеф» теж спрацював би на «gta» в EN (Contains(alt))
+        expect("правильно набране «gta» в EN не стає «пеф»", tv.string, "gta ", layout: us)
+        // 10m. Скасування автовиправлення подвійним Shift і виняток (прапорець за замовчуванням увімкнений, як у Windows)
+        fresh(us); m.earlySwitch = false; m.undoAddsException = false; type("ghbdsn "); pump(0.6); shiftTap(); shiftTap(); pump(0.5)
+        expect("скасування з вимкненим прапорцем слово у винятки НЕ додає", String(m.exceptions.contains("ghbdsn")), "false")
+        fresh(us); m.earlySwitch = false; type("ghbdsn "); pump(0.6); shiftTap(); shiftTap(); pump(0.5)
+        expect("скасування: слово повернуте", tv.string, "ghbdsn ", layout: us)
+        expect("скасування за замовчуванням додає слово у винятки (як у Windows)", String(m.exceptions.contains("ghbdsn")), "true")
+        m.earlySwitch = true // два попередні сценарії вимикали раннє виправлення — повертаємо для наступних
+        let reread = WordList(dir: m.exceptions.url.deletingLastPathComponent(), file: "exceptions.txt", header: WordList.exceptionsHeader)
+        expect("виняток записано у файл (зберігається між запусками)", String(reread.contains("ghbdsn")), "true")
+        fresh(us, keepLists: true); type("ghbdsn "); pump(0.6)
+        expect("засвоєне слово далі не виправляється", tv.string, "ghbdsn ", layout: us)
+        fresh(us); type("ghbd"); pump(0.5); shiftTap(); shiftTap(); pump(0.5)
+        expect("скасування раннього виправлення: слово назад", tv.string, "ghbd", layout: us)
+        expect("скасування раннього виправлення запам'ятовує префікс", String(m.exceptions.contains("ghbd")), "true")
+        fresh(us); type("How are you? fine "); pump(0.7); shiftTap(); shiftTap(); pump(0.5)
+        expect("скасування лише великої літери слово у винятки не додає", String(m.exceptions.contains("fine")), "false")
+        fresh(us)
         // 10e. Зміна фокуса без кліку й клавіші, поки заміна ще відкладена (earlyTimer / tailTimer): нічого не має потрапити в нове поле
         fresh(us); type("ghbd"); win.makeFirstResponder(tv2); pump(0.4)
         expect("фокус змінився до ранньої заміни: старе поле", tv.string, "ghbd")
@@ -323,6 +369,7 @@ func runE2E(_ m: Monitor) {
         print("статистика: авто=\(m.stats.auto) ручних=\(m.stats.manual) пропущено-secure=\(m.stats.skippedSecure)")
         if let o = orig { layouts.select(o) }
         print(fails == 0 ? "E2E: усе пройшло" : "E2E: провалів \(fails)")
+        try? FileManager.default.removeItem(at: e2eData) // тимчасові списки тесту
         exit(fails == 0 ? 0 : 1)
     }
 }

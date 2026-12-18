@@ -187,6 +187,9 @@ func runSelfTest() -> Bool {
     check("typedForced: переклад не латиниця — ні", !Rules.typedForced(cur: "пеф", alt: "пе1", curIsUa: true, curListed: true, curKnownUa: false))
     check("typedForced: не в списку — ні", !Rules.typedForced(cur: "пеф", alt: "gta", curIsUa: true, curListed: false, curKnownUa: false))
     check("дані e2e: «gta» у UA-розкладці = «пеф»", layouts.convertText("gta") == "пеф", layouts.convertText("gta"))
+    // Прапорець «скасування додає виняток» за замовчуванням увімкнений, як UndoAddsException у Windows (tap не запускаємо, списки — у тимчасовій теці)
+    let mon = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("monitor", isDirectory: true))
+    check("undoAddsException за замовчуванням увімкнений", mon.undoAddsException)
     print("\(total - fail)/\(total) пройдено")
     return fail == 0
 }
