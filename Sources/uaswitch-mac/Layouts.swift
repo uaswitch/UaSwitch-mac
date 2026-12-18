@@ -1,0 +1,75 @@
+import Carbon
+import Foundation
+
+/// Розкладки через Text Input Sources (TIS) і UCKeyTranslate — штатні API, без прав понад Accessibility/Input Monitoring.
+final class Layouts {
+    struct Source { let ref: TISInputSource; let id: String; let isUa: Bool }
+    private(set) var ua: Source?, en: Source?
+    var ready: Bool { ua != nil && en != nil }
+    /// Ключі, що дають літери/розділові знаки (ANSI-кодові клавіші + ISO «§/`»); решту (Enter, Tab…) ігноруємо.
+    static let charKeys: [UInt16] = Array(0...50).filter { $0 != 36 && $0 != 48 && $0 != 49 }.map { UInt16($0) }
+    private(set) var enToUa: [Character: Character] = [:], uaToEn: [Character: Character] = [:]
+
+    private static func prop(_ s: TISInputSource, _ k: CFString) -> AnyObject? {
+        guard let p = TISGetInputSourceProperty(s, k) else { return nil }
+        return Unmanaged<AnyObject>.fromOpaque(p).takeUnretainedValue()
+    }
+    private static func make(_ s: TISInputSource) -> Source {
+        let id = prop(s, kTISPropertyInputSourceID) as? String ?? ""
+        let langs = prop(s, kTISPropertyInputSourceLanguages) as? [String] ?? []
+        return Source(ref: s, id: id, isUa: langs.first == "uk")
+    }
+
+    /// Шукає УВІМКНЕНІ розкладки: українську й англійську (віддаємо перевагу US/ABC).
+    func refresh() {
+        let filter = [kTISPropertyInputSourceType: kTISTypeKeyboardLayout as CFString,
+                      kTISPropertyInputSourceIsEnabled: kCFBooleanTrue!] as CFDictionary
+        let list = (TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] ?? []).map(Self.make)
+        ua = list.first { $0.isUa }
+        let ens = list.filter { Self.prop($0.ref, kTISPropertyInputSourceLanguages) .flatMap { $0 as? [String] }?.first == "en" }
+        en = ens.first { $0.id.hasSuffix(".US") || $0.id.hasSuffix(".ABC") } ?? ens.first
+        if ready { buildMaps() }
+    }
+
+    func current() -> Source? {
+        guard let s = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else { return nil }
+        return Self.make(s)
+    }
+
+    func select(_ s: Source) { TISSelectInputSource(s.ref) }
+
+    /// Символ, який дає клавіша в розкладці (nil — мертва клавіша чи керуючий символ).
+    func char(key: UInt16, shift: Bool, caps: Bool, in s: Source) -> Character? {
+        guard let dataRef = Self.prop(s.ref, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = dataRef as! CFData
+        let layout = unsafeBitCast(CFDataGetBytePtr(data), to: UnsafePointer<UCKeyboardLayout>.self)
+        var dead: UInt32 = 0
+        var buf = [UniChar](repeating: 0, count: 8), len = 0
+        let mods: UInt32 = (shift ? UInt32(shiftKey >> 8) : 0) | (caps ? UInt32(alphaLock >> 8) : 0)
+        let err = UCKeyTranslate(layout, key, UInt16(kUCKeyActionDown), mods, UInt32(LMGetKbdType()),
+                                 OptionBits(kUCKeyTranslateNoDeadKeysBit), &dead, buf.count, &len, &buf)
+        guard err == noErr, len == 1, let u = Unicode.Scalar(buf[0]), !u.properties.generalCategory.isControl else { return nil }
+        return Character(u)
+    }
+
+    private func buildMaps() {
+        enToUa = [:]; uaToEn = [:]
+        for shift in [false, true] {
+            for k in Self.charKeys {
+                guard let e = char(key: k, shift: shift, caps: false, in: en!), let u = char(key: k, shift: shift, caps: false, in: ua!), e != u else { continue }
+                if enToUa[e] == nil { enToUa[e] = u }
+                if uaToEn[u] == nil { uaToEn[u] = e }
+            }
+        }
+    }
+
+    /// Переклад довільного тексту: напрямок за переважанням кирилиці чи латиниці.
+    func convertText(_ text: String) -> String {
+        let cyr = text.filter { ("\u{0400}"..."\u{04FF}").contains($0) }.count
+        let lat = text.filter { $0.isASCII && $0.isLetter }.count
+        let map = lat >= cyr ? enToUa : uaToEn
+        return String(text.map { map[$0] ?? $0 })
+    }
+}
+
+private extension Unicode.GeneralCategory { var isControl: Bool { self == .control } }

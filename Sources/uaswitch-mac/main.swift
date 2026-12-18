@@ -1,0 +1,98 @@
+import Cocoa
+import Carbon
+
+// uaswitch-mac — прототип. Режими: (без аргументів) меню-бар | --selftest | --e2e | --status
+let args = CommandLine.arguments.dropFirst()
+let detector = Detector(), layouts = Layouts()
+
+func loadModel() -> Bool {
+    let t0 = Date()
+    guard detector.load() else { log("Немає словників (UASWITCH_DICT або ../src/uk.txt.gz)"); return false }
+    layouts.refresh()
+    log("Словники: UA \(detector.ua.rank.count), EN \(detector.en.rank.count), \(Int(Date().timeIntervalSince(t0) * 1000)) мс; розкладки: UA=\(layouts.ua?.id ?? "—") EN=\(layouts.en?.id ?? "—")")
+    return layouts.ready
+}
+
+func permissions() -> String {
+    "Accessibility=\(AXIsProcessTrusted()) InputMonitoring=\(CGPreflightListenEventAccess()) PostEvent=\(CGPreflightPostEventAccess()) SecureInput=\(IsSecureEventInputEnabled())"
+}
+
+if args.contains("--status") { _ = loadModel(); print(permissions()); exit(0) }
+if args.contains("--selftest") { exit(runSelfTest() ? 0 : 1) }
+
+guard loadModel() else { exit(2) }
+
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
+// E2E працює з тимчасовою текою списків: справжні exceptions.txt / force.txt користувача не чіпаємо
+let e2eData = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-e2e-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+let monitor = Monitor(detector: detector, layouts: layouts, dataDir: args.contains("--e2e") ? e2eData : WordList.defaultDir)
+monitor.verbose = true
+
+if args.contains("--e2e") {
+    runE2E(monitor)
+} else {
+    runMenuBar(monitor)
+}
+app.run()
+
+final class Target: NSObject {
+    let monitor: Monitor
+    init(_ m: Monitor) { monitor = m }
+    @objc func toggleAuto(_ s: NSMenuItem) { monitor.autoMode.toggle(); s.state = monitor.autoMode ? .on : .off }
+    @objc func toggleEarly(_ s: NSMenuItem) { monitor.earlySwitch.toggle(); s.state = monitor.earlySwitch ? .on : .off }
+    @objc func togglePause(_ s: NSMenuItem) { monitor.paused.toggle(); monitor.resetAll(); s.state = monitor.paused ? .on : .off }
+    /// Окремі перемикачі правил (як у Windows): кожен пункт тримає шлях до свого прапорця в Monitor.
+    @objc func toggleFlag(_ s: NSMenuItem) {
+        guard let kp = s.representedObject as? ReferenceWritableKeyPath<Monitor, Bool> else { return }
+        monitor[keyPath: kp].toggle(); s.state = monitor[keyPath: kp] ? .on : .off
+    }
+    @objc func openExceptions() { monitor.exceptions.openInEditor() }
+    @objc func openForce() { monitor.force.openInEditor() }
+    @objc func quit() { NSApp.terminate(nil) }
+}
+
+// MARK: меню-бар (мінімум: індикатор UA/EN, пауза, авто, вихід)
+
+func runMenuBar(_ monitor: Monitor) {
+    if !monitor.start() {
+        _ = CGRequestListenEventAccess() // штатний системний запит «Моніторинг введення»
+        log("Немає дозволу Input Monitoring: Системні налаштування → Конфіденційність → Моніторинг введення. \(permissions())")
+        exit(3)
+    }
+    if !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) }
+    let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let refresh = {
+        let c = layouts.current()
+        item.button?.title = monitor.paused ? "⏸" : (c?.isUa == true ? "UA" : (c?.id == layouts.en?.id ? "EN" : "··"))
+    }
+    let menu = NSMenu()
+    let t = Target(monitor)
+    for (title, sel, on) in [("Автоматичне виправлення", #selector(Target.toggleAuto(_:)), true), ("Раннє автовиправлення", #selector(Target.toggleEarly(_:)), true), ("Пауза", #selector(Target.togglePause(_:)), false)] {
+        let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; mi.state = on ? .on : .off; menu.addItem(mi)
+    }
+    menu.addItem(.separator())
+    let flags: [(String, ReferenceWritableKeyPath<Monitor, Bool>)] = [
+        ("Коми перед сполучниками", \.autoComma), ("Пробіл після розділових знаків", \.spaceAfterPunct),
+        ("Backspace скасовує автовиправлення", \.backspaceUndo), ("Не перекладати перше слово після ручної зміни мови", \.respectManual), ("Запам'ятовувати скасовані слова (виняток)", \.undoAddsException), ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
+        ("Велика літера на початку речення", \.sentenceCaps)]
+    for (title, kp) in flags {
+        let mi = NSMenuItem(title: title, action: #selector(Target.toggleFlag(_:)), keyEquivalent: ""); mi.target = t
+        mi.representedObject = kp; mi.state = monitor[keyPath: kp] ? .on : .off; menu.addItem(mi)
+    }
+    menu.addItem(.separator())
+    for (title, sel) in [("Слова-винятки…", #selector(Target.openExceptions)), ("Примусовий переклад…", #selector(Target.openForce))] {
+        let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; menu.addItem(mi)
+    }
+    menu.addItem(.separator())
+    let q = NSMenuItem(title: "Вийти", action: #selector(Target.quit), keyEquivalent: "q"); q.target = t; menu.addItem(q)
+    item.menu = menu
+    refresh()
+    DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { _ in
+        layouts.refresh(); refresh()
+    }
+    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { _ in monitor.resetAll() }
+    log("UaSwitch-mac запущено. \(permissions())")
+    withExtendedLifetime(t) {}
+    objc_setAssociatedObject(app, "t", t, .OBJC_ASSOCIATION_RETAIN)
+}

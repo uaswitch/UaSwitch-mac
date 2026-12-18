@@ -1,0 +1,431 @@
+import Cocoa
+import Carbon
+
+/// Наскрізний тест на цій машині: власне вікно з текстовим полем і полем пароля; «користувач» — синтетичні натискання
+/// клавіш через CGEventPost (ті самі HID-події, що й від клавіатури). Усе проходить через справжній event tap, TIS і AX.
+/// Тестові рядки — вигадані; реального введення користувача програма не читає.
+func runE2E(_ m: Monitor) {
+    guard m.start() else { log("немає Input Monitoring: \(permissions())"); exit(3) }
+    let win = NSWindow(contentRect: NSRect(x: 200, y: 300, width: 520, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
+    win.title = "UaSwitch e2e"
+    let tv = NSTextView(frame: NSRect(x: 10, y: 150, width: 500, height: 55))
+    let tv2 = NSTextView(frame: NSRect(x: 10, y: 85, width: 500, height: 55)) // друге поле того ж вікна: для перевірки зміни фокуса
+    let secure = NSSecureTextField(frame: NSRect(x: 10, y: 20, width: 500, height: 24))
+    win.contentView!.addSubview(tv); win.contentView!.addSubview(tv2); win.contentView!.addSubview(secure)
+    win.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
+
+    NSApp.setActivationPolicy(.regular)
+    let orig = layouts.current()
+    let us = layouts.en!, ua = layouts.ua!
+    // символ US-розкладки → (keycode, shift)
+    var usKey: [Character: (UInt16, Bool)] = [:]
+    for shift in [false, true] { for k in Layouts.charKeys { if let c = layouts.char(key: k, shift: shift, caps: false, in: us), usKey[c] == nil { usKey[c] = (k, shift) } } }
+    usKey[" "] = (49, false)
+    func pump(_ s: Double) {
+        // NSEvent'и розбирає лише NSApp.nextEvent (вкладений RunLoop.run їх не доставляє у вікно)
+        let end = Date().addingTimeInterval(s)
+        while Date() < end { if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.004), inMode: .default, dequeue: true) { NSApp.sendEvent(e) } }
+    }
+    /// Запобіжник: синтетичні події йдуть у фронтальну програму, тож перед КОЖНОЮ подією перевіряємо, що активне саме наше вікно.
+    func requireActive() {
+        guard NSApp.isActive, win.isKeyWindow, NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier else {
+            log("e2e: вікно тесту втратило фокус — зупиняюсь, нічого більше не друкую"); exit(4)
+        }
+    }
+    func key(_ code: CGKeyCode, shift: Bool = false, caps: Bool = false) {
+        for down in [true, false] {
+            requireActive()
+            let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down)
+            var fl: CGEventFlags = []
+            if shift { fl.insert(.maskShift) }
+            if caps { fl.insert(.maskAlphaShift) }
+            e?.flags = fl // явно: інакше Shift із попередньої події «залипає» в системному стані
+            e?.post(tap: .cghidEventTap); pump(0.012)
+        }
+    }
+    /// Набір «фізичними клавішами»: символи задано в термінах US-розкладки, а що з'явиться — визначає активна розкладка.
+    func type(_ s: String) { for ch in s { if let (k, sh) = usKey[ch] { key(CGKeyCode(k), shift: sh) } } }
+    /// Швидкий набір: між подіями лише `gap` секунд (0 — серія без пауз), pump робимо після всієї серії.
+    func typeFast(_ s: String, gap: Double = 0) {
+        for ch in s { if let (k, sh) = usKey[ch] {
+            for down in [true, false] {
+                requireActive()
+                let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(k), keyDown: down)
+                e?.flags = sh ? .maskShift : []
+                e?.post(tap: .cghidEventTap)
+                if gap > 0 { pump(gap) }
+            }
+        } }
+    }
+    /// UA-текст клавішами US (як у «живому» наборі в UA-розкладці): що надрукується, визначає активна розкладка.
+    func typeUa(_ ua: String) { type(layouts.convertText(ua)) }
+    /// Набір, у якому Caps Lock вмикається посеред слова: клавіші від номера `capsFrom` (разом із пробілом) несуть прапор Caps.
+    /// На macOS Shift+Caps дає ВЕЛИКУ літеру (як і самий Caps), тож «пРИВІТ» виникає лише так: перша літера без Caps, решта з ним.
+    /// `shiftFirst` — Shift на першій літері (тоді вона велика і шаблон «пРИВІТ» не виходить).
+    func typeCaps(_ s: String, capsFrom: Int = 1, shiftFirst: Bool = false) {
+        for (i, ch) in s.enumerated() { if let (k, _) = usKey[ch] { key(CGKeyCode(k), shift: shiftFirst && i == 0, caps: i >= capsFrom) } }
+    }
+    func shiftTap() {
+        for down in [true, false] {
+            requireActive()
+            let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: 56, keyDown: down)
+            e?.type = .flagsChanged; e?.flags = down ? .maskShift : []
+            e?.post(tap: .cghidEventTap); pump(0.04)
+        }
+    }
+    func setLayout(_ s: Layouts.Source) { layouts.select(s); pump(0.15) }
+    /// Чекає (до 2 с), поки вікно активне, а фокус у `tv` (або в його field editor). Інакше — зупинка без жодного синтетичного введення.
+    func requireFocusInTv() {
+        func ok() -> Bool {
+            let fr = win.firstResponder
+            return NSApp.isActive && win.isKeyWindow && (fr === tv || (fr as? NSView).map { $0.isDescendant(of: tv) } == true)
+        }
+        let end = Date().addingTimeInterval(2)
+        while !ok(), Date() < end {
+            if !win.isKeyWindow { NSApp.activate(ignoringOtherApps: true); win.makeKeyAndOrderFront(nil) }
+            win.makeFirstResponder(tv); pump(0.05)
+        }
+        guard ok() else { log("e2e: фокус не повернувся в tv за 2 с (firstResponder=\(String(describing: win.firstResponder))) — зупиняюсь без введення"); exit(5) }
+    }
+    func fresh(_ s: Layouts.Source, keepLists: Bool = false) { if !keepLists { m.exceptions.setAll([]); m.force.setAll([]); m.undoAddsException = true; m.respectManual = true; m.backspaceUndo = true }; m.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(s); requireFocusInTv(); pump(0.1) }
+
+    var fails = 0
+    func expect(_ name: String, _ got: String, _ want: String, layout wantLayout: Layouts.Source? = nil) {
+        let cur = layouts.current()
+        let ok = got == want && (wantLayout == nil || cur?.id == wantLayout!.id)
+        if !ok { fails += 1 }
+        print("\(ok ? "OK  " : "FAIL") \(name): «\(got)» (чекали «\(want)»), розкладка після: \(cur?.id.split(separator: ".").last ?? "?")")
+    }
+
+    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+        // Запобіжник: синтетичні клавіші йдуть у фронтальну програму — друкуємо лише коли наше вікно справді активне.
+        for _ in 0..<20 where !(NSApp.isActive && win.isKeyWindow) { NSApp.activate(ignoringOtherApps: true); win.makeKeyAndOrderFront(nil); pump(0.1) }
+        guard NSApp.isActive, win.isKeyWindow else { log("e2e: вікно не стало активним — нічого не друкую"); exit(4) }
+        // 1. Автоматичне UA: ghbdsn␣ у US → привіт␣, розкладка → UA
+        fresh(us); type("ghbdsn "); pump(0.5)
+        expect("авто EN→UA ghbdsn", tv.string, "привіт ", layout: ua)
+        // 2. Автоматичне EN: слово «hello», набране клавішами у UA-розкладці (руддщ) → hello
+        fresh(ua); type("hello "); pump(0.5)
+        expect("авто UA→EN руддщ", tv.string, "hello ", layout: us)
+        // 3. Правильний текст не чіпаємо (обидві мови)
+        fresh(us); type("hello world "); pump(0.4)
+        expect("англ. текст у EN не чіпати", tv.string, "hello world ", layout: us)
+        // 4. Кілька слів: дякую + як справи, друге слово без помилки
+        fresh(us); type("lzre. ghbdsn "); pump(0.7)
+        expect("два слова", tv.string, "дякую привіт ", layout: ua)
+        // 5. Апостроф: vzcj␣ у UA-розкладці = «мясо» → «м'ясо»
+        fresh(ua); type("vzcj "); pump(0.5)
+        expect("апостроф мясо→м'ясо", tv.string, "м'ясо ")
+        // 6. Ручне: ghbdsn (без пробілу) + подвійний Shift → привіт; ще раз → ghbdsn (повернення)
+        fresh(us); m.earlySwitch = false; type("ghbdsn"); pump(0.1); shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне подвійний Shift", tv.string, "привіт", layout: ua)
+        shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне ще раз = назад", tv.string, "ghbdsn", layout: us)
+        m.earlySwitch = true
+        // 7. Ручне, коли авто вимкнено (слово не виправилось саме)
+        fresh(us); m.autoMode = false; type("ghbdsn"); pump(0.1); shiftTap(); shiftTap(); pump(0.4); type(" "); pump(0.2)
+        expect("ручне при вимкненому авто", tv.string, "привіт ", layout: ua)
+        m.autoMode = true
+        // 8. Скасування автовиправлення: авто → подвійний Shift повертає
+        fresh(us); type("ghbdsn "); pump(0.5); shiftTap(); shiftTap(); pump(0.5)
+        expect("скасування авто подвійним Shift", tv.string, "ghbdsn ", layout: us)
+        // 9. Захищене поле (NSSecureTextField вмикає системний Secure Input): нічого не виправляємо
+        m.resetAll(); win.makeFirstResponder(secure); setLayout(us); pump(0.3)
+        let secureOn = IsSecureEventInputEnabled()
+        type("ghbdsn "); pump(0.5)
+        expect("поле пароля: текст не чіпано (SecureInput=\(secureOn))", secure.stringValue, "ghbdsn ", layout: us)
+        shiftTap(); shiftTap(); pump(0.3)
+        expect("поле пароля: ручне теж не чіпає", secure.stringValue, "ghbdsn ")
+        // 10. Раннє виправлення: на 4-й літері слово вже змінено, решту набираємо в новій розкладці, пробіл нічого не ламає
+        fresh(us); type("ghbd"); pump(0.5)
+        expect("рання EN→UA: після 4 літер", tv.string, "прив", layout: ua)
+        type("sn"); pump(0.3)
+        expect("рання EN→UA: слово дописано", tv.string, "привіт", layout: ua)
+        type(" "); pump(0.4)
+        expect("рання EN→UA: після пробілу", tv.string, "привіт ", layout: ua)
+        fresh(ua); type("hello"); pump(0.5)
+        expect("рання UA→EN руддщ", tv.string, "hello", layout: us)
+        // 10b. Швидкий набір під час ранньої заміни: літери, що вже в черзі, не мають ламати слово (по 3 повтори на темп)
+        for gap in [0.0, 0.001, 0.003, 0.006, 0.012] {
+            for r in 1...3 {
+                fresh(us); typeFast("ghbdsn", gap: gap); pump(0.6)
+                expect("швидко EN→UA gap=\(gap) #\(r)", tv.string, "привіт", layout: ua)
+            }
+        }
+        for r in 1...3 {
+            fresh(ua); typeFast("hello ", gap: 0); pump(0.6)
+            expect("швидко UA→EN з пробілом #\(r)", tv.string, "hello ", layout: us)
+        }
+        // 10c. Перемикання розкладки запізнилось (імітуємо: після заміни розкладка ще стара): хвіст дописується правильно (аналог FixTail)
+        fresh(us); type("ghbd"); pump(0.12) // вікно запізнілих літер після заміни — 0.5 с, тож не чекаємо довше
+        expect("запізнення: після 4 літер", tv.string, "прив", layout: ua)
+        let tail0 = m.stats.tail
+        layouts.select(us); pump(0.05); type("sn"); pump(0.5)
+        expect("запізнення: хвіст «sn» дописано в UA", tv.string, "привіт", layout: ua)
+        expect("запізнення: спрацював саме дописування хвоста", String(m.stats.tail - tail0), "1")
+        type("!"); pump(0.3)
+        fresh(us); type("ghbd"); pump(0.12); layouts.select(us); pump(0.05); typeFast("sn ", gap: 0.004); pump(0.6)
+        expect("запізнення + пробіл одразу", tv.string, "привіт ", layout: ua)
+        fresh(ua); type("hell"); pump(0.12); layouts.select(ua); pump(0.05); type("o"); pump(0.5)
+        expect("запізнення UA→EN", tv.string, "hello", layout: us)
+        // 10d. Продовження слова й ручне перемикання в обидва боки, без змішування символів
+        fresh(us); type("ghbdsn"); pump(0.5)
+        expect("ручне: слово після раннього", tv.string, "привіт", layout: ua)
+        shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне UA→EN: усе слово", tv.string, "ghbdsn", layout: us)
+        shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне EN→UA: усе слово", tv.string, "привіт", layout: ua)
+        fresh(us); type("ghbd"); pump(0.5); shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне посеред слова: повернуто префікс", tv.string, "ghbd", layout: us)
+        type("sn"); pump(0.5)
+        expect("ручне посеред слова: допис без повторного авто", tv.string, "ghbdsn", layout: us)
+        shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне посеред слова: усе слово в UA", tv.string, "привіт", layout: ua)
+        type(" "); pump(0.4)
+        expect("ручне посеред слова: пробіл нічого не ламає", tv.string, "привіт ", layout: ua)
+        fresh(ua); type("hell"); pump(0.5); shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне посеред слова UA: префікс назад", tv.string, "рудд", layout: ua)
+        type("o"); pump(0.4); shiftTap(); shiftTap(); pump(0.5)
+        expect("ручне UA: після допису все слово в EN", tv.string, "hello", layout: us)
+        // 10f. Коми (CommaRules): окремий перемикач; правила й винятки з Windows
+        fresh(ua); typeUa("знаю що "); pump(0.7)
+        expect("кома: «знаю що» → «знаю, що»", tv.string, "знаю, що ", layout: ua)
+        fresh(ua); typeUa("знаю де він "); pump(0.7)
+        expect("кома: «знаю де він» → «знаю, де він»", tv.string, "знаю, де він ")
+        fresh(ua); typeUa("місто в якому "); pump(0.7)
+        expect("кома: «місто в якому» → «місто, в якому»", tv.string, "місто, в якому ")
+        fresh(ua); typeUa("такий як я тому що "); pump(0.7)
+        expect("кома: винятки «такий як я», «тому що» без коми", tv.string, "такий як я тому що ")
+        fresh(ua); m.autoComma = false; typeUa("знаю що "); pump(0.7); m.autoComma = true
+        expect("кома: перемикач вимкнено", tv.string, "знаю що ")
+        fresh(ua); typeUa("знаю що "); pump(0.7); shiftTap(); shiftTap(); pump(0.5)
+        expect("кома + подвійний Shift: слово стає EN, кома лишається", tv.string, "знаю, " + layouts.convertText("що") + " ", layout: us)
+        // Гілка 1 — ранню заміну дочекались ДО пробілу (до 1 с): тоді слово вже AutoConverted і після пробілу ставиться кома
+        fresh(ua); typeUa("знаю "); let rm0 = m.respectManual; m.respectManual = false; setLayout(us) // перевіряємо ранню заміну й кому, а не RespectManual (його — блок 17)
+        let a0 = m.stats.auto, c0 = m.stats.comma
+        type(layouts.convertText("якщо"))
+        let early = NSDate().addingTimeInterval(1)
+        while Date() < early as Date, tv.string != "знаю якщо" { pump(0.02) }
+        expect("рання заміна підтверджена до пробілу", tv.string, "знаю якщо", layout: ua)
+        expect("рання заміна: рівно одна автозаміна, коми ще немає", "\(m.stats.auto - a0) \(m.stats.comma - c0)", "1 0")
+        type(" "); pump(0.7)
+        expect("кома після раннього виправлення: «знаю, якщо»", tv.string, "знаю, якщо ", layout: ua)
+        expect("рання гілка: автозамін 1, ком 1", "\(m.stats.auto - a0) \(m.stats.comma - c0)", "1 1")
+        m.respectManual = rm0
+        // Гілка 2 — швидкий набір без паузи: пробіл приходить раніше за дебаунс раннього виправлення, слово конвертується після пробілу.
+        // Як у Windows (AutoCheckCore), конвертація і кома в одному проході взаємовиключні — коми немає
+        fresh(ua); typeUa("знаю "); let rm1 = m.respectManual; m.respectManual = false; setLayout(us)
+        let a1 = m.stats.auto, c1 = m.stats.comma
+        typeFast(layouts.convertText("якщо") + " ", gap: 0); pump(0.8)
+        expect("швидкий набір без паузи: конвертація після пробілу, без коми", tv.string, "знаю якщо ", layout: ua)
+        expect("швидка гілка: автозамін 1, ком 0", "\(m.stats.auto - a1) \(m.stats.comma - c1)", "1 0")
+        m.respectManual = rm1
+        // «zrof» — це «якща», не слово: розкладку посеред тексту змінили, а слово не чіпаємо (контекст між словами зберігається)
+        fresh(ua); typeUa("знаю "); setLayout(us); type("zrof "); pump(0.8)
+        expect("зміна розкладки між словами: не слово «zrof» лишається", tv.string, "знаю zrof ", layout: us)
+        // 10g. Пробіл після розділового знака
+        fresh(ua); typeUa("Привіт,як "); pump(0.7)
+        expect("пробіл після коми: «Привіт,як» → «Привіт, як»", tv.string, "Привіт, як ")
+        fresh(ua); m.spaceAfterPunct = false; typeUa("Привіт,як "); pump(0.7); m.spaceAfterPunct = true
+        expect("пробіл після коми: перемикач вимкнено", tv.string, "Привіт,як ")
+        // 10h. Caps Lock і дві великі літери
+        fresh(ua); typeCaps("ghbdsn "); pump(0.7)
+        expect("Caps Lock: «пРИВІТ» → «Привіт»", tv.string, "Привіт ", layout: ua)
+        fresh(us); typeCaps("hello "); pump(0.7)
+        expect("Caps Lock EN: «hELLO» → «Hello»", tv.string, "Hello ", layout: us)
+        fresh(us); m.fixCaps = false; typeCaps("hello "); pump(0.7); m.fixCaps = true
+        expect("Caps Lock: перемикач вимкнено", tv.string, "hELLO ")
+        // Shift+Caps = велика літера (macOS): усе слово великими — це не «пРИВІТ», не чіпаємо
+        fresh(ua); typeCaps("ghbdsn ", capsFrom: 0, shiftFirst: true); pump(0.7)
+        expect("Caps Lock з Shift: «ПРИВІТ» не чіпає", tv.string, "ПРИВІТ ", layout: ua)
+        fresh(us); typeCaps("hello ", capsFrom: 0); pump(0.7)
+        expect("Caps Lock з самого початку: «HELLO» не чіпає", tv.string, "HELLO ", layout: us)
+        fresh(ua); type("GHbdsn "); pump(0.7)
+        expect("дві великі: «ПРивіт» → «Привіт»", tv.string, "Привіт ", layout: ua)
+        fresh(us); type("HEllo "); pump(0.7)
+        expect("дві великі EN: «HEllo» → «Hello»", tv.string, "Hello ")
+        fresh(us); m.fixTwoCaps = false; type("HEllo "); pump(0.7); m.fixTwoCaps = true
+        expect("дві великі: перемикач вимкнено", tv.string, "HEllo ")
+        fresh(us); type("PFMEA NCR "); pump(0.6)
+        expect("абревіатури не чіпає", tv.string, "PFMEA NCR ")
+        // 10i. Велика літера на початку речення
+        fresh(ua); typeUa("Як справи. добре "); pump(0.7)
+        expect("речення UA: після крапки велика", tv.string, "Як справи. Добре ", layout: ua)
+        fresh(us); type("How are you? fine "); pump(0.7)
+        expect("речення EN: після «?» велика", tv.string, "How are you? Fine ")
+        fresh(ua); typeUa("Київ вул. добре "); pump(0.7)
+        expect("речення: після скорочення «вул.» без великої", tv.string, "Київ вул. добре ")
+        fresh(us); m.sentenceCaps = false; type("How are you? fine "); pump(0.7); m.sentenceCaps = true
+        expect("речення: перемикач вимкнено", tv.string, "How are you? fine ")
+        fresh(us); type("Hello. ghbdsn "); pump(0.8)
+        expect("рання + велика літера на початку речення", tv.string, "Hello. Привіт ", layout: ua)
+        // 10j. Ручне перемикання скасовує саме те, що зробила автоматика
+        fresh(us); type("How are you? fine "); pump(0.7); shiftTap(); shiftTap(); pump(0.5)
+        expect("подвійний Shift після великої літери: повертає малу, мова та сама", tv.string, "How are you? fine ", layout: us)
+        fresh(us); type("How are you? ghbdsn "); pump(0.9); shiftTap(); shiftTap(); pump(0.5)
+        expect("подвійний Shift після раннього + великої: усе назад", tv.string, "How are you? ghbdsn ", layout: us)
+        // Захист: у полі пароля правила ком і регістру не діють
+        m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(ua); pump(0.3)
+        typeUa("Як справи. добре "); pump(0.6)
+        expect("поле пароля: ком і регістру не чіпає", secure.stringValue, "Як справи. добре ")
+        win.makeFirstResponder(tv)
+        // 10k. Слова-винятки: заблоковані слова не змінюють розкладку (списки — у тимчасовій теці)
+        fresh(us); m.earlySwitch = false; type("ghbdsn "); pump(0.6)
+        expect("контроль без винятку: «ghbdsn» → «привіт»", tv.string, "привіт ", layout: ua)
+        fresh(us); m.earlySwitch = false; m.exceptions.add("ghbdsn"); type("ghbdsn "); pump(0.6)
+        expect("виняток: «ghbdsn» не змінює розкладку", tv.string, "ghbdsn ", layout: us)
+        m.earlySwitch = true
+        fresh(us); m.exceptions.add("ghbd"); type("ghbdsn"); pump(0.5)
+        expect("виняток-префікс (4+ літери) блокує раннє виправлення", tv.string, "ghbdsn", layout: us)
+        type(" "); pump(0.5)
+        expect("виняток-префікс блокує й виправлення після пробілу", tv.string, "ghbdsn ", layout: us)
+        fresh(us); m.exceptions.add("ghbdtn"); type("ghbd"); pump(0.5)
+        expect("виняток довший за префікс не зупиняє раннє виправлення (як Blocks у Windows)", tv.string, "прив", layout: ua)
+        fresh(ua); m.exceptions.add("добре"); typeUa("Як справи. добре "); pump(0.7)
+        expect("виняток не забороняє велику літеру на початку речення", tv.string, "Як справи. Добре ", layout: ua)
+        fresh(ua); m.exceptions.add("що"); typeUa("знаю що "); pump(0.7)
+        expect("виняток не забороняє кому", tv.string, "знаю, що ", layout: ua)
+        fresh(us); m.exceptions.add("hello"); typeCaps("hello "); pump(0.7)
+        expect("виняток забороняє виправлення Caps Lock", tv.string, "hELLO ", layout: us)
+        // 10l. Примусовий переклад
+        fresh(ua); type("gta "); pump(0.6)
+        expect("контроль без списку: «пеф» (клавіші gta) не чіпає", tv.string, "пеф ", layout: ua)
+        fresh(ua); m.force.add("gta"); type("gta "); pump(0.6)
+        expect("примусово: запис «gta» → «пеф» у UA стає «gta»", tv.string, "gta ", layout: us)
+        fresh(ua); m.force.add("пеф"); type("gta "); pump(0.6)
+        expect("примусово: запис «пеф» (як набрано) → «gta»", tv.string, "gta ", layout: us)
+        fresh(ua); m.force.add("gta"); m.exceptions.add("пеф"); type("gta "); pump(0.6)
+        expect("виняток сильніший за примусовий список", tv.string, "пеф ", layout: ua)
+        fresh(us); m.force.add("gta"); type("gta "); pump(0.6) // лише «gta»: у Windows запис «пеф» теж спрацював би на «gta» в EN (Contains(alt))
+        expect("правильно набране «gta» в EN не стає «пеф»", tv.string, "gta ", layout: us)
+        // 10m. Скасування автовиправлення подвійним Shift і виняток (прапорець за замовчуванням увімкнений, як у Windows)
+        fresh(us); m.earlySwitch = false; m.undoAddsException = false; type("ghbdsn "); pump(0.6); shiftTap(); shiftTap(); pump(0.5)
+        expect("скасування з вимкненим прапорцем слово у винятки НЕ додає", String(m.exceptions.contains("ghbdsn")), "false")
+        fresh(us); m.earlySwitch = false; type("ghbdsn "); pump(0.6); shiftTap(); shiftTap(); pump(0.5)
+        expect("скасування: слово повернуте", tv.string, "ghbdsn ", layout: us)
+        expect("скасування за замовчуванням додає слово у винятки (як у Windows)", String(m.exceptions.contains("ghbdsn")), "true")
+        m.earlySwitch = true // два попередні сценарії вимикали раннє виправлення — повертаємо для наступних
+        let reread = WordList(dir: m.exceptions.url.deletingLastPathComponent(), file: "exceptions.txt", header: WordList.exceptionsHeader)
+        expect("виняток записано у файл (зберігається між запусками)", String(reread.contains("ghbdsn")), "true")
+        fresh(us, keepLists: true); type("ghbdsn "); pump(0.6)
+        expect("засвоєне слово далі не виправляється", tv.string, "ghbdsn ", layout: us)
+        fresh(us); type("ghbd"); pump(0.5); shiftTap(); shiftTap(); pump(0.5)
+        expect("скасування раннього виправлення: слово назад", tv.string, "ghbd", layout: us)
+        expect("скасування раннього виправлення запам'ятовує префікс", String(m.exceptions.contains("ghbd")), "true")
+        fresh(us); type("How are you? fine "); pump(0.7); shiftTap(); shiftTap(); pump(0.5)
+        expect("скасування лише великої літери слово у винятки не додає", String(m.exceptions.contains("fine")), "false")
+        fresh(us)
+        // 10e. Зміна фокуса без кліку й клавіші, поки заміна ще відкладена (earlyTimer / tailTimer): нічого не має потрапити в нове поле
+        fresh(us); type("ghbd"); win.makeFirstResponder(tv2); pump(0.4)
+        expect("фокус змінився до ранньої заміни: старе поле", tv.string, "ghbd")
+        expect("фокус змінився до ранньої заміни: нове поле порожнє", tv2.string, "")
+        fresh(us); type("ghbd"); pump(0.12); layouts.select(us); pump(0.05); type("sn"); win.makeFirstResponder(tv2); pump(0.4)
+        expect("фокус змінився до дописування хвоста: нове поле порожнє", tv2.string, "")
+        expect("фокус змінився до дописування хвоста: старе поле лишилось як було", tv.string, "привsn")
+        // Клік мишею (власне вікно, у друге поле) скидає слово: відкладена заміна не виконується
+        fresh(us); type("ghbd")
+        let sh = NSScreen.screens[0].frame.height
+        let p2 = win.convertPoint(toScreen: tv2.convert(NSPoint(x: 100, y: 20), to: nil))
+        for down in [true, false] {
+            requireActive()
+            // клік лише всередині власного вікна
+            guard win.frame.contains(p2) else { log("e2e: точка кліку поза вікном тесту"); exit(4) }
+            let e = CGEvent(mouseEventSource: nil, mouseType: down ? .leftMouseDown : .leftMouseUp, mouseCursorPosition: CGPoint(x: p2.x, y: sh - p2.y), mouseButton: .left)
+            e?.post(tap: .cghidEventTap); pump(0.02)
+        }
+        pump(0.4)
+        expect("клік: старе поле без заміни", tv.string, "ghbd")
+        expect("клік: нове поле порожнє", tv2.string, "")
+        layouts.select(us); pump(0.1)
+        // 11. Хибні спрацювання: правильні слова й назви в обох розкладках не змінюються
+        fresh(us); type("stratoris uzhhorod hexcel kanban "); pump(0.6)
+        expect("рання: англ. назви не чіпає", tv.string, "stratoris uzhhorod hexcel kanban ", layout: us)
+        fresh(us); type("PFMEA GitHub iPhone "); pump(0.5)
+        expect("рання: абревіатури/CamelCase не чіпає", tv.string, "PFMEA GitHub iPhone ", layout: us)
+        fresh(ua); type(layouts.convertText("препрег автоклав закарпаття ")); pump(0.6)
+        expect("рання: укр. слова в UA не чіпає", tv.string, "препрег автоклав закарпаття ", layout: ua)
+        // 12. Подвійний Shift після раннього: повертає, і слово більше не виправляється саме (ні на льоту, ні після пробілу)
+        fresh(us); type("ghbdsn"); pump(0.5); shiftTap(); shiftTap(); pump(0.5)
+        expect("рання + подвійний Shift = назад", tv.string, "ghbdsn", layout: us)
+        type(" "); pump(0.5)
+        expect("після ручного повернення авто слово не чіпає", tv.string, "ghbdsn ", layout: us)
+        // 13. Раннє вимкнено: до пробілу слово лишається, після пробілу виправляється як раніше
+        fresh(us); m.earlySwitch = false; type("ghbdsn"); pump(0.5)
+        expect("рання вимкнена: до пробілу без змін", tv.string, "ghbdsn", layout: us)
+        type(" "); pump(0.5)
+        expect("рання вимкнена: після пробілу як раніше", tv.string, "привіт ", layout: ua)
+        m.earlySwitch = true
+        // 14. Авто вимкнено повністю — раннє теж мовчить
+        fresh(us); m.autoMode = false; type("ghbdsn"); pump(0.5)
+        expect("авто вимкнене: рання не діє", tv.string, "ghbdsn", layout: us)
+        m.autoMode = true
+        // 16. Backspace одразу після автовиправлення скасовує його (BackspaceUndo у Windows)
+        fresh(us); m.earlySwitch = false; type("ghbdsn "); pump(0.6); key(51); pump(0.6)
+        expect("Backspace скасовує зміну розкладки: слово і пробіл як були", tv.string, "ghbdsn ", layout: us)
+        expect("Backspace-скасування за замовчуванням додає виняток (UndoAddsException)", String(m.exceptions.contains("ghbdsn")), "true")
+        key(51); pump(0.3)
+        expect("наступний Backspace — звичайний", tv.string, "ghbdsn", layout: us)
+        fresh(us); m.earlySwitch = false; m.undoAddsException = false; type("ghbdsn "); pump(0.6); key(51); pump(0.6)
+        expect("Backspace-скасування з вимкненим прапорцем виняток не додає", String(m.exceptions.contains("ghbdsn")), "false")
+        type(" "); pump(0.5)
+        expect("після Backspace-скасування авто слово не чіпає", tv.string, "ghbdsn  ", layout: us)
+        fresh(us); m.earlySwitch = false; type("ghbdsn "); pump(0.6); type("x"); key(51); pump(0.5)
+        expect("Backspace після іншої клавіші — звичайний (скасування лише одразу)", tv.string, "привіт ", layout: ua)
+        fresh(us); m.earlySwitch = false; m.backspaceUndo = false; type("ghbdsn "); pump(0.6); key(51); pump(0.5); m.backspaceUndo = true
+        expect("перемикач вимкнено: Backspace звичайний", tv.string, "привіт", layout: ua)
+        fresh(us); m.earlySwitch = false; type("hello "); pump(0.6); key(51); pump(0.4)
+        expect("без автовиправлення Backspace працює як завжди", tv.string, "hello", layout: us)
+        fresh(us); m.earlySwitch = false; type("ghbd"); pump(0.4); key(51); pump(0.4)
+        expect("Backspace посеред слова — звичайний", tv.string, "ghb", layout: us)
+        m.earlySwitch = true
+        fresh(us); type("ghbd"); pump(0.5); key(51); pump(0.5)
+        expect("Backspace після раннього виправлення повертає слово", tv.string, "ghbd", layout: us)
+        type(" "); pump(0.5)
+        expect("після скасування раннього авто слово не чіпає", tv.string, "ghbd ", layout: us)
+        fresh(ua); typeUa("знаю що "); pump(0.7); key(51); pump(0.6)
+        expect("Backspace скасовує кому", tv.string, "знаю що ", layout: ua)
+        expect("скасування коми виняток не додає", String(m.exceptions.contains("що")), "false")
+        fresh(ua); typeUa("Привіт,як "); pump(0.7); key(51); pump(0.6)
+        expect("Backspace скасовує пробіл після коми", tv.string, "Привіт,як ", layout: ua)
+        fresh(ua); type("vzcj "); pump(0.7); key(51); pump(0.6)
+        expect("Backspace скасовує апостроф", tv.string, "мясо ", layout: ua)
+        fresh(us); type("How are you? fine "); pump(0.7); key(51); pump(0.6)
+        expect("Backspace скасовує велику літеру речення", tv.string, "How are you? fine ", layout: us)
+        expect("велика літера речення виняток не додає", String(m.exceptions.contains("fine")), "false")
+        fresh(us); m.earlySwitch = false; type("HEllo "); pump(0.7); key(51); pump(0.6)
+        expect("Backspace скасовує «дві великі»", tv.string, "HEllo ", layout: us)
+        m.earlySwitch = true
+        m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(us); pump(0.3)
+        type("ghbdsn "); pump(0.6); key(51); pump(0.4)
+        expect("поле пароля: Backspace звичайний, нічого не відновлює", secure.stringValue, "ghbdsn", layout: us)
+        // 17. RespectManual: перше слово після ручної зміни розкладки не перекладається
+        fresh(ua); typeUa("привіт "); pump(0.4); setLayout(us); type("ghbdsn "); pump(0.7)
+        expect("ручна зміна мови: перше слово не перекладається", tv.string, "привіт ghbdsn ", layout: us)
+        type("ghbdsn "); pump(0.7)
+        expect("ручна зміна мови: друге слово вже перекладається", tv.string, "привіт ghbdsn привіт ", layout: ua)
+        fresh(ua); typeUa("привіт "); pump(0.4); setLayout(us); type("ghbdsn"); pump(0.6)
+        expect("ручна зміна мови: раннє виправлення мовчить", tv.string, "привіт ghbdsn", layout: us)
+        fresh(ua); m.respectManual = false; typeUa("привіт "); pump(0.4); setLayout(us); type("ghbdsn "); pump(0.7)
+        expect("перемикач вимкнено: перше слово перекладається", tv.string, "привіт привіт ", layout: ua)
+        fresh(us); type("How are you? "); pump(0.4); setLayout(ua); typeUa("добре "); pump(0.7)
+        expect("ручна зміна мови: велика літера речення все одно ставиться", tv.string, "How are you? Добре ", layout: ua)
+        fresh(us); type("ghbdsn "); pump(0.7); type("hello "); pump(0.7)
+        expect("автоматична зміна мови ручною не вважається", tv.string, "привіт hello ", layout: us)
+        fresh(ua); typeUa("привіт "); pump(0.4); setLayout(us); type("ghbdsn "); pump(0.7); key(51); pump(0.4)
+        expect("ручна зміна мови + Backspace без автодії: звичайний", tv.string, "привіт ghbdsn", layout: us)
+        // 15. Поле пароля: раннє виправлення не діє
+        m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(us); pump(0.3)
+        type("ghbdsn"); pump(0.5)
+        expect("поле пароля: рання не чіпає", secure.stringValue, "ghbdsn", layout: us)
+        m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(us); pump(0.3)
+        typeFast("ghbdsn", gap: 0); pump(0.6)
+        expect("поле пароля: швидкий набір не чіпає", secure.stringValue, "ghbdsn", layout: us)
+        print("tap бачив keyDown: \(m.seen)")
+        print("статистика: авто=\(m.stats.auto) ручних=\(m.stats.manual) пропущено-secure=\(m.stats.skippedSecure)")
+        if let o = orig { layouts.select(o) }
+        print(fails == 0 ? "E2E: усе пройшло" : "E2E: провалів \(fails)")
+        try? FileManager.default.removeItem(at: e2eData) // тимчасові списки тесту
+        exit(fails == 0 ? 0 : 1)
+    }
+}
