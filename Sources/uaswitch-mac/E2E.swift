@@ -88,7 +88,7 @@ func runE2E(_ m: Monitor) {
         }
         guard ok() else { log("e2e: фокус не повернувся в tv за 2 с (firstResponder=\(String(describing: win.firstResponder))) — зупиняюсь без введення"); exit(5) }
     }
-    func fresh(_ s: Layouts.Source, keepLists: Bool = false) { if !keepLists { m.exceptions.setAll([]); m.force.setAll([]); m.undoAddsException = true; m.respectManual = true; m.backspaceUndo = true }; m.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(s); requireFocusInTv(); pump(0.1) }
+    func fresh(_ s: Layouts.Source, keepLists: Bool = false) { if !keepLists { m.exceptions.setAll([]); m.force.setAll([]); m.replacements.setAll([]); m.autoReplace = true; m.undoAddsException = true; m.respectManual = true; m.backspaceUndo = true }; m.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(s); requireFocusInTv(); pump(0.1) }
 
     var fails = 0
     func expect(_ name: String, _ got: String, _ want: String, layout wantLayout: Layouts.Source? = nil) {
@@ -421,6 +421,83 @@ func runE2E(_ m: Monitor) {
         m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(us); pump(0.3)
         typeFast("ghbdsn", gap: 0); pump(0.6)
         expect("поле пароля: швидкий набір не чіпає", secure.stringValue, "ghbdsn", layout: us)
+        // 18. Автозаміна (AutoReplace.cs): список задається тут, файл — у тимчасовій теці
+        let dot = layouts.convertText("/") // що дає клавіша «/» в UA-розкладці (кінцевий знак після скорочення)
+        fresh(ua); m.replacements.setAll([("спс", "дякую")]); typeUa("спс "); pump(0.6)
+        expect("автозаміна UA: «спс » → «дякую »", tv.string, "дякую ", layout: ua)
+        fresh(ua); m.replacements.setAll([("спс", "дякую")]); type("cgc/ "); pump(0.6)
+        expect("автозаміна: кінцевий знак зберігається", tv.string, "дякую\(dot) ", layout: ua)
+        fresh(ua); m.replacements.setAll([("спс", "дякую")]); typeUa("Спс "); pump(0.6)
+        expect("автозаміна: Спс → Дякую (велика літера скорочення)", tv.string, "Дякую ", layout: ua)
+        fresh(us); m.replacements.setAll([("спс", "дякую")]); type("cgc "); pump(0.6)
+        expect("автозаміна: скорочення в іншій розкладці (EN) теж спрацьовує, розкладка не змінюється", tv.string, "дякую ", layout: us)
+        fresh(us); m.replacements.setAll([(".дата", "{дата}")])
+        let dBefore = AutoReplace.expand("{дата}"); type(".lfnf "); pump(0.6); let dAfter = AutoReplace.expand("{дата}")
+        expect("автозаміна: .дата (набрано в EN) → поточна дата", [dBefore + " ", dAfter + " "].contains(tv.string) ? "дата" : tv.string, "дата")
+        // вимкнення
+        fresh(ua); m.replacements.setAll([("привіт", "вітаю")]); m.autoReplace = false; typeUa("привіт "); pump(0.6)
+        expect("автозаміна вимкнена: слово не чіпається", tv.string, "привіт ", layout: ua)
+        m.autoReplace = true; typeUa("привіт "); pump(0.6)
+        expect("автозаміна знову ввімкнена", tv.string, "привіт вітаю ", layout: ua)
+        fresh(ua); m.replacements.setAll([("спс", "дякую")]); m.autoMode = false; typeUa("спс "); pump(0.6)
+        expect("автозаміна працює й при вимкненому автовиправленні", tv.string, "дякую ", layout: ua)
+        m.autoMode = true
+        fresh(ua); m.replacements.setAll([("спс", "дякую")]); m.autoReplace = false; m.autoMode = false; typeUa("спс "); pump(0.6)
+        expect("обидва вимкнені: нічого не змінюється", tv.string, "спс ", layout: ua)
+        m.autoMode = true; m.autoReplace = true
+        // конфлікти й пріоритети
+        fresh(us); m.earlySwitch = true; m.replacements.setAll([("ghbdsn", "hello world")]); type("ghbdsn "); pump(0.7)
+        expect("пріоритет: автозаміна сильніша за переклад розкладки", tv.string, "hello world ", layout: us)
+        fresh(us); m.replacements.setAll([("ghbdsn", "hi")]); type("ghbdsn"); pump(0.6)
+        expect("пріоритет: поки набирається скорочення, раннє виправлення мовчить", tv.string, "ghbdsn", layout: us)
+        type(" "); pump(0.6)
+        expect("пріоритет: після пробілу скорочення замінюється", tv.string, "hi ", layout: us)
+        fresh(us); m.replacements.setAll([("спс", "дякую")]); m.exceptions.add("спс"); type("cgc "); pump(0.6)
+        expect("пріоритет: автозаміна сильніша за слово-виняток", tv.string, "дякую ", layout: us)
+        fresh(ua); m.replacements.setAll([("що", "що саме")]); typeUa("знаю що "); pump(0.8)
+        expect("пріоритет: після автозаміни кома не ставиться", tv.string, "знаю що саме ", layout: ua)
+        fresh(us); m.replacements.setAll([("ty", "thank you")]); type("Hello? ty "); pump(0.7)
+        expect("пріоритет: після автозаміни велика літера речення не ставиться", tv.string, "Hello? thank you ", layout: us)
+        fresh(ua); m.replacements.setAll([("СПС", "перше"), ("спс", "друге")]); typeUa("спс "); pump(0.6)
+        expect("конфлікт правил: однакові скорочення без урахування регістру — діє останнє", tv.string, "друге ", layout: ua)
+        fresh(ua); m.replacements.setAll([("сп", "коротке"), ("спс", "довге")]); typeUa("спс "); pump(0.6)
+        expect("конфлікт правил: скорочення-префікс не заважає довшому (точний збіг слова)", tv.string, "довге ", layout: ua)
+        fresh(us); m.replacements.setAll([("спс", "дякую")]); type("cgc"); pump(0.3); key(36); pump(0.4)
+        expect("Enter відразу після скорочення: заміни немає (відмінність від Windows)", tv.string, "cgc\n", layout: us)
+        // багаторядковий текст і Backspace-скасування
+        func flat(_ t: String) -> String { t.replacingOccurrences(of: "\u{2028}", with: "\n") }
+        fresh(ua); m.replacements.setAll([("адр", "вул. Тестова\nм. Місто")]); typeUa("адр "); pump(0.7)
+        expect("автозаміна: багаторядковий текст (Shift+Return)", flat(tv.string), "вул. Тестова\nм. Місто ", layout: ua)
+        key(51); pump(0.8)
+        expect("Backspace скасовує багаторядкову автозаміну", tv.string, "адр ", layout: ua)
+        fresh(ua); m.replacements.setAll([("спс", "дякую")]); typeUa("спс "); pump(0.6); key(51); pump(0.6)
+        expect("Backspace скасовує автозаміну: скорочення й пробіл як були", tv.string, "спс ", layout: ua)
+        expect("скасування автозаміни виняток не додає", String(m.exceptions.contains("спс")), "false")
+        type(" "); pump(0.5)
+        expect("після скасування автозаміна цього слова не повторюється", tv.string, "спс  ", layout: ua)
+        fresh(ua); m.replacements.setAll([("спс", "дякую")]); typeUa("спс "); pump(0.6); key(51); pump(0.5); key(51); pump(0.3)
+        expect("наступний Backspace — звичайний", tv.string, "спс", layout: ua)
+        fresh(ua); m.replacements.setAll([("спс", "дякую")]); typeUa("спс "); pump(0.6); type("x"); key(51); pump(0.4)
+        expect("Backspace після іншої клавіші — звичайний", tv.string, "дякую ", layout: ua)
+        fresh(ua); m.replacements.setAll([("спс", "дякую")]); m.backspaceUndo = false; typeUa("спс "); pump(0.6); key(51); pump(0.4); m.backspaceUndo = true
+        expect("перемикач Backspace вимкнено: звичайний Backspace", tv.string, "дякую", layout: ua)
+        // ручна правка файлу списку підхоплюється без перезапуску
+        fresh(ua); m.replacements.setAll([("спс", "дякую")])
+        try? "# x\nтест\tпрацює\n".write(to: m.replacements.url, atomically: true, encoding: .utf8); pump(0.2)
+        typeUa("тест "); pump(0.6)
+        expect("ручна правка файлу автозаміни підхоплюється", tv.string, "працює ", layout: ua)
+        // захищені поля: пароль (Secure Input) — ні заміни, ні скасування
+        m.resetAll(); m.replacements.setAll([("спс", "дякую")]); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(ua); pump(0.3)
+        typeUa("спс "); pump(0.6)
+        expect("поле пароля: автозаміна не діє", secure.stringValue, "спс ", layout: ua)
+        key(51); pump(0.4)
+        expect("поле пароля: Backspace звичайний", secure.stringValue, "спс", layout: ua)
+        m.resetAll(); secure.stringValue = ""; setLayout(us); pump(0.2); type("cgc "); pump(0.6)
+        expect("поле пароля: скорочення в іншій розкладці теж не діє", secure.stringValue, "cgc ", layout: us)
+        // зміна фокуса між набором і заміною: заміна не потрапляє в інше поле
+        fresh(ua); m.replacements.setAll([("спс", "дякую")]); typeUa("спс"); pump(0.2); win.makeFirstResponder(tv2); pump(0.1); type(" "); pump(0.6)
+        expect("інше поле: заміни немає", tv2.string, " ")
+        win.makeFirstResponder(tv)
         print("tap бачив keyDown: \(m.seen)")
         print("статистика: авто=\(m.stats.auto) ручних=\(m.stats.manual) пропущено-secure=\(m.stats.skippedSecure)")
         if let o = orig { layouts.select(o) }

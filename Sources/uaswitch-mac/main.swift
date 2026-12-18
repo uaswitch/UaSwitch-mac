@@ -49,6 +49,7 @@ final class Target: NSObject {
     }
     @objc func openExceptions() { monitor.exceptions.openInEditor() }
     @objc func openForce() { monitor.force.openInEditor() }
+    @objc func openReplacements() { monitor.replacements.openInEditor() }
     @objc func quit() { NSApp.terminate(nil) }
 }
 
@@ -75,13 +76,13 @@ func runMenuBar(_ monitor: Monitor) {
     let flags: [(String, ReferenceWritableKeyPath<Monitor, Bool>)] = [
         ("Коми перед сполучниками", \.autoComma), ("Пробіл після розділових знаків", \.spaceAfterPunct),
         ("Backspace скасовує автовиправлення", \.backspaceUndo), ("Не перекладати перше слово після ручної зміни мови", \.respectManual), ("Запам'ятовувати скасовані слова (виняток)", \.undoAddsException), ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
-        ("Велика літера на початку речення", \.sentenceCaps)]
+        ("Велика літера на початку речення", \.sentenceCaps), ("Автозаміна скорочень текстом", \.autoReplace)]
     for (title, kp) in flags {
         let mi = NSMenuItem(title: title, action: #selector(Target.toggleFlag(_:)), keyEquivalent: ""); mi.target = t
         mi.representedObject = kp; mi.state = monitor[keyPath: kp] ? .on : .off; menu.addItem(mi)
     }
     menu.addItem(.separator())
-    for (title, sel) in [("Слова-винятки…", #selector(Target.openExceptions)), ("Примусовий переклад…", #selector(Target.openForce))] {
+    for (title, sel) in [("Слова-винятки…", #selector(Target.openExceptions)), ("Примусовий переклад…", #selector(Target.openForce)), ("Автозаміна…", #selector(Target.openReplacements))] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; menu.addItem(mi)
     }
     menu.addItem(.separator())

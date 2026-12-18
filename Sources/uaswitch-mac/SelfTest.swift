@@ -192,6 +192,65 @@ func runSelfTest() -> Bool {
     check("undoAddsException за замовчуванням увімкнений", mon.undoAddsException)
     check("respectManual за замовчуванням увімкнений (як RespectManual у Windows)", mon.respectManual)
     check("backspaceUndo за замовчуванням увімкнений (як BackspaceUndo у Windows)", mon.backspaceUndo)
+    // 11. Автозаміна (AutoReplace.cs): формат файлу, пошук, регістр, пріоритети, змінні, значення за замовчуванням — у тимчасовій теці
+    let ard = tmp.appendingPathComponent("autoreplace", isDirectory: true)
+    let ar = AutoReplace(dir: ard)
+    check("автозаміна: спершу порожньо, файлу немає", ar.count == 0 && !FileManager.default.fileExists(atPath: ar.url.path))
+    ar.addDefaultsOnce()
+    check("автозаміна: стандартні .дата → {дата}, .час → {час}", ar.all().map { "\($0.key)=\($0.text)" } == [".дата={дата}", ".час={час}"], "\(ar.all())")
+    ar.setAll(ar.all().filter { $0.key != ".час" })
+    ar.addDefaultsOnce()
+    check("автозаміна: видалене стандартне не повертається", !ar.contains(".час") && ar.contains(".дата"))
+    let ar2 = AutoReplace(dir: tmp.appendingPathComponent("autoreplace-user", isDirectory: true))
+    ar2.setAll([(".ДАТА", "мій текст")]); ar2.addDefaultsOnce()
+    check("автозаміна: стандартні не перезаписують власний запис, .час додається", ar2.tryMatch(".дата")?.repl == "мій текст" && ar2.contains(".час"), "\(ar2.all())")
+    ar.setAll([("спс", "дякую"), ("  адр  ", "вул. Тестова, 1"), ("", "нічого"), ("порожньо", ""), ("тел", "+380 00 000 00 00"), ("шапка", "Добрий день,\r\nколего!\tТаб\\Кінець"), ("СПС", "інше")])
+    check("автозаміна: порожні відкидаються, ключ обрізається, дубль (без регістру) міняє текст", ar.count == 4 && ar.tryMatch("спс")?.repl == "інше" && ar.contains("адр") && !ar.contains("порожньо"), "\(ar.all())")
+    check("автозаміна: перше написання скорочення лишається", ar.all().contains { $0.key == "спс" } && !ar.all().contains { $0.key == "СПС" })
+    check("автозаміна: CRLF у тексті → один \\n", ar.tryMatch("шапка")?.repl == "Добрий день,\nколего!\tТаб\\Кінець", "\(ar.tryMatch("шапка")?.repl ?? "nil")")
+    let arText = (try? String(contentsOf: ar.url, encoding: .utf8)) ?? ""
+    check("автозаміна: файл — заголовок і «скорочення<TAB>текст» з екрануванням", arText.hasPrefix(AutoReplace.header + "\n") && arText.contains("шапка\tДобрий день,\\nколего!\\tТаб\\\\Кінець\n") && !arText.contains("\r"), arText.replacingOccurrences(of: "\n", with: " ⏎ "))
+    let ar3 = AutoReplace(dir: ard)
+    check("автозаміна: список переживає перезапуск (туди й назад)", ar3.all().map { $0.key + "|" + $0.text } == ar.all().map { $0.key + "|" + $0.text })
+    // Файл у форматі Windows: BOM, CRLF, коментар, рядок без табуляції, табуляція на початку
+    let winFile = "\u{FEFF}# коментар\r\nбв\tбуду відсутній\r\nбезтабу\r\n\tпорожнє скорочення\r\n#х\tне запис\r\nпс\tз новим\\nрядком\r\n"
+    let wd = tmp.appendingPathComponent("autoreplace-win", isDirectory: true)
+    try? FileManager.default.createDirectory(at: wd, withIntermediateDirectories: true)
+    try? winFile.write(to: wd.appendingPathComponent("autoreplace.txt"), atomically: true, encoding: .utf8)
+    let arw = AutoReplace(dir: wd)
+    check("автозаміна: файл Windows (BOM, CRLF, коментарі, \\n) читається", arw.all().map { $0.key } == ["бв", "пс"] && arw.tryMatch("пс")?.repl == "з новим\nрядком" && arw.tryMatch("бв")?.repl == "буду відсутній", "\(arw.all())")
+    // Ручна правка файлу підхоплюється без перезапуску
+    try? (arText + "нов\tдодано вручну\n").write(to: ar.url, atomically: true, encoding: .utf8)
+    check("автозаміна: ручна правка файлу підхоплюється", ar.tryMatch("нов")?.repl == "додано вручну")
+    ar.setAll(ar.all().filter { $0.key != "нов" })
+    // TryMatch: регістр, розділові знаки в кінці
+    check("автозаміна: без урахування регістру", ar.tryMatch("спс")?.repl == "інше" && ar.tryMatch("СПС")?.repl == "Інше" && ar.tryMatch("Спс")?.repl == "Інше")
+    check("автозаміна: велика літера скорочення → велика літера тексту", ar.tryMatch("Адр")?.repl == "Вул. Тестова, 1" && ar.tryMatch("адр")?.repl == "вул. Тестова, 1")
+    check("автозаміна: кінцеві знаки зберігаються (суфікс)", ar.tryMatch("спс,")?.suffix == "," && ar.tryMatch("спс?!")?.suffix == "?!" && ar.tryMatch("спс")?.suffix == "")
+    check("автозаміна: не скорочення / лише знаки / знак усередині — не збігається", ar.tryMatch("спсс") == nil && ar.tryMatch(",") == nil && ar.tryMatch("") == nil && ar.tryMatch("с.пс") == nil && ar.tryMatch("спс)") == nil)
+    check("автозаміна: Enter-подібний \\n у суфіксі не береться (лише .,!?;:)", ar.tryMatch("спс\n") == nil)
+    check("автозаміна: IsPrefix без урахування регістру", ar.isPrefix("сп") && ar.isPrefix("СПС") && ar.isPrefix("а") && !ar.isPrefix("спсс") && !ar.isPrefix("ябл"))
+    // Скорочення, набране в іншій розкладці (порядок TryAutoReplace)
+    let sps = layouts.convertText("спс")
+    check("автозаміна: «cgc» у EN = «спс» у UA → знайдено через іншу розкладку", sps == "cgc" && ar.resolve(typed: "cgc", alt: layouts.convertText("cgc"))?.repl == "інше")
+    check("автозаміна: Cgc → велика літера", ar.resolve(typed: "Cgc", alt: layouts.convertText("Cgc"))?.repl == "Інше")
+    check("автозаміна: набране як є сильніше за іншу розкладку", { let a = AutoReplace(dir: tmp.appendingPathComponent("ar-prio", isDirectory: true)); a.setAll([("cgc", "англ."), ("спс", "укр.")]); return a.resolve(typed: "cgc", alt: "спс")?.repl == "англ." }())
+    check("автозаміна: інша розкладка із знаком у кінці не береться", ar.resolve(typed: "xx", alt: "спс,") == nil && ar.resolve(typed: "xx", alt: "спс.") == nil)
+    let ar4 = AutoReplace(dir: tmp.appendingPathComponent("ar-dot", isDirectory: true)); ar4.addDefaultsOnce()
+    let dotTyped = "." + String(layouts.convertText("дата").prefix(4)) // у EN-розкладці: «.lfnf»
+    check("автозаміна: «.lfnf» (EN) → .дата → {дата}", ar4.resolve(typed: dotTyped, alt: layouts.convertText(dotTyped))?.repl == "{дата}", "typed=\(dotTyped) alt=\(layouts.convertText(dotTyped))")
+    check("автозаміна: ранній вибір не втручається, поки набирається скорочення", ar.isTypingAbbreviation(cur: "спс", alt: "cgc") && ar4.isTypingAbbreviation(cur: ".lfn", alt: ".дат") && !ar.isTypingAbbreviation(cur: "ghbd", alt: "прив"))
+    // Змінні: {дата}, {час}, {буфер} (і англійською); буфер читається лише за потреби
+    var cal = DateComponents(); cal.year = 2026; cal.month = 3; cal.day = 7; cal.hour = 9; cal.minute = 5
+    let when = Calendar.current.date(from: cal)!
+    var clipReads = 0
+    let exp = AutoReplace.expand("{дата} {date} {час} {time}", now: when, clipboard: { clipReads += 1; return "X" })
+    check("автозаміна: {дата}/{час} у форматі Windows (дд.мм.рррр, гг:хх)", exp == "07.03.2026 07.03.2026 09:05 09:05" && clipReads == 0, exp)
+    check("автозаміна: {буфер}/{clipboard}; вміст буфера не розкривається вдруге", AutoReplace.expand("[{буфер}|{clipboard}]", now: when, clipboard: { "a{дата}" }) == "[a{дата}|a{дата}]")
+    check("автозаміна: порожній буфер → порожньо; текст без змінних не чіпається", AutoReplace.expand("a{буфер}b", clipboard: { nil }) == "ab" && AutoReplace.expand("просто текст") == "просто текст")
+    check("автозаміна: EraseCount — перенесення рядка одне натискання, \\r не рахується", AutoReplace.eraseCount("ab") == 2 && AutoReplace.eraseCount("a\nb") == 3 && AutoReplace.eraseCount("a\r\nb") == 3 && AutoReplace.eraseCount("") == 0)
+    check("автозаміна: escape/unescape — туди й назад", AutoReplace.unescape(AutoReplace.escape("a\\b\nc\td\\n")) == "a\\b\nc\td\\n" && AutoReplace.unescape("x\\") == "x\\" && AutoReplace.unescape("\\q") == "q")
+    check("автозаміна: перемикач за замовчуванням увімкнений, стандартні скорочення додано (як у Windows)", mon.autoReplace && mon.replacements.contains(".дата") && mon.replacements.contains(".час"))
     print("\(total - fail)/\(total) пройдено")
     return fail == 0
 }

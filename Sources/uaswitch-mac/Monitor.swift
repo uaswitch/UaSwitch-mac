@@ -13,6 +13,8 @@ final class Monitor {
     var autoComma = true, spaceAfterPunct = true, fixCaps = true, fixTwoCaps = true, sentenceCaps = true
     /// Backspace одразу після автовиправлення скасовує його (`BackspaceUndo` у Windows, за замовчуванням увімкнено)
     var backspaceUndo = true
+    /// Автозаміна скорочень текстом після пробілу (`Settings.AutoReplace` у Windows, за замовчуванням увімкнено)
+    var autoReplace = true
     /// Перше слово після ручної зміни розкладки не перекладається автоматично (`RespectManual` у Windows, за замовчуванням увімкнено)
     var respectManual = true
     var onCorrected: ((_ auto: Bool) -> Void)?
@@ -46,10 +48,12 @@ final class Monitor {
     // Подвійний Shift
     private var shiftDownAt = 0.0, lastTapAt = 0.0, otherKey = false, shiftIsDown = false
     private(set) var seen = 0
-    private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, tail: 0, comma: 0, undone: 0)
+    private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, tail: 0, comma: 0, undone: 0, replaced: 0)
 
     /// Слова-винятки й примусовий переклад (локальні файли, як exceptions.txt і force.txt у Windows).
     let exceptions: WordList, force: WordList
+    /// Автозаміна: скорочення → текст (локальний файл `autoreplace.txt`, формат як у Windows).
+    let replacements: AutoReplace
     /// Скасування автовиправлення подвійним Shift додає слово у винятки (як `UndoAddsException` у Windows).
     /// За замовчуванням увімкнено, як у Windows (так задумано: слово, яке людина сама скасувала, більше не виправляється).
     /// Це єдине місце, де програма пише набране слово на диск (локально, у exceptions.txt); вимикається в меню.
@@ -97,6 +101,8 @@ final class Monitor {
         det = detector; lay = layouts
         exceptions = WordList(dir: dataDir, file: "exceptions.txt", header: WordList.exceptionsHeader)
         force = WordList(dir: dataDir, file: "force.txt", header: WordList.forceHeader)
+        replacements = AutoReplace(dir: dataDir)
+        replacements.addDefaultsOnce() // `.дата`, `.час`: один раз, видалені людиною не повертаються
     }
 
     // MARK: tap
@@ -217,7 +223,9 @@ final class Monitor {
         guard autoMode, earlySwitch, !earlyDone, !noAuto, !(manualLayout && respectManual), !hasLate, trailing == 0, keys.count >= 4, lay.ready, !keys.contains(where: { $0.caps != capsOn }),
               let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return nil }
         let alt = cur.id == ua.id ? en : ua
-        guard let ct = reading(cur), let at = reading(alt), !exceptions.blocks(ct), det.shouldSwitchEarly(ct, at, curIsUa: cur.isUa) else { return nil }
+        guard let ct = reading(cur), let at = reading(alt), !exceptions.blocks(ct),
+              !(autoReplace && replacements.isTypingAbbreviation(cur: ct, alt: at)), // набирається скорочення автозаміни — розкладку не міняємо
+              det.shouldSwitchEarly(ct, at, curIsUa: cur.isUa) else { return nil }
         return (cur, alt, ct, at)
     }
 
@@ -265,6 +273,8 @@ final class Monitor {
     /// Слово закінчилось пробілом: правила Windows `AutoCheckCore` у тому ж порядку. Саму дію виконуємо через `later`
     /// (лише якщо за цей час нічого не набрано й слово не скасовано людиною).
     private func wordEnded() {
+        // Автозаміна — перше правило (як у `AutoCheckCore` у Windows): працює й коли автовиправлення вимкнено, сильніша за винятки й решту правил
+        if autoReplace, !noAuto, lay.ready, tryAutoReplace() { return }
         guard autoMode, !noAuto, lay.ready, let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return }
         let alt = cur.id == ua.id ? en : ua
         guard let ct = reading(cur), let at = reading(alt) else { return }
@@ -312,6 +322,28 @@ final class Monitor {
             return
         }
         schedule { self.applyAuto(fix, layout ? alt : nil) }
+    }
+
+    /// Скорочення → текст. Слово має бути набране однією розкладкою; скорочення, набране в іншій розкладці, теж спрацьовує.
+    /// Повертає true, якщо правило спрацювало (решту правил для слова тоді не застосовуємо).
+    private func tryAutoReplace() -> Bool {
+        guard !blocked, !hasLate, !keys.isEmpty, let cur = shown, let typed = reading(cur) else { return false }
+        var alt: String?
+        if let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id { alt = reading(cur.id == ua.id ? en : ua) }
+        guard let m = replacements.resolve(typed: typed, alt: alt) else { return false }
+        let n = keys.count
+        later { [self] in
+            guard autoReplace, trailing == 1, keys.count == n, !noAuto else { return } // за цей час людина вже друкує далі
+            let s = snap()
+            let text = AutoReplace.expand(m.repl) + m.suffix
+            guard replace(with: text, layout: nil, auto: true) else { return }
+            screenText = text.replacingOccurrences(of: "\n", with: " ") // для ком і великої літери наступного слова
+            commaDone = true // до цього слова інші правила вже не застосовуємо
+            armUndo(s) // Backspace одразу після заміни повертає набране скорочення
+            stats.replaced += 1
+            if verbose { log("автозаміна: скорочення замінено (\(text.count) симв.)") } // ні скорочення, ні тексту в журнал не пишемо
+        }
+        return true
     }
 
     private static func flipped(_ ks: [Key], _ fix: Fix) -> [Key] {
@@ -448,7 +480,24 @@ final class Monitor {
         }
     }
 
+    /// Друкує текст; перенесення рядка — Shift+Return (як `AddText` у Windows: у чатах це новий рядок, а не відправка).
     private func typeString(_ src: CGEventSource?, _ s: String) {
+        var first = true
+        for part in s.split(separator: "\n", omittingEmptySubsequences: false) {
+            if !first {
+                for down in [true, false] {
+                    let e = CGEvent(keyboardEventSource: src, virtualKey: 36, keyDown: down)
+                    e?.flags = .maskShift
+                    e?.setIntegerValueField(.eventSourceUserData, value: Self.magic)
+                    e?.post(tap: .cghidEventTap)
+                }
+            }
+            first = false
+            typeText(src, String(part))
+        }
+    }
+
+    private func typeText(_ src: CGEventSource?, _ s: String) {
         let u = Array(s.utf16)
         var i = 0
         while i < u.count {
