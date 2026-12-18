@@ -4,6 +4,14 @@ import Carbon
 /// Наскрізний тест на цій машині: власне вікно з текстовим полем і полем пароля; «користувач» — синтетичні натискання
 /// клавіш через CGEventPost (ті самі HID-події, що й від клавіатури). Усе проходить через справжній event tap, TIS і AX.
 /// Тестові рядки — вигадані; реального введення користувача програма не читає.
+/// Одиниці CGEvent.timestamp (mach ticks) → наносекунди.
+let stampScale: Double = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return Double(t.numer) / Double(t.denom) }()
+/// Незалежний пасивний tap тесту: що й коли отримала система (мітка події і момент отримання). Лише числа, без клавіш і тексту.
+final class E2ERecorder {
+    struct Rec { let own: Bool; let stamp: Double; let recv: Double }
+    var recs: [Rec] = []
+}
+
 func runE2E(_ m: Monitor) {
     guard m.start() else { log("немає Input Monitoring: \(permissions())"); exit(3) }
     let win = NSWindow(contentRect: NSRect(x: 200, y: 300, width: 520, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
@@ -47,13 +55,25 @@ func runE2E(_ m: Monitor) {
     /// Набір «фізичними клавішами»: символи задано в термінах US-розкладки, а що з'явиться — визначає активна розкладка.
     func type(_ s: String) { for ch in s { if let (k, sh) = usKey[ch] { key(CGKeyCode(k), shift: sh) } } }
     /// Швидкий набір: між подіями лише `gap` секунд (0 — серія без пауз), pump робимо після всієї серії.
-    func typeFast(_ s: String, gap: Double = 0) {
+    func typeFast(_ s: String, gap: Double = 0, stallAfter: Int = -1, stall: Double = 0, onPost: ((Int) -> Void)? = nil,
+                  tr: ((String) -> Void)? = nil, probe: ((_ pre: Double, _ post: Double) -> Void)? = nil) {
+        var n = 0
+        func nowMs() -> Double { ProcessInfo.processInfo.systemUptime * 1000 }
+        func stampMs(_ e: CGEvent) -> Double { Double(e.timestamp) * stampScale / 1e6 }
         for ch in s { if let (k, sh) = usKey[ch] {
+            n += 1
+            if n == stallAfter + 1, stall > 0 { Thread.sleep(forTimeInterval: stall) } // імітація затримки головного потоку
+            onPost?(n)
             for down in [true, false] {
                 requireActive()
+                let pre = nowMs()                                  // перед створенням CGEvent
                 let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: CGKeyCode(k), keyDown: down)
+                let created = nowMs(), stamp0 = e.map(stampMs) ?? 0 // після створення: мітка часу самої події
                 e?.flags = sh ? .maskShift : []
                 e?.post(tap: .cghidEventTap)
+                let post = nowMs(), stamp1 = e.map(stampMs) ?? 0   // після CGEventPost
+                tr?("ev#\(n)\(down ? "d" : "u") pre t=\(String(format: "%.1f", pre)) created t=\(String(format: "%.1f", created)) stamp0 t=\(String(format: "%.1f", stamp0)) postDone t=\(String(format: "%.1f", post)) stamp1 t=\(String(format: "%.1f", stamp1))")
+                if down { probe?(pre, post) }
                 if gap > 0 { pump(gap) }
             }
         } }
@@ -98,10 +118,82 @@ func runE2E(_ m: Monitor) {
         print("\(ok ? "OK  " : "FAIL") \(name): «\(got)» (чекали «\(want)»), розкладка після: \(cur?.id.split(separator: ".").last ?? "?")")
     }
 
+    /// Цільовий повторюваний тест швидкого EN→UA (`UASWITCH_E2E_ONLY=fast`, `UASWITCH_E2E_FAST_N` — повторів на темп, 40 за замовчуванням).
+    /// При збої пишемо файл-слід: часові мітки (мс від старту) відправлених подій, подій tap із затримкою доставки, спрацювання таймера й заміни.
+    /// Сліди містять лише номери, мілісекунди й лічильники — ні клавіш, ні набраного тексту.
+    func runFast() {
+        let n = Int(ProcessInfo.processInfo.environment["UASWITCH_E2E_FAST_N"] ?? "") ?? 40
+        var lines: [String] = []
+        m.trace = { lines.append($0) }
+        func f(_ x: Double) -> String { String(format: "%.1f", x) }
+        // Пасивний tap тесту: мітка події (stamp) і момент доставки (recv) для клавіш тесту й власних подій програми
+        let rec = E2ERecorder()
+        var tap2: CFMachPort?
+        tap2 = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+                                 eventsOfInterest: CGEventMask(1 << CGEventType.keyDown.rawValue), callback: { _, type, ev, ref in
+            guard type == .keyDown else { return Unmanaged.passUnretained(ev) }
+            let r = Unmanaged<E2ERecorder>.fromOpaque(ref!).takeUnretainedValue()
+            let own = ev.getIntegerValueField(.eventSourceUserData) == Monitor.magic
+            r.recs.append(.init(own: own, stamp: Double(ev.timestamp) * stampScale / 1e6, recv: ProcessInfo.processInfo.systemUptime * 1000))
+            return Unmanaged.passUnretained(ev)
+        }, userInfo: Unmanaged.passUnretained(rec).toOpaque())
+        if let t = tap2 { CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, t, 0), .commonModes) }
+        let obs = NotificationCenter.default.addObserver(forName: NSTextStorage.didProcessEditingNotification, object: tv.textStorage, queue: nil) { _ in
+            lines.append("text-change t=\(f(ProcessInfo.processInfo.systemUptime * 1000)) len=\(tv.textStorage?.length ?? -1)") // лише довжина
+        }
+        _ = obs
+        let traceURL = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-e2e-fast-\(ProcessInfo.processInfo.processIdentifier).trace")
+        var out: [String] = []
+        var failed = 0, total = 0
+        func pct(_ a: [Double], _ p: Double) -> Double { a.isEmpty ? 0 : a.sorted()[min(a.count - 1, Int(Double(a.count) * p))] }
+        func run(_ name: String, gap: Double, stallAfter: Int = -1, stall: Double = 0, reps: Int, diagnostic: Bool = false) {
+            var bad = 0
+            var toStamp: [Double] = [], toRecv: [Double] = [], missing = 0 // stamp−pre, recv−stamp (мс) по всіх клавішах сценарію
+            for r in 1...reps {
+                fresh(us); lines.removeAll(); rec.recs.removeAll()
+                var probes: [(Double, Double)] = []
+                typeFast("ghbdsn ", gap: gap, stallAfter: stallAfter, stall: stall,
+                         onPost: { i in lines.append("post key#\(i) t=\(f(ProcessInfo.processInfo.systemUptime * 1000))") },
+                         tr: { lines.append($0) }, probe: { probes.append(($0, $1)) })
+                pump(0.7)
+                let mine = rec.recs.filter { !$0.own }, own = rec.recs.filter { $0.own }
+                if mine.count != probes.count { missing += 1 }
+                var pipe: [String] = []
+                for (i, p) in zip(mine.indices, probes) {
+                    let a = mine[i].stamp - p.0, b = mine[i].recv - mine[i].stamp
+                    toStamp.append(a); toRecv.append(b)
+                    pipe.append("key#\(i + 1) recv t=\(f(mine[i].recv)) stamp t=\(f(mine[i].stamp)) stamp-pre=\(f(a))ms recv-stamp=\(f(b))ms post-stamp=\(f(mine[i].stamp - p.1))ms")
+                }
+                let ok = tv.string == "привіт " && layouts.current()?.id == ua.id
+                total += 1
+                if !ok {
+                    bad += 1; if !diagnostic { failed += 1 }
+                    out.append("# \(name) повтор \(r): довжина на екрані \(tv.string.count), очікувалось 7; розкладка UA: \(layouts.current()?.id == ua.id)")
+                    out += (lines + pipe).map { l in l.replacingOccurrences(of: #"t=(\d+\.\d)"#, with: "t=+$1", options: .regularExpression) }
+                    if let a = own.first, let z = own.last {
+                        out.append("own-events count=\(own.count) first stamp t=+\(f(a.stamp)) recv t=+\(f(a.recv)) last stamp t=+\(f(z.stamp)) recv t=+\(f(z.recv))")
+                    } else { out.append("own-events count=0") }
+                    out.append("")
+                }
+            }
+            print("\(bad == 0 ? "OK  " : (diagnostic ? "DIAG" : "FAIL")) швидко \(name): збоїв \(bad)/\(reps)")
+            print("     затримки (мс), клавіш \(toStamp.count): stamp−pre p50=\(f(pct(toStamp, 0.5))) p99=\(f(pct(toStamp, 0.99))) max=\(f(toStamp.max() ?? 0)) >5=\(toStamp.filter { $0 > 5 }.count) >15=\(toStamp.filter { $0 > 15 }.count) | recv−stamp p50=\(f(pct(toRecv, 0.5))) p99=\(f(pct(toRecv, 0.99))) max=\(f(toRecv.max() ?? 0)) >5=\(toRecv.filter { $0 > 5 }.count) >15=\(toRecv.filter { $0 > 15 }.count); повторів з розбіжністю кількості подій: \(missing)")
+        }
+        for gap in [0.0, 0.001, 0.003, 0.006, 0.012] { run("gap=\(gap)", gap: gap, reps: n) }
+        run("діагностика: затримка головного потоку 60 мс після 5-ї літери", gap: 0.003, stallAfter: 5, stall: 0.06, reps: n, diagnostic: true)
+        run("діагностика: затримка 120 мс після 4-ї літери", gap: 0.003, stallAfter: 4, stall: 0.12, reps: n, diagnostic: true)
+        if !out.isEmpty { try? out.joined(separator: "\n").write(to: traceURL, atomically: true, encoding: .utf8); print("сліди збоїв: \(traceURL.path)") }
+        print("fast: \(total) прогонів, обов'язкових збоїв \(failed)")
+        if let o = orig { layouts.select(o) }
+        try? FileManager.default.removeItem(at: e2eData)
+        exit(failed == 0 ? 0 : 1)
+    }
+
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
         // Запобіжник: синтетичні клавіші йдуть у фронтальну програму — друкуємо лише коли наше вікно справді активне.
         for _ in 0..<20 where !(NSApp.isActive && win.isKeyWindow) { NSApp.activate(ignoringOtherApps: true); win.makeKeyAndOrderFront(nil); pump(0.1) }
         guard NSApp.isActive, win.isKeyWindow else { log("e2e: вікно не стало активним — нічого не друкую"); exit(4) }
+        if ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "fast" { runFast(); return }
         // 1. Автоматичне UA: ghbdsn␣ у US → привіт␣, розкладка → UA
         fresh(us); type("ghbdsn "); pump(0.5)
         expect("авто EN→UA ghbdsn", tv.string, "привіт ", layout: ua)
@@ -498,6 +590,72 @@ func runE2E(_ m: Monitor) {
         fresh(ua); m.replacements.setAll([("спс", "дякую")]); typeUa("спс"); pump(0.2); win.makeFirstResponder(tv2); pump(0.1); type(" "); pump(0.6)
         expect("інше поле: заміни немає", tv2.string, " ")
         win.makeFirstResponder(tv)
+        // 19. Збережені налаштування (SettingsStore) справді керують поведінкою після «перезапуску»: save → новий Monitor → load.
+        // Окремий домен UserDefaults: справжні налаштування не читаються й не змінюються. Старий Monitor ставимо на паузу, щоб його tap не діяв удруге.
+        let suite = "ua.uaswitch.mac.e2e-\(ProcessInfo.processInfo.processIdentifier)"
+        let ud = UserDefaults(suiteName: suite)!
+        ud.removePersistentDomain(forName: suite)
+        let store = SettingsStore(defaults: ud)
+        func restart(_ prev: Monitor) -> Monitor {
+            if prev !== m { prev.stop() } else { prev.paused = true; prev.resetAll() } // старий tap знімаємо цілком (m лишається живим до кінця тесту) // уже збережено до цього: пауза старого не потрапляє у сховище
+            let n = Monitor(detector: detector, layouts: layouts, dataDir: e2eData)
+            n.verbose = true
+            store.load(into: n)
+            guard n.start() else { log("e2e: новий Monitor не запустив tap"); exit(3) }
+            return n
+        }
+        func freshOn(_ mon: Monitor, _ l: Layouts.Source) { mon.exceptions.setAll([]); mon.force.setAll([]); mon.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(l); requireFocusInTv(); pump(0.1) }
+        func defaultsOn(_ mon: Monitor) { SettingsStore(defaults: UserDefaults(suiteName: suite + ".blank")!).load(into: mon) } // усе стандартне
+
+        // 19.1 Вимкнене автовиправлення
+        defaultsOn(m); m.autoMode = false; store.save(from: m)
+        var cur = restart(m)
+        expect("збережене: автовиправлення вимкнено після перезапуску", String(cur.autoMode), "false")
+        freshOn(cur, us); type("ghbdsn "); pump(0.7)
+        expect("збережене вимкнене автовиправлення: слово не виправляється", tv.string, "ghbdsn ", layout: us)
+        freshOn(cur, us); type("ghbdsn"); pump(0.6)
+        expect("збережене вимкнене автовиправлення: раннє теж мовчить", tv.string, "ghbdsn", layout: us)
+
+        // 19.2 Вимкнена автозаміна (автовиправлення лишається ввімкненим: слово перекладається замість заміни)
+        defaultsOn(cur); cur.autoReplace = false; store.reset(); store.save(from: cur)
+        cur = restart(cur)
+        expect("збережене: автозаміну вимкнено, автовиправлення ввімкнено", String(cur.autoReplace) + String(cur.autoMode), "falsetrue")
+        freshOn(cur, ua); cur.replacements.setAll([("привіт", "вітаю")]); typeUa("привіт "); pump(0.7)
+        expect("збережена вимкнена автозаміна: скорочення не замінюється", tv.string, "привіт ", layout: ua)
+        freshOn(cur, us); cur.replacements.setAll([("ghbdsn", "hello world")]); type("ghbdsn "); pump(0.7)
+        expect("збережена вимкнена автозаміна: працює звичайний переклад розкладки", tv.string, "привіт ", layout: ua)
+
+        // 19.3 Збережена пауза зупиняє автоматичні дії
+        defaultsOn(cur); cur.paused = true; store.reset(); store.save(from: cur)
+        cur = restart(cur)
+        expect("збережене: пауза після перезапуску", String(cur.paused), "true")
+        freshOn(cur, us); type("ghbdsn "); pump(0.7)
+        expect("збережена пауза: слово не виправляється", tv.string, "ghbdsn ", layout: us)
+        freshOn(cur, us); type("ghbd"); pump(0.6)
+        expect("збережена пауза: раннє виправлення мовчить", tv.string, "ghbd", layout: us)
+        freshOn(cur, ua); cur.replacements.setAll([("спс", "дякую")]); typeUa("спс "); pump(0.7)
+        expect("збережена пауза: автозаміна не діє", tv.string, "спс ", layout: ua)
+        freshOn(cur, us); type("ghbdsn"); pump(0.2); shiftTap(); shiftTap(); pump(0.5)
+        expect("збережена пауза: подвійний Shift не діє", tv.string, "ghbdsn", layout: us)
+
+        // 19.4 Повторне ввімкнення (пункт меню «Пауза» вимкнено → збережено → перезапуск): поведінка відновлюється
+        cur.paused = false; store.save(from: cur)
+        cur = restart(cur)
+        expect("збережене: після повторного ввімкнення паузи немає", String(cur.paused) + String(cur.autoMode) + String(cur.autoReplace), "falsetruetrue")
+        freshOn(cur, us); type("ghbdsn "); pump(0.7)
+        expect("після повторного ввімкнення: автовиправлення працює", tv.string, "привіт ", layout: ua)
+        freshOn(cur, ua); cur.replacements.setAll([("спс", "дякую")]); typeUa("спс "); pump(0.7)
+        expect("після повторного ввімкнення: автозаміна працює", tv.string, "дякую ", layout: ua)
+        // і окремо: автовиправлення й автозаміна знову ввімкнені після вимкнення
+        cur.autoMode = false; cur.autoReplace = false; store.save(from: cur)
+        cur.autoMode = true; cur.autoReplace = true; store.save(from: cur)
+        cur = restart(cur)
+        freshOn(cur, us); cur.replacements.setAll([("cgc", "дякую")]); type("ghbdsn cgc "); pump(0.9)
+        expect("повторне ввімкнення автовиправлення й автозаміни: обидва працюють", tv.string, "привіт дякую ", layout: ua)
+        cur.paused = true; cur.resetAll()
+        ud.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist"))
+        cur.stop()
         print("tap бачив keyDown: \(m.seen)")
         print("статистика: авто=\(m.stats.auto) ручних=\(m.stats.manual) пропущено-secure=\(m.stats.skippedSecure)")
         if let o = orig { layouts.select(o) }

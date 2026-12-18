@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Перевірка без дозволів і без клавіатури: словники, детектор, таблиці розкладок.
 func runSelfTest() -> Bool {
@@ -251,6 +252,193 @@ func runSelfTest() -> Bool {
     check("автозаміна: EraseCount — перенесення рядка одне натискання, \\r не рахується", AutoReplace.eraseCount("ab") == 2 && AutoReplace.eraseCount("a\nb") == 3 && AutoReplace.eraseCount("a\r\nb") == 3 && AutoReplace.eraseCount("") == 0)
     check("автозаміна: escape/unescape — туди й назад", AutoReplace.unescape(AutoReplace.escape("a\\b\nc\td\\n")) == "a\\b\nc\td\\n" && AutoReplace.unescape("x\\") == "x\\" && AutoReplace.unescape("\\q") == "q")
     check("автозаміна: перемикач за замовчуванням увімкнений, стандартні скорочення додано (як у Windows)", mon.autoReplace && mon.replacements.contains(".дата") && mon.replacements.contains(".час"))
+    // 12. Збереження налаштувань (Settings.cs → UserDefaults): окремий домен, справжні налаштування не чіпаємо
+    let realBefore = SettingsStore.items.map { UserDefaults(suiteName: SettingsStore.suiteName)!.object(forKey: $0.key) as? Bool }
+    let suite = "ua.uaswitch.mac.selftest-\(ProcessInfo.processInfo.processIdentifier)"
+    let ud = UserDefaults(suiteName: suite)!
+    ud.removePersistentDomain(forName: suite)
+    defer { ud.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist")) }
+    func fresh() -> Monitor { Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("monitor-set", isDirectory: true)) }
+    func flags(_ m: Monitor) -> [Bool] { SettingsStore.items.map { m[keyPath: $0.path] } }
+    let store = SettingsStore(defaults: ud)
+    let m0 = fresh()
+    check("налаштування: стандартні значення Monitor збігаються зі стандартними в сховищі", SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
+    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 12 && Set(SettingsStore.items.map { $0.key }).count == 12)
+    check("налаштування: без запису лишаються стандартні, нічого не застосовано", store.load(into: m0) == 0 && SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
+    check("налаштування: завантаження нічого не пише у сховище", SettingsStore.items.allSatisfy { ud.object(forKey: $0.key) == nil })
+    // усе вимкнено (і пауза увімкнена) → «перезапуск» → відновлено
+    for i in SettingsStore.items { m0[keyPath: i.path] = i.inverted ? true : false }
+    store.save(from: m0)
+    let m1 = fresh()
+    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 12 && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException)
+    check("налаштування: «Enabled» у сховищі — протилежне до паузи (як у Windows)", ud.object(forKey: "Enabled") as? Bool == false && ud.object(forKey: "AutoMode") as? Bool == false)
+    // один перемикач
+    m1.autoReplace = true; store.save(from: m1)
+    let m2 = fresh(); store.load(into: m2)
+    check("налаштування: окремий перемикач відновлюється незалежно від інших", m2.autoReplace && !m2.autoComma && m2.paused)
+    // увімкнення назад
+    for i in SettingsStore.items { m2[keyPath: i.path] = i.inverted ? false : true }
+    store.save(from: m2)
+    let m3 = fresh(); store.load(into: m3)
+    check("налаштування: повторне ввімкнення зберігається", flags(m3) == flags(fresh()) && !m3.paused)
+    // частково відсутні: лише один запис, решта стандартні
+    store.reset()
+    check("налаштування: reset прибирає всі записи", SettingsStore.items.allSatisfy { ud.object(forKey: $0.key) == nil })
+    ud.set(false, forKey: "AutoComma")
+    let m4 = fresh()
+    check("налаштування: відсутні записи → стандартні, наявний застосовано", store.load(into: m4) == 1 && !m4.autoComma && m4.autoMode && m4.autoReplace && !m4.paused)
+    // пошкоджені: не булеві значення
+    store.reset()
+    ud.set("абракадабра", forKey: "AutoMode"); ud.set(42, forKey: "EarlySwitch"); ud.set([1, 2], forKey: "AutoComma")
+    ud.set(["a": 1], forKey: "FixCaps"); ud.set(Data([0xFF, 0x00]), forKey: "SentenceCaps"); ud.set(3.5, forKey: "AutoReplace"); ud.set("", forKey: "Enabled")
+    let m5 = fresh()
+    check("налаштування: пошкоджені значення (текст, число, масив, словник, дані) → стандартні", store.load(into: m5) == 0 && flags(m5) == flags(fresh()))
+    ud.set("FALSE", forKey: "AutoMode"); ud.set("true", forKey: "FixCaps"); ud.set(0, forKey: "FixTwoCaps")
+    let m6 = fresh()
+    check("налаштування: текст true/false приймається, число 0 — ні (не булеве)", store.load(into: m6) == 2 && !m6.autoMode && m6.fixCaps && m6.fixTwoCaps)
+    ud.set(true, forKey: "НевідомийКлюч"); ud.set(false, forKey: "FixApostrophe")
+    let m7 = fresh()
+    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 12)
+    // ізоляція: справжній домен не змінено
+    check("налаштування: тести не чіпали справжній домен", SettingsStore.items.map { UserDefaults(suiteName: SettingsStore.suiteName)!.object(forKey: $0.key) as? Bool } == realBefore)
+    // 13. Відкладені дії afterQuiet: покоління стану, пауза, stop, перевищення очікування (без жодного вводу, без tap)
+    do {
+        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func make(idle: @escaping () -> Double) -> Monitor { let m = fresh(); m.hidIdle = idle; return m }
+        var fired = 0
+        // а) тиша вже є → дія виконується
+        let a = make { 1.0 }; a.afterQuiet(0.02) { fired += 1 }
+        check("afterQuiet: підтвердження тиші — одразу не виконується", fired == 0)
+        spin(0.05)
+        check("afterQuiet: HID мовчить → дія виконується", fired == 1)
+        // б) тиша настає за ~50 мс → дія виконується пізніше, не одразу
+        fired = 0; let t0 = Date(); var idleSince = t0.addingTimeInterval(0.05)
+        let b = make { max(0, Date().timeIntervalSince(idleSince) + 0.02) }
+        idleSince = t0.addingTimeInterval(0.05)
+        b.afterQuiet(0.02) { fired += 1 }
+        check("afterQuiet: клавіатура ще не мовчить → одразу не виконується", fired == 0)
+        spin(0.4)
+        check("afterQuiet: після настання тиші дія виконується", fired == 1, "droppedQuiet=\(b.droppedQuiet)")
+        // в) тиша не настає понад 0.3 с → дія скасована
+        fired = 0; let c = make { 0.0 }
+        c.afterQuiet(0.02) { fired += 1 }
+        spin(0.5)
+        check("afterQuiet: тиші немає понад 0.3 с → дію скасовано, не виконано", fired == 0 && c.droppedQuiet == 1)
+        // г) reset до виконання
+        fired = 0; let d = make { 0.0 }
+        d.afterQuiet(0.02) { fired += 1 }; d.reset(); d.hidIdle = { 1.0 }
+        spin(0.1)
+        check("afterQuiet: reset скасовує відкладену дію", fired == 0)
+        // д) stop
+        fired = 0; let e = make { 0.0 }
+        e.afterQuiet(0.02) { fired += 1 }; e.stop(); e.hidIdle = { 1.0 }
+        spin(0.1)
+        check("afterQuiet: stop скасовує відкладену дію", fired == 0)
+        // е) пауза (навіть якщо її одразу зняли: покоління вже інше)
+        fired = 0; let f = make { 0.0 }
+        f.afterQuiet(0.02) { fired += 1 }; f.paused = true; f.paused = false; f.hidIdle = { 1.0 }
+        spin(0.1)
+        check("afterQuiet: пауза (навіть знята одразу) скасовує відкладену дію", fired == 0)
+        // є) нова дія (нове слово) не страждає від скасування старої
+        fired = 0; let g = make { 0.0 }
+        g.afterQuiet(0.02) { fired += 100 }; g.reset(); g.hidIdle = { 1.0 }
+        g.afterQuiet(0.02) { fired += 1 }
+        spin(0.1)
+        check("afterQuiet: стару дію скасовано, нову (нове покоління) виконано", fired == 1)
+        // ж) на паузі нова дія не плануватиметься
+        fired = 0; let h = make { 1.0 }; h.paused = true
+        h.afterQuiet(0.02) { fired += 1 }; spin(0.05)
+        check("afterQuiet: на паузі дія не виконується", fired == 0)
+        // з) покоління змінюють reset/stop/пауза
+        let k = fresh(); let g0 = k.generation
+        k.reset(); let g1 = k.generation; k.paused = true; let g2 = k.generation; k.stop(); let g3 = k.generation
+        check("afterQuiet: reset, пауза й stop збільшують покоління", g1 > g0 && g2 > g1 && g3 > g2)
+    }
+    // 13б. Підтвердження тиші через 2 мс: HID змінився між двома перевірками, або змінились пауза/покоління
+    do {
+        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        // HID: перша перевірка «тихо», друга (через 2 мс) — клавіша щойно натиснута → дію не виконуємо, чекаємо нової тиші
+        var calls = 0, fired = 0
+        let a = fresh(); a.hidIdle = { calls += 1; return calls == 1 ? 1.0 : (calls == 2 ? 0.0 : 1.0) }
+        a.afterQuiet(0.02) { fired += 1 }
+        spin(0.003 + 0.0)
+        check("підтвердження: HID змінився між двома перевірками → дію не виконано", fired == 0 && calls >= 2)
+        spin(0.2)
+        check("підтвердження: після нової тиші дію виконано рівно раз", fired == 1)
+        // HID стабільно тихий → рівно дві перевірки
+        calls = 0; fired = 0
+        let b = fresh(); b.hidIdle = { calls += 1; return 1.0 }
+        b.afterQuiet(0.02) { fired += 1 }; spin(0.05)
+        check("підтвердження: стабільна тиша → дві перевірки HID і одне виконання", calls == 2 && fired == 1, "calls=\(calls)")
+        // пауза між перевірками
+        fired = 0
+        let c = fresh(); c.hidIdle = { 1.0 }
+        c.afterQuiet(0.02) { fired += 1 }; c.paused = true; spin(0.05)
+        check("підтвердження: пауза між перевірками → дію не виконано", fired == 0)
+        // покоління (reset) між перевірками
+        fired = 0
+        let d = fresh(); d.hidIdle = { 1.0 }
+        d.afterQuiet(0.02) { fired += 1 }; d.reset(); spin(0.05)
+        check("підтвердження: reset між перевірками → дію не виконано", fired == 0)
+        // HID змінюється при кожному підтвердженні → за 0.3 с скасовано
+        fired = 0; var n = 0
+        let e = fresh(); e.hidIdle = { n += 1; return n % 2 == 1 ? 1.0 : 0.0 }
+        e.afterQuiet(0.02) { fired += 1 }; spin(0.5)
+        check("підтвердження: HID постійно «мигає» → дію скасовано за ліміт, не виконано", fired == 0 && e.droppedQuiet == 1, "dropped=\(e.droppedQuiet)")
+    }
+    // 14. Регресія: пробіл → wordEnded → afterQuiet (негайне й відкладене виконання, захист поколінням). Без tap, без запису в систему
+    if let en = layouts.en {
+        func space() -> CGEvent { CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)! }
+        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func make(_ idle: @escaping () -> Double) -> (Monitor, () -> [(Int, String)]) {
+            let m = fresh(); m.autoReplace = true; m.hidIdle = idle
+            m.replacements.setAll([(key: "btw", text: "by the way")])
+            var got: [(Int, String)] = []
+            m.dryRun = { got.append(($0, $1)) }
+            return (m, { got })
+        }
+        let btw: [UInt16] = [11, 17, 13]
+        for (name, idle) in [("HID мовчить 1 с", 1.0), ("HID мовчить рівно 20 мс", 0.020), ("HID мовчить 25 мс", 0.025)] {
+            let (m, got) = make { idle }
+            m.primeWord(codes: btw, layout: en)
+            m.handle(.keyDown, space()); spin(0.05) // 2 мс підтвердження тиші
+            check("регресія пробіл+автозаміна, негайно (\(name)): заміна виконана одразу", got().count == 1 && got()[0].0 == 4 && got()[0].1 == "by the way ")
+        }
+        // відкладене: спершу HID не мовчить, потім затихає
+        var quiet = false
+        let (m2, got2) = make { quiet ? 1.0 : 0.0 }
+        m2.primeWord(codes: btw, layout: en)
+        m2.handle(.keyDown, space())
+        check("регресія: відкладене виконання — одразу нічого", got2().isEmpty)
+        quiet = true; spin(0.1)
+        check("регресія: відкладене виконання — заміна після тиші, з пробілом", got2().count == 1 && got2()[0].0 == 4 && got2()[0].1 == "by the way ")
+        // захист поколінням залишається: нова клавіша до виконання скасовує
+        quiet = false
+        let (m3, got3) = make { quiet ? 1.0 : 0.0 }
+        m3.primeWord(codes: btw, layout: en)
+        m3.handle(.keyDown, space())
+        m3.handle(.keyDown, CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!) // нова літера до тиші
+        quiet = true; spin(0.1)
+        check("регресія: нова клавіша до виконання скасовує відкладену заміну (generation)", got3().isEmpty)
+        // reset / пауза до виконання
+        quiet = false
+        let (m4, got4) = make { quiet ? 1.0 : 0.0 }
+        m4.primeWord(codes: btw, layout: en); m4.handle(.keyDown, space()); m4.reset()
+        let (m5, got5) = make { quiet ? 1.0 : 0.0 }
+        m5.primeWord(codes: btw, layout: en); m5.handle(.keyDown, space()); m5.paused = true; m5.paused = false
+        quiet = true; spin(0.1)
+        check("регресія: reset і пауза до виконання скасовують відкладену заміну", got4().isEmpty && got5().isEmpty)
+        // другий пробіл: слово вже не міняємо
+        let (m6, got6) = make { 1.0 }
+        m6.primeWord(codes: btw, layout: en)
+        m6.handle(.keyDown, space()); spin(0.05); let after1 = got6().count; m6.handle(.keyDown, space())
+        check("регресія: другий пробіл не повторює заміну", after1 == 1 && got6().count == 1)
+        // вимкнена автозаміна не спрацьовує
+        let (m7, got7) = make { 1.0 }
+        m7.autoReplace = false; m7.autoMode = false
+        m7.primeWord(codes: btw, layout: en); m7.handle(.keyDown, space())
+        check("регресія: вимкнена автозаміна — без заміни", got7().isEmpty)
+    }
     print("\(total - fail)/\(total) пройдено")
     return fail == 0
 }

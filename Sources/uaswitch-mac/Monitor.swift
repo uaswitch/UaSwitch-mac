@@ -8,7 +8,8 @@ import IOKit
 final class Monitor {
     static let magic: Int64 = 0x55615377 // «UaSw»: позначка власних синтетичних подій
     private let det: Detector, lay: Layouts
-    var autoMode = true, earlySwitch = true, paused = false
+    var autoMode = true, earlySwitch = true
+    var paused = false { didSet { generation &+= 1 } } // пауза скасовує всі відкладені дії
     // Окремі перемикачі, як у Windows (Settings.cs): ком, пробілів після пунктуації, Caps Lock, двох великих, великої літери на початку речення
     var autoComma = true, spaceAfterPunct = true, fixCaps = true, fixTwoCaps = true, sentenceCaps = true
     /// Backspace одразу після автовиправлення скасовує його (`BackspaceUndo` у Windows, за замовчуванням увімкнено)
@@ -31,7 +32,7 @@ final class Monitor {
     private var earlyTimer: Timer?           // дебаунс раннього виправлення: поки йдуть літери, не міняємо
     private var tailTimer: Timer?            // дописати хвіст слова, набраний у старій розкладці
     private var lagFrom: String?, lagUntil = 0.0 // розкладка до раннього виправлення і до якого часу літери в ній вважаємо запізнілими
-    private static let settle = 0.04, lagWindow = 0.5
+    private static let settle = 0.04, lagWindow = 0.5, wordQuiet = 0.02 // wordQuiet: скільки HID має мовчати перед заміною після пробілу
     private var focus: (pid: pid_t, el: AXUIElement?)? // де почали слово: відкладена заміна не має потрапити в інше поле чи застосунок
     private enum Fix { case none, caps, twoCaps, sentence } // CaseFix у Windows
     private var recentWords: [String] = []   // попередні слова речення як на екрані (через один пробіл) — для ком і великої літери; не довше 8
@@ -45,6 +46,11 @@ final class Monitor {
     private var noAuto = false               // людина вже втрутилась у це слово (ручне перемикання) — авто його не чіпає
     private var recent: [Int8] = []          // 1 = укр., 2 = англ., 0 = кінець речення
     private var tap: CFMachPort?
+    private var tapSource: CFRunLoopSource?
+    /// Діагностика (лише тести): подія без вмісту — лише номер, затримки й лічильники, жодних клавіш чи тексту.
+    var trace: ((String) -> Void)?
+    private func ms() -> String { String(format: "%.1f", ProcessInfo.processInfo.systemUptime * 1000) }
+    private static let timebase: Double = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return Double(t.numer) / Double(t.denom) }()
     // Подвійний Shift
     private var shiftDownAt = 0.0, lastTapAt = 0.0, otherKey = false, shiftIsDown = false
     private(set) var seen = 0
@@ -118,22 +124,40 @@ final class Monitor {
             return Unmanaged.passUnretained(ev)
         }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
         tap = t
-        CFRunLoopAddSource(CFRunLoopGetMain(), CFMachPortCreateRunLoopSource(nil, t, 0), .commonModes)
+        let src = CFMachPortCreateRunLoopSource(nil, t, 0)
+        tapSource = src
+        CFRunLoopAddSource(CFRunLoopGetMain(), src, .commonModes)
         return true
     }
 
-    func reset() { manualLayout = false; undo = nil; autoOriginal = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
+    /// Повністю зупинити слухач: tap знято з run loop й інвалідовано, таймери скасовано. Після цього Monitor можна звільняти
+    /// (tap тримає на нього вказівник без утримування, тому звільняти не зупинивши не можна).
+    func stop() {
+        paused = true
+        earlyTimer?.invalidate(); tailTimer?.invalidate()
+        if let t = tap { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
+        if let s = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
+        tap = nil; tapSource = nil
+        reset()
+    }
+    deinit { stop() }
+
+    func reset() { generation &+= 1; manualLayout = false; undo = nil; autoOriginal = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
     func resetAll() { reset(); recent.removeAll(); lastLayout = nil; lastFocus = nil; ownTarget = nil }
 
-    private func handle(_ type: CGEventType, _ ev: CGEvent) {
+    func handle(_ type: CGEventType, _ ev: CGEvent) { // internal: тести подають події напряму, без tap і без HID
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return }
         if ev.getIntegerValueField(.eventSourceUserData) == Self.magic { return }
         if type == .keyDown || type == .flagsChanged { capsOn = ev.flags.contains(.maskAlphaShift) }
         if type == .leftMouseDown || type == .rightMouseDown { reset(); return }
         if type == .flagsChanged { handleFlags(ev); return }
         guard type == .keyDown, !paused else { return }
-        seen += 1
+        seen += 1; generation &+= 1 // нова клавіша: усі відкладені дії попереднього стану втрачають чинність
         otherKey = true; lastTapAt = 0
+        if let tr = trace {
+            let evSec = Double(ev.timestamp) * Self.timebase / 1e9
+            tr("tap key#\(seen) t=\(ms()) lat=\(String(format: "%.1f", (ProcessInfo.processInfo.systemUptime - evSec) * 1000))ms keys=\(keys.count)")
+        }
 
         // Secure Input (поле пароля в будь-якій програмі) — нічого не збираємо й не чіпаємо.
         if IsSecureEventInputEnabled() { if !keys.isEmpty { stats.skippedSecure += 1 }; reset(); return }
@@ -150,8 +174,10 @@ final class Monitor {
             if keys.isEmpty { reset() }
         case 49: // Пробіл
             if keys.isEmpty || blocked { reset(); return }
-            if trailing == 0 { wordEnded() }
+            // Спершу рахуємо пробіл, потім викликаємо правила: `afterQuiet` може виконати дію негайно (HID уже мовчить),
+            // і вона має бачити `trailing == 1`, інакше своя ж перевірка відхилила б заміну.
             trailing += 1
+            if trailing == 1 { wordEnded() }
             if trailing > 1 { flushTail(); reset() }
         case _ where Layouts.charKeys.contains(code):
             guard let cur = lay.current() else { reset(); return }
@@ -235,14 +261,54 @@ final class Monitor {
     private func earlyCheck() {
         guard earlyReady() != nil else { return }
         earlyTimer?.invalidate()
-        earlyTimer = after(Self.settle) { [self] in
+        let gen = generation // дію прив'язано до цього слова/стану
+        earlyTimer = after(Self.settle) { [self] in afterQuiet(Self.settle, gen: gen) { [self] in
+            trace?("early fire t=\(ms()) keys=\(keys.count) sinceHIDKey=\(String(format: "%.1f", CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) * 1000))ms")
             guard let r = earlyReady() else { return }
             let from = r.cur.id, s = snap()
             if replace(with: r.at, layout: r.alt, auto: true) {
                 armUndo(s, exception: r.ct.lowercased(), layout: r.alt)
                 earlyDone = true; autoLayout = true; autoOriginal = r.ct.lowercased(); lagFrom = from; lagUntil = ProcessInfo.processInfo.systemUptime + Self.lagWindow
             }
+        } }
+    }
+
+    /// Покоління стану: збільшується при reset, stop, паузі й кожній новій клавіші. Відкладена дія прив'язана до покоління,
+    /// у якому її запланували, і після будь-якої з цих подій не виконується.
+    private(set) var generation = 0
+    /// Скільки відкладених дій скасовано через перевищення очікування тиші (для тестів).
+    private(set) var droppedQuiet = 0
+    /// Скільки секунд пройшло від останнього натискання на справжній клавіатурі (за HID). У тестах підміняється.
+    var hidIdle: () -> Double = { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) }
+    static let quietLimit = 0.3
+    /// Тільки для тестів: замість синтетичних подій викликає цей блок (скільки стерто, що надруковано).
+    var dryRun: ((_ erase: Int, _ text: String) -> Void)?
+    /// Тільки для тестів: задати слово з клавіш у розкладці, ніби його щойно набрали.
+    func primeWord(codes: [UInt16], layout: Layouts.Source) {
+        reset(); keys = codes.map { Key(code: $0, shift: false, caps: false) }; wordLayout = layout; shown = layout; shownCount = codes.count
+    }
+
+    /// Виконати `act`, коли справжня клавіатура мовчить щонайменше `quiet` секунд (за HID, а не за таймером головного потоку).
+    /// Слухач лише читає події: літера, яка вже набрана, але ще не дійшла до нашого колбека (головний потік зайнятий),
+    /// застосунок отримає раніше за наші Backspace, і заміна стерла б менше, ніж треба. Рахуємо тишу за годинником HID: він знає про всі натискання.
+    /// Дію скасовано (без виконання), якщо: змінилось покоління стану (reset/stop/пауза/нова клавіша), Monitor на паузі,
+    /// або тиші не дочекались за `quietLimit` (краще нічого не міняти, ніж замінити не те).
+    static let confirmDelay = 0.002
+    func afterQuiet(_ quiet: Double, gen: Int? = nil, state: (keys: Int, trailing: Int)? = nil, waited: Double = 0, confirm: Bool = false, _ act: @escaping () -> Void) {
+        let g = gen ?? generation, st = state ?? (keys.count, trailing)
+        // покоління, пауза й стан слова мають збігатися з моментом планування — і зараз, і при підтвердженні
+        guard g == generation, !paused, st == (keys.count, trailing) else { return }
+        let since = hidIdle()
+        if since >= quiet {
+            // HID-годинник оновлюється за долі мілісекунди після відправки клавіші: першу «тишу» підтверджуємо ще раз через `confirmDelay`
+            if confirm { act(); return }
+            if waited + Self.confirmDelay > Self.quietLimit { droppedQuiet += 1; trace?("quiet dropped t=\(ms())"); return }
+            _ = after(Self.confirmDelay) { [weak self] in self?.afterQuiet(quiet, gen: g, state: st, waited: waited + Self.confirmDelay, confirm: true, act) }
+            return
         }
+        let wait = quiet - since + 0.002
+        if waited + wait > Self.quietLimit { droppedQuiet += 1; trace?("quiet dropped t=\(ms()) waited=\(String(format: "%.0f", waited * 1000))ms"); return }
+        _ = after(wait) { [weak self] in self?.afterQuiet(quiet, gen: g, state: st, waited: waited + wait, act) }
     }
 
     // MARK: хвіст, набраний у старій розкладці (FixTail)
@@ -261,6 +327,7 @@ final class Monitor {
             guard let c = lay.char(key: k.code, shift: k.shift, caps: k.caps, in: l) else { reset(); return }
             text.append(c)
         }
+        trace?("fixTail t=\(ms()) erase=\(keys.count - first + trailing) type=\(text.count + trailing)")
         let src = CGEventSource(stateID: .privateState)
         for _ in 0..<(keys.count - first + trailing) { post(src, key: 51) }
         typeString(src, text + String(repeating: " ", count: trailing))
@@ -279,7 +346,7 @@ final class Monitor {
         let alt = cur.id == ua.id ? en : ua
         guard let ct = reading(cur), let at = reading(alt) else { return }
         let n = keys.count // до виконання блоку користувач міг уже друкувати далі — тоді нічого не чіпаємо
-        func schedule(_ act: @escaping () -> Void) { later { if self.trailing == 1, self.keys.count == n, !self.noAuto { act() } } }
+        func schedule(_ act: @escaping () -> Void) { afterQuiet(Self.wordQuiet) { if self.trailing == 1, self.keys.count == n, !self.noAuto { act() } } }
         func spelling() -> String? { cur.isUa ? det.fixSpelling(ct, apo: "'", apostrophe: true, g: true) : nil }
         func fixText(_ f: String, comma: Bool = false) { let s = snap(); if replace(with: f, layout: nil, auto: true) { if comma { commaDone = true }; armUndo(s) } }
 
@@ -332,7 +399,7 @@ final class Monitor {
         if let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id { alt = reading(cur.id == ua.id ? en : ua) }
         guard let m = replacements.resolve(typed: typed, alt: alt) else { return false }
         let n = keys.count
-        later { [self] in
+        afterQuiet(Self.wordQuiet) { [self] in
             guard autoReplace, trailing == 1, keys.count == n, !noAuto else { return } // за цей час людина вже друкує далі
             let s = snap()
             let text = AutoReplace.expand(m.repl) + m.suffix
@@ -420,6 +487,7 @@ final class Monitor {
 
     /// Захист перед будь-яким записом у чуже поле: Secure Input, поле пароля, той самий застосунок і елемент.
     private func canWrite() -> Bool {
+        if dryRun != nil { return true } // тест: нічого не пишемо в систему
         guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return false }
         guard focusUnchanged() else { reset(); return false }
         return true
@@ -461,8 +529,12 @@ final class Monitor {
         earlyTimer?.invalidate(); tailTimer?.invalidate()
         let src = CGEventSource(stateID: .privateState)
         let erase = shownCount + trailing // слово + пробіли після нього
-        for _ in 0..<erase { post(src, key: 51) }
-        typeString(src, text + String(repeating: " ", count: trailing))
+        trace?("replace t=\(ms()) erase=\(erase) type=\(text.count + trailing) keys=\(keys.count)")
+        if let d = dryRun { d(erase, text + String(repeating: " ", count: trailing)) } // тест: лише фіксуємо, що було б надруковано
+        else {
+            for _ in 0..<erase { post(src, key: 51) }
+            typeString(src, text + String(repeating: " ", count: trailing))
+        }
         if let l = layout { selectOwn(l); shown = l; wordLayout = l } // далі слово продовжують набирати вже в новій розкладці
         shownCount = text.count; screenText = text
         for i in keys.indices { keys[i].late = false } // слово надруковано заново цілком

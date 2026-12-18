@@ -28,6 +28,9 @@ app.setActivationPolicy(.accessory)
 let e2eData = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-e2e-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
 let monitor = Monitor(detector: detector, layouts: layouts, dataDir: args.contains("--e2e") ? e2eData : WordList.defaultDir)
 monitor.verbose = true
+// Налаштування меню зберігаються між запусками (UserDefaults); E2E працює зі стандартними значеннями й справжніх налаштувань не чіпає
+let settings = SettingsStore()
+if !args.contains("--e2e") { settings.load(into: monitor) }
 
 if args.contains("--e2e") {
     runE2E(monitor)
@@ -36,16 +39,19 @@ if args.contains("--e2e") {
 }
 app.run()
 
+/// Оновити значок меню-бару після зміни паузи з меню.
+var onPauseChanged: (() -> Void)?
+
 final class Target: NSObject {
     let monitor: Monitor
     init(_ m: Monitor) { monitor = m }
-    @objc func toggleAuto(_ s: NSMenuItem) { monitor.autoMode.toggle(); s.state = monitor.autoMode ? .on : .off }
-    @objc func toggleEarly(_ s: NSMenuItem) { monitor.earlySwitch.toggle(); s.state = monitor.earlySwitch ? .on : .off }
-    @objc func togglePause(_ s: NSMenuItem) { monitor.paused.toggle(); monitor.resetAll(); s.state = monitor.paused ? .on : .off }
+    @objc func toggleAuto(_ s: NSMenuItem) { monitor.autoMode.toggle(); s.state = monitor.autoMode ? .on : .off; settings.save(from: monitor) }
+    @objc func toggleEarly(_ s: NSMenuItem) { monitor.earlySwitch.toggle(); s.state = monitor.earlySwitch ? .on : .off; settings.save(from: monitor) }
+    @objc func togglePause(_ s: NSMenuItem) { monitor.paused.toggle(); monitor.resetAll(); s.state = monitor.paused ? .on : .off; settings.save(from: monitor); onPauseChanged?() }
     /// Окремі перемикачі правил (як у Windows): кожен пункт тримає шлях до свого прапорця в Monitor.
     @objc func toggleFlag(_ s: NSMenuItem) {
         guard let kp = s.representedObject as? ReferenceWritableKeyPath<Monitor, Bool> else { return }
-        monitor[keyPath: kp].toggle(); s.state = monitor[keyPath: kp] ? .on : .off
+        monitor[keyPath: kp].toggle(); s.state = monitor[keyPath: kp] ? .on : .off; settings.save(from: monitor)
     }
     @objc func openExceptions() { monitor.exceptions.openInEditor() }
     @objc func openForce() { monitor.force.openInEditor() }
@@ -69,7 +75,7 @@ func runMenuBar(_ monitor: Monitor) {
     }
     let menu = NSMenu()
     let t = Target(monitor)
-    for (title, sel, on) in [("Автоматичне виправлення", #selector(Target.toggleAuto(_:)), true), ("Раннє автовиправлення", #selector(Target.toggleEarly(_:)), true), ("Пауза", #selector(Target.togglePause(_:)), false)] {
+    for (title, sel, on) in [("Автоматичне виправлення", #selector(Target.toggleAuto(_:)), monitor.autoMode), ("Раннє автовиправлення", #selector(Target.toggleEarly(_:)), monitor.earlySwitch), ("Пауза", #selector(Target.togglePause(_:)), monitor.paused)] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; mi.state = on ? .on : .off; menu.addItem(mi)
     }
     menu.addItem(.separator())
@@ -89,6 +95,7 @@ func runMenuBar(_ monitor: Monitor) {
     let q = NSMenuItem(title: "Вийти", action: #selector(Target.quit), keyEquivalent: "q"); q.target = t; menu.addItem(q)
     item.menu = menu
     refresh()
+    onPauseChanged = refresh
     DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { _ in
         layouts.refresh(); refresh()
     }
