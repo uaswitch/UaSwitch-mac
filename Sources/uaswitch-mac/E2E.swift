@@ -825,6 +825,67 @@ func runE2E(_ m: Monitor) {
             expect("гаряча клавіша: на паузі реєстрацію знято — транслітерації немає (клавіша дійшла до вікна)", tv.string.contains("Shevchenko") ? "transliterated" : "not-transliterated", "not-transliterated")
             cur.paused = false
             HotkeyCenter.shared.unregisterAll(); cur.ownHotkeyCodes = []; HotkeyCenter.shared.handler = nil
+            // 22. Ручне виправлення виділеного (TextTool.fixLayout, M5.2): справжні AX і буфер, перемикання розкладки, захисти, подвійний Shift
+            do {
+                func clip(_ sv: String) -> String { (NSPasteboard.general.string(forType: .string) ?? "") == sv ? "clip-ok" : "clip-changed" }
+                // 22.1 AX: латиниця → кирилиця, розкладка → UA; буфер не чіпали
+                let sa = sentinel(); tools.io = axIO; freshOn(cur, us)
+                select("ghbdsn", in: tv)
+                expect("виправити виділене (AX): латиниця → кирилиця, розкладка UA", outcome(runTool(.fixLayout)) + "|" + tv.string, "done|привіт", layout: ua)
+                expect("виправити виділене (AX): шлях читання й запису — Accessibility", axIO.lastReadPath + "/" + axIO.lastWritePath, "ax/ax")
+                expect("виправити виділене (AX): буфер обміну не чіпали", clip(sa), "clip-ok")
+                // 22.2 AX: кирилиця → латиниця, розкладка → EN
+                freshOn(cur, ua); select("руддщ", in: tv)
+                expect("виправити виділене (AX): кирилиця → латиниця, розкладка EN", outcome(runTool(.fixLayout)) + "|" + tv.string, "done|hello", layout: us)
+                // 22.3 змішаний текст: переважає латиниця → UA; кирилиця лишається
+                freshOn(cur, us); select("ghbdsn руд", in: tv)
+                let mixed = layouts.convertDirected("ghbdsn руд")
+                expect("виправити виділене (AX): змішаний текст за переважанням", outcome(runTool(.fixLayout)) + "|" + tv.string, "done|" + mixed.text, layout: mixed.toUa ? ua : us)
+                // 22.4 нічого змінювати: лише цифри — unchanged, розкладка не змінилась, повідомлення мовчить
+                freshOn(cur, us); notes.removeAll(); select("12345", in: tv)
+                expect("виправити виділене: unchanged — без змін, без повідомлення, розкладка EN", outcome(runTool(.fixLayout)) + "|" + tv.string + "|" + String(notes.count), "unchanged|12345|0", layout: us)
+                // 22.5 шлях через буфер: фактично виконано pasteboard/pasteboard, буфер відновлено, розкладка перемкнута
+                let sp = sentinel(); tools.io = pbIO; freshOn(cur, us); select("ghbdsn", in: tv)
+                expect("виправити виділене (буфер): результат і розкладка UA", outcome(runTool(.fixLayout, wait: 3)) + "|" + tv.string, "done|привіт", layout: ua)
+                expect("виправити виділене (буфер): шлях — буфер обміну (не пропущено)", pbIO.lastReadPath + "/" + pbIO.lastWritePath, "pasteboard/pasteboard")
+                expect("виправити виділене (буфер): буфер обміну людини відновлено", clip(sp), "clip-ok")
+                freshOn(cur, ua); select("руддщ", in: tv)
+                expect("виправити виділене (буфер): кирилиця → латиниця, розкладка EN", outcome(runTool(.fixLayout, wait: 3)) + "|" + tv.string, "done|hello", layout: us)
+                // 22.6 noSelection обома шляхами: поле й буфер цілі, розкладка не змінилась
+                for (name, io) in [("AX", axIO), ("буфер", pbIO)] {
+                    tools.io = io; let sn = sentinel(); freshOn(cur, us); notes.removeAll(); select("", in: tv)
+                    let o = runTool(.fixLayout, wait: 3)
+                    expect("виправити виділене (\(name)): нічого не виділено — без змін, буфер цілий, без повідомлення", ((o == .noSelection || (name == "AX" && o == .unchanged)) ? "ok" : outcome(o)) + "|" + tv.string + "|" + clip(sn) + "|" + String(notes.count), "ok||clip-ok|0", layout: us)
+                }
+                // 22.7 захисти: пароль, виняток, пауза — обома шляхами; ні тексту, ні розкладки, ні буфера
+                for (name, io) in [("AX", axIO), ("буфер", pbIO)] {
+                    tools.io = io; let sx = sentinel(); freshOn(cur, us)
+                    secure.stringValue = "ghbdsn"; win.makeFirstResponder(secure); secure.selectText(nil); pump(0.2)
+                    expect("виправити виділене (\(name)): поле пароля — нічого не робимо", outcome(runTool(.fixLayout)) + "|" + secure.stringValue + "|" + clip(sx), "blocked(\"поле пароля\")|ghbdsn|clip-ok", layout: us)
+                    secure.stringValue = ""
+                    select("ghbdsn", in: tv); fakeFront = exApp
+                    expect("виправити виділене (\(name)): програма-виняток — без змін", outcome(runTool(.fixLayout)) + "|" + tv.string, "blocked(\"програма-виняток\")|ghbdsn", layout: us)
+                    fakeFront = okApp; cur.paused = true
+                    expect("виправити виділене (\(name)): пауза — без змін", outcome(runTool(.fixLayout)) + "|" + tv.string, "blocked(\"пауза\")|ghbdsn", layout: us)
+                    cur.paused = false
+                }
+                // 22.8 фокус змінився під час операції (буфер асинхронний): нічого не вставлено, розкладку не змінено, буфер відновлено
+                tools.io = pbIO; let sf = sentinel(); freshOn(cur, us); tv2.string = ""; select("ghbdsn", in: tv)
+                var fo: Outcome?; tools.run(.fixLayout, viaMenu: true) { fo = $0 }
+                win.makeFirstResponder(tv2)
+                let fend = Date().addingTimeInterval(3); while fo == nil && Date() < fend { pump(0.02) }
+                expect("виправити виділене: фокус змінився під час операції — поля не змінено, розкладка EN, буфер відновлено", tv.string + "|" + tv2.string + "|" + clip(sf) + "|" + (fo == .done ? "done" : "not-done"), "ghbdsn||clip-ok|not-done", layout: us)
+                // 22.9 подвійний Shift: свіже слово має пріоритет, повторний — назад; без слова — виділений текст
+                tools.io = axIO; cur.onManualSelection = { tools.run(.fixLayout, viaMenu: false) }
+                let eSave = cur.earlySwitch, aSave = cur.autoMode; cur.earlySwitch = false; cur.autoMode = false
+                freshOn(cur, us); type("ghbdsn"); pump(0.1); shiftTap(); shiftTap(); pump(0.5)
+                expect("подвійний Shift: набране слово виправлено (пріоритет слова)", tv.string, "привіт", layout: ua)
+                shiftTap(); shiftTap(); pump(0.5)
+                expect("подвійний Shift: повторне ручне виправлення слова повертає назад", tv.string, "ghbdsn", layout: us)
+                freshOn(cur, us); select("ghbdsn", in: tv); shiftTap(); shiftTap(); pump(0.8)
+                expect("подвійний Shift без слова: виправлено виділений текст, розкладка UA", tv.string, "привіт", layout: ua)
+                cur.earlySwitch = eSave; cur.autoMode = aSave; cur.onManualSelection = nil
+            }
             print("діагностика: прапорці модифікаторів після секції 21 = 0x\(flagsNow())")
             userClipboard.restore(to: .general)
         }

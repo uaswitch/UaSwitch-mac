@@ -7,24 +7,35 @@ import Cocoa
 
 enum TextTool: CaseIterable {
     case translit, amount, cycleCase
+    /// Ручне виправлення виділеного: текст, набраний не в тій розкладці (`ConvertSelection` у Windows). Гарячої клавіші немає (M5.5).
+    case fixLayout
+
+    /// Інструменти з гарячими клавішами ⌃⌥+літера (`fixLayout` сюди не входить).
+    static let hotkeyTools: [TextTool] = [.translit, .amount, .cycleCase]
+    /// Чи показувати людині повідомлення, коли виділеного немає чи воно не підходить (у Windows `ConvertSelection` мовчить).
+    var notifies: Bool { self != .fixLayout }
 
     /// Ключ налаштування гарячої клавіші у Windows (`HotkeyTranslit`, `HotkeyAmount`, `HotkeyCase`).
-    var title: String { switch self { case .translit: return "Транслітерація виділеного"; case .amount: return "Сума прописом"; case .cycleCase: return "Регістр по колу" } }
-    var toggleTitle: String { switch self { case .translit: return "Гаряча клавіша: транслітерація"; case .amount: return "Гаряча клавіша: сума прописом"; case .cycleCase: return "Гаряча клавіша: регістр по колу" } }
+    var title: String { switch self { case .translit: return "Транслітерація виділеного"; case .amount: return "Сума прописом"; case .cycleCase: return "Регістр по колу"; case .fixLayout: return "Виправити виділене" } }
+    var toggleTitle: String { switch self { case .translit: return "Гаряча клавіша: транслітерація"; case .amount: return "Гаряча клавіша: сума прописом"; case .cycleCase: return "Гаряча клавіша: регістр по колу"; case .fixLayout: return "" } }
     /// Повідомлення, якщо виділеного немає чи воно не підходить (ті самі, що у Windows)
-    var failTitle: String { switch self { case .translit: return "Виділіть текст українською"; case .amount: return "Виділіть суму числом"; case .cycleCase: return "Виділіть текст" } }
+    var failTitle: String { switch self { case .translit: return "Виділіть текст українською"; case .amount: return "Виділіть суму числом"; case .cycleCase: return "Виділіть текст"; case .fixLayout: return "Виділіть текст" } }
     var failText: String {
         switch self {
         case .translit: return "Наприклад, ім'я та прізвище: «Шевченко Олександр»."
         case .amount: return "Наприклад: 1250,50 або 1 250.50 грн."
         case .cycleCase: return "Або натисніть одразу після слова — зміниться його регістр: малі → ВЕЛИКІ → З великої."
+        case .fixLayout: return "Виділіть текст, набраний не в тій розкладці."
         }
     }
-    func transform(_ s: String) -> String? {
+    /// Результат інструмента: новий текст і (лише для `fixLayout`) напрямок перекладу — `true`, якщо результат українською.
+    /// Напрямок бере єдине джерело — `Layouts.convertDirected`.
+    func apply(_ s: String, layouts: Layouts) -> (text: String, toUa: Bool?)? {
         switch self {
-        case .translit: return TextTools.hasCyrillic(s) ? TextTools.transliterate(s) : nil
-        case .amount: return TextTools.amountInWords(s)
-        case .cycleCase: return TextTools.cycleCase(s)
+        case .translit: return TextTools.hasCyrillic(s) ? (TextTools.transliterate(s), nil) : nil
+        case .amount: return TextTools.amountInWords(s).map { ($0, nil) }
+        case .cycleCase: return TextTools.cycleCase(s).map { ($0, nil) }
+        case .fixLayout: guard layouts.ready else { return nil }; let r = layouts.convertDirected(s); return (r.text, r.toUa)
         }
     }
 }
@@ -36,8 +47,8 @@ struct TextToolKeys: Equatable {
     var cycleCase: Int = 82 // 'R'
 
     static func isValid(_ k: Int) -> Bool { (65...90).contains(k) || (48...57).contains(k) }
-    func key(_ t: TextTool) -> Int { switch t { case .translit: return translit; case .amount: return amount; case .cycleCase: return cycleCase } }
-    mutating func set(_ t: TextTool, _ k: Int) { switch t { case .translit: translit = k; case .amount: amount = k; case .cycleCase: cycleCase = k } }
+    func key(_ t: TextTool) -> Int { switch t { case .translit: return translit; case .amount: return amount; case .cycleCase: return cycleCase; case .fixLayout: return 0 } }
+    mutating func set(_ t: TextTool, _ k: Int) { switch t { case .translit: translit = k; case .amount: amount = k; case .cycleCase: cycleCase = k; case .fixLayout: break } }
     /// Символ для меню: «T»
     func label(_ t: TextTool) -> String { String(UnicodeScalar(UInt8(key(t)))) }
 
@@ -75,6 +86,7 @@ protocol SelectionIO: AnyObject {
 
 enum Outcome: Equatable {
     case done, word, noSelection, unchanged, busy, failed
+    case switchFailed // текст замінено, але розкладку не перемкнуто (запис не повторюється)
     case blocked(String) // причина: технічна, без тексту
 }
 
@@ -89,6 +101,8 @@ final class SelectionTools {
     private(set) var busy = false
     private var watchdog: Timer?
     private(set) var stats = (done: 0, word: 0, blocked: 0)
+    /// Перемкнути розкладку після `fixLayout` (`true` — на українську). У тестах підміняється.
+    lazy var switchLayout: (Bool) -> Bool = { [unowned self] toUa in self.monitor.switchLayout(toUa: toUa) }
 
     init(monitor: Monitor, io: SelectionIO = SystemSelectionIO()) { self.monitor = monitor; self.io = io }
 
@@ -110,15 +124,23 @@ final class SelectionTools {
         watchdog = after(6) { [weak self] in self?.busy = false; self?.io.abort() } // читання не завершилось: не блокуємо назавжди
         let f0 = io.focus()
         io.read { [self] r in
-            guard case .text(let text) = r else { io.abort(); finish(r == .unavailable ? .blocked("виділене недоступне") : .noSelection, notify: r == .empty); return }
+            guard case .text(let text) = r else { io.abort(); finish(r == .unavailable ? .blocked("виділене недоступне") : .noSelection, notify: r == .empty && tool.notifies); return }
             guard text.utf16.count <= Self.maxLength else { io.abort(); finish(.blocked("надто довге виділення")); return }
-            guard !text.allSatisfy({ $0.isWhitespace }), let result = tool.transform(text), result != text else { io.abort(); finish(.unchanged, notify: true); return }
+            guard !text.allSatisfy({ $0.isWhitespace }), let applied = tool.apply(text, layouts: monitor.layouts), applied.text != text else { io.abort(); finish(.unchanged, notify: tool.notifies); return }
+            let result = applied.text
             // Перед записом: нічого не змінилось (пауза, виняток, пароль, фокус)
             guard !monitor.paused, !monitor.isExcludedNow(), !isSecure(), f0 != nil ? f0!.same(io.focus()) : true else { io.abort(); finish(.blocked("умови змінились")); return }
             io.write(result, original: text) { [self] ok in
                 monitor.resetAll()
-                if ok { stats.done += 1 }
-                finish(ok ? .done : .failed)
+                guard ok else { finish(.failed); return }
+                stats.done += 1
+                // fixLayout: після заміни — розкладка на мову результату. Перед перемиканням знову перевіряємо контекст;
+                // якщо перемкнути не вдалось, текст не чіпаємо вдруге
+                if let toUa = applied.toUa {
+                    guard !monitor.paused, !monitor.isExcludedNow(), !isSecure(), f0 != nil ? f0!.same(io.focus()) : true else { finish(.blocked("умови змінились")); return }
+                    finish(switchLayout(toUa) ? .done : .switchFailed); return
+                }
+                finish(.done)
             }
         }
     }
@@ -311,7 +333,7 @@ final class HotkeyCenter {
         for (tool, key) in tools {
             guard let code = TextToolKeys.keyCode(key) else { failed.append(tool); continue }
             var ref: EventHotKeyRef?
-            let id = EventHotKeyID(signature: Self.signature, id: UInt32(TextTool.allCases.firstIndex(of: tool)! + 1))
+            let id = EventHotKeyID(signature: Self.signature, id: UInt32(TextTool.hotkeyTools.firstIndex(of: tool)! + 1))
             let st = RegisterEventHotKey(UInt32(code), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &ref)
             if st == noErr, let r = ref { refs.append(r) } else { failed.append(tool); log("гаряча клавіша ⌃⌥\(UnicodeScalar(UInt8(key))) не зареєстрована (код \(st))") }
         }
@@ -326,8 +348,8 @@ final class HotkeyCenter {
         InstallEventHandler(GetApplicationEventTarget(), { _, ev, _ -> OSStatus in
             var hk = EventHotKeyID()
             guard GetEventParameter(ev, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &hk) == noErr,
-                  hk.signature == HotkeyCenter.signature, (1...TextTool.allCases.count).contains(Int(hk.id)) else { return OSStatus(eventNotHandledErr) }
-            let tool = TextTool.allCases[Int(hk.id) - 1]
+                  hk.signature == HotkeyCenter.signature, (1...TextTool.hotkeyTools.count).contains(Int(hk.id)) else { return OSStatus(eventNotHandledErr) }
+            let tool = TextTool.hotkeyTools[Int(hk.id) - 1]
             HotkeyCenter.shared.handler?(tool)
             return noErr
         }, 1, &spec, nil, nil)
@@ -335,7 +357,7 @@ final class HotkeyCenter {
 }
 
 extension Monitor {
-    func hotkeyEnabled(_ t: TextTool) -> Bool { switch t { case .translit: return hotkeyTranslit; case .amount: return hotkeyAmount; case .cycleCase: return hotkeyCase } }
+    func hotkeyEnabled(_ t: TextTool) -> Bool { switch t { case .translit: return hotkeyTranslit; case .amount: return hotkeyAmount; case .cycleCase: return hotkeyCase; case .fixLayout: return false } }
 }
 
 extension HotkeyCenter {
@@ -343,7 +365,7 @@ extension HotkeyCenter {
     /// `ownHotkeyCodes` Monitor-а містить лише справді зареєстровані клавіші.
     @discardableResult
     func apply(to m: Monitor) -> [TextTool] {
-        let want = TextTool.allCases.filter { !m.paused && m.hotkeyEnabled($0) }.map { ($0, m.toolKeys.key($0)) }
+        let want = TextTool.hotkeyTools.filter { !m.paused && m.hotkeyEnabled($0) }.map { ($0, m.toolKeys.key($0)) }
         let failed = set(want)
         m.ownHotkeyCodes = Set(want.filter { !failed.contains($0.0) }.compactMap { TextToolKeys.keyCode($0.1) })
         return failed

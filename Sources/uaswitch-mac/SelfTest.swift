@@ -720,21 +720,24 @@ func runSelfTest() -> Bool {
         final class FakeIO: SelectionIO {
             var pid: pid_t = 100, read: SelectionRead = .text(""), writeOK = true
             var reads = 0, aborts = 0, writes: [(String, String)] = []
+            var onWrite: (() -> Void)?
             var duringRead: (() -> Void)?, hold: ((@escaping (SelectionRead) -> Void) -> Void)?
             func focus() -> SelectionFocus? { SelectionFocus(pid: pid, el: nil) }
             func read(_ done: @escaping (SelectionRead) -> Void) { reads += 1; if let h = hold { h(done); return }; duringRead?(); done(read) }
-            func write(_ text: String, original: String, _ done: @escaping (Bool) -> Void) { writes.append((original, text)); done(writeOK) }
+            func write(_ text: String, original: String, _ done: @escaping (Bool) -> Void) { writes.append((original, text)); onWrite?(); done(writeOK) }
             func abort() { aborts += 1 }
         }
         var front: String? = "com.example.allowed", secure = false
+        var switched: [Bool] = [], switchOK = true // підробне перемикання розкладки: сама розкладка машини не чіпається
         func make(_ sel: SelectionRead) -> (Monitor, FakeIO, SelectionTools) {
             let m = fresh(); m.frontBundleID = { front }; m.excluded = ExcludedApps(["com.example.excluded"])
             let io = FakeIO(); io.read = sel
             let t = SelectionTools(monitor: m, io: io); t.isSecure = { secure }
+            t.switchLayout = { switched.append($0); return switchOK }
             return (m, io, t)
         }
         func run(_ tool: TextTool, _ sel: SelectionRead, menu: Bool = true, setup: ((Monitor, FakeIO) -> Void)? = nil) -> (Outcome?, FakeIO, [String], Monitor) {
-            front = "com.example.allowed"; secure = false
+            front = "com.example.allowed"; secure = false; switched = []
             let (m, io, t) = make(sel); setup?(m, io)
             var out: Outcome?, notes: [String] = []
             t.onNotify = { title, _ in notes.append(title) }
@@ -844,11 +847,120 @@ func runSelfTest() -> Bool {
             m.handle(.keyDown, chord(15, [.maskControl, .maskAlternate, .maskCommand]))
             check("слово: з ⌘ це вже не наша клавіша — слово скидається", !m.cycleWordCase())
         }
+        // з) ручне виправлення виділеного (fixLayout): напрямок, розкладка після заміни, захисти, пріоритет слова
+        do {
+            switched = []; switchOK = true
+            r = run(.fixLayout, .text("ghbdsn"))
+            check("виправити виділене: латиниця → кирилиця, розкладка → UA", r.0 == .done && r.1.writes.first?.1 == layouts.convertText("ghbdsn") && r.1.writes.first?.1 == "привіт" && switched == [true] && r.2.isEmpty)
+            switched = []; r = run(.fixLayout, .text("руддщ"))
+            check("виправити виділене: кирилиця → латиниця, розкладка → EN", r.0 == .done && r.1.writes.first?.1 == "hello" && switched == [false])
+            switched = []; r = run(.fixLayout, .text("Ghbdsn, vbh!"))
+            check("виправити виділене: регістр і розділові знаки зберігаються", r.0 == .done && r.1.writes.first?.1 == layouts.convertText("Ghbdsn, vbh!") && r.1.writes.first?.1.hasPrefix("Привіт") == true && switched == [true])
+            // змішаний текст: напрямок за переважанням літер (єдине джерело — Layouts.convertDirected)
+            switched = []; r = run(.fixLayout, .text("ghbdsn руд"))
+            let d1 = layouts.convertDirected("ghbdsn руд")
+            check("виправити виділене: змішаний текст — переважає латиниця → UA, кирилиця лишається", r.0 == .done && d1.toUa && r.1.writes.first?.1 == d1.text && switched == [d1.toUa] && r.1.writes.first?.1.hasSuffix("руд") == true)
+            switched = []; r = run(.fixLayout, .text("hel привітик"))
+            let d2 = layouts.convertDirected("hel привітик")
+            check("виправити виділене: змішаний текст — переважає кирилиця → EN", r.0 == .done && !d2.toUa && switched == [false] && r.1.writes.first?.1 == d2.text)
+            check("виправити виділене: напрямок і текст дає один виклик convertDirected (convertText — той самий результат)", layouts.convertText("ghbdsn") == layouts.convertDirected("ghbdsn").text && layouts.convertText("руддщ") == layouts.convertDirected("руддщ").text)
+            // нічого міняти
+            switched = []; r = run(.fixLayout, .text("12345 007"))
+            check("виправити виділене: unchanged (лише цифри) — запису й перемикання немає, повідомлення мовчить", r.0 == .unchanged && r.1.writes.isEmpty && r.1.aborts == 1 && switched.isEmpty && r.2.isEmpty)
+            r = run(.fixLayout, .text("   "))
+            check("виправити виділене: лише пробіли — без запису", r.0 == .unchanged && r.1.writes.isEmpty && switched.isEmpty)
+            r = run(.fixLayout, .empty)
+            check("виправити виділене: порожнє виділення — noSelection, запису немає, abort, без повідомлення (як у Windows)", r.0 == .noSelection && r.1.writes.isEmpty && r.1.aborts == 1 && r.2.isEmpty && switched.isEmpty)
+            r = run(.fixLayout, .unavailable)
+            check("виправити виділене: прочитати не вдалось — блок", r.0 == .blocked("виділене недоступне") && r.1.writes.isEmpty && switched.isEmpty)
+            r = run(.fixLayout, .text(String(repeating: "a", count: SelectionTools.maxLength + 1)))
+            check("виправити виділене: ліміт 100 000 символів", r.0 == .blocked("надто довге виділення") && r.1.writes.isEmpty && switched.isEmpty)
+            r = run(.fixLayout, .text(String(repeating: "a", count: SelectionTools.maxLength)))
+            check("виправити виділене: рівно 100 000 символів дозволено", r.0 == .done && r.1.writes.count == 1)
+            // захисти: ні читання, ні запису, ні перемикання
+            switched = []
+            r = run(.fixLayout, .text("ghbdsn")) { m, _ in m.paused = true }
+            check("виправити виділене: пауза — нічого не читаємо, не пишемо, не перемикаємо", r.0 == .blocked("пауза") && r.1.reads == 0 && r.1.writes.isEmpty && switched.isEmpty)
+            r = run(.fixLayout, .text("ghbdsn")) { _, _ in front = "com.example.excluded" }
+            check("виправити виділене: програма-виняток — нічого не робимо", r.0 == .blocked("програма-виняток") && r.1.reads == 0 && r.1.writes.isEmpty && switched.isEmpty)
+            front = "com.example.allowed"
+            do { secure = true
+                let (_, io, t) = make(.text("ghbdsn")); var out: Outcome?; t.isSecure = { true }; t.run(.fixLayout, viaMenu: true) { out = $0 }
+                check("виправити виділене: поле пароля / Secure Input — нічого не робимо", out == .blocked("поле пароля") && io.reads == 0 && io.writes.isEmpty && switched.isEmpty); secure = false }
+            r = run(.fixLayout, .text("ghbdsn")) { _, io in io.duringRead = { io.pid = 200 } }
+            check("виправити виділене: фокус змінився між читанням і записом — запису й перемикання немає", r.0 == .blocked("умови змінились") && r.1.writes.isEmpty && r.1.aborts == 1 && switched.isEmpty)
+            r = run(.fixLayout, .text("ghbdsn")) { m, io in io.duringRead = { m.paused = true } }
+            check("виправити виділене: пауза між читанням і записом — запису немає", r.0 == .blocked("умови змінились") && r.1.writes.isEmpty && switched.isEmpty)
+            r = run(.fixLayout, .text("ghbdsn")) { _, io in io.duringRead = { front = "com.example.excluded" } }
+            front = "com.example.allowed"
+            check("виправити виділене: виняток між читанням і записом — запису немає", r.0 == .blocked("умови змінились") && r.1.writes.isEmpty && switched.isEmpty)
+            r = run(.fixLayout, .text("ghbdsn")) { _, io in io.duringRead = { secure = true } }; secure = false
+            check("виправити виділене: поле пароля між читанням і записом — запису немає", r.0 == .blocked("умови змінились") && r.1.writes.isEmpty && switched.isEmpty)
+            // невдалий запис: розкладку не чіпаємо
+            r = run(.fixLayout, .text("ghbdsn")) { _, io in io.writeOK = false }
+            check("виправити виділене: запис не вдався → failed, розкладку не перемикаємо", r.0 == .failed && switched.isEmpty)
+            // фокус змінився вже після запису, перед перемиканням: розкладку не чіпаємо, запису вдруге немає
+            do { front = "com.example.allowed"
+                let (_, io, t) = make(.text("ghbdsn")); var out: Outcome?
+                final class Hop { var n = 0 }
+                let hop = Hop(); io.onWrite = { io.pid = 300; hop.n += 1 }
+                switched = []; t.run(.fixLayout, viaMenu: true) { out = $0 }
+                check("виправити виділене: фокус змінився після запису — перемикання не виконується, запис один", out == .blocked("умови змінились") && switched.isEmpty && io.writes.count == 1 && hop.n == 1) }
+            // перемкнути не вдалось: текст не пишемо вдруге
+            switchOK = false; switched = []
+            r = run(.fixLayout, .text("ghbdsn"))
+            check("виправити виділене: перемикання не вдалось → switchFailed, запис лише один", r.0 == .switchFailed && r.1.writes.count == 1 && switched == [true])
+            switchOK = true
+            // інші інструменти розкладку не перемикають
+            switched = []; r = run(.translit, .text("Привіт"))
+            check("інші інструменти розкладку не перемикають", r.0 == .done && switched.isEmpty)
+            // пріоритет слова й виділеного в manualConvert
+            if let en = layouts.en {
+                let ghbdsn: [UInt16] = [5, 4, 11, 2, 1, 45]
+                func monitorWithWord(_ prime: Bool) -> (Monitor, () -> [(Int, String)], () -> Int) {
+                    let m = fresh(); m.frontBundleID = { front }; m.excluded = ExcludedApps(["com.example.excluded"])
+                    m.autoMode = false; m.autoReplace = false
+                    var got: [(Int, String)] = [], calls = 0
+                    m.dryRun = { got.append(($0, $1)) }
+                    m.onManualSelection = { calls += 1 }
+                    if prime { m.primeWord(codes: ghbdsn, layout: en) }
+                    return (m, { got }, { calls })
+                }
+                front = "com.example.allowed"
+                var (m, got, calls) = monitorWithWord(true); m.manualConvert()
+                check("ручне виправлення: свіже слово має пріоритет — слово виправлено, виділене не читається", got().count == 1 && got()[0].1 == "привіт" && calls() == 0)
+                m.manualConvert()
+                check("ручне виправлення: повторне — слово повертається назад, виділене не читається", got().count == 2 && got()[1].1 == "ghbdsn" && calls() == 0)
+                m.manualConvert()
+                check("ручне виправлення: третє — знову «привіт»", got().count == 3 && got()[2].1 == "привіт" && calls() == 0)
+                (m, got, calls) = monitorWithWord(false); m.manualConvert()
+                check("ручне виправлення: слова немає — працює виділений текст (колбек)", got().isEmpty && calls() == 1)
+                (m, got, calls) = monitorWithWord(true); m.paused = true; m.manualConvert()
+                check("ручне виправлення: пауза — ні слово, ні виділене", got().isEmpty && calls() == 0)
+                (m, got, calls) = monitorWithWord(false); front = "com.example.excluded"; m.manualConvert(); front = "com.example.allowed"
+                check("ручне виправлення: виняток — ні слово, ні виділене", got().isEmpty && calls() == 0)
+                // слово є, але після нього позначка миші/зміни програми скинула його: далі виділений текст
+                (m, got, calls) = monitorWithWord(true); m.frontAppChanged(); m.manualConvert()
+                check("ручне виправлення: після зміни програми слово скинуто — виділений текст", got().isEmpty && calls() == 1)
+                // подвійний Shift з тим самим маршрутом
+                func shiftEv(_ down: Bool) -> CGEvent { let e = CGEvent(source: nil)!; e.type = .flagsChanged; e.flags = down ? .maskShift : []; return e }
+                (m, got, calls) = monitorWithWord(false)
+                for d in [true, false, true, false] { m.handle(.flagsChanged, shiftEv(d)) }
+                spin(0.05)
+                check("ручне виправлення: подвійний Shift без слова викликає виправлення виділеного", calls() == 1 && got().isEmpty)
+                // після виправлення виділеного слово скинуто: подвійний Shift вдруге знову читає виділене (не старе слово)
+                let (m2, io2, t2) = make(.text("ghbdsn")); m2.onManualSelection = { t2.run(.fixLayout, viaMenu: false) }
+                m2.primeWord(codes: ghbdsn, layout: en); _ = m2.cycleWordCase()
+                switched = []; t2.run(.fixLayout, viaMenu: false)
+                m2.manualConvert()
+                check("ручне виправлення: після заміни виділеного стан слова скинуто, наступний виклик — знову виділене", io2.writes.count == 2 && switched == [true, true])
+            }
+        }
         // ж) літери гарячих клавіш і налаштування
         check("гарячі клавіші: стандартні ⌃⌥T, ⌃⌥S, ⌃⌥R", TextToolKeys().label(.translit) == "T" && TextToolKeys().label(.amount) == "S" && TextToolKeys().label(.cycleCase) == "R")
         check("гарячі клавіші: літери й цифри мають коди, інше — ні", TextToolKeys.keyCode(84) == 17 && TextToolKeys.keyCode(82) == 15 && TextToolKeys.keyCode(83) == 1 && TextToolKeys.keyCode(55) == 26 && TextToolKeys.keyCode(64) == nil && TextToolKeys.keyCode(97) == nil && TextToolKeys.keyCode(0) == nil)
         check("гарячі клавіші: усі літери A–Z і цифри 0–9 мають унікальні коди", Set((65...90).compactMap { TextToolKeys.keyCode($0) } + (48...57).compactMap { TextToolKeys.keyCode($0) }).count == 36)
-        check("інструменти: повідомлення й назви як у Windows", TextTool.allCases.count == 3 && TextTool.amount.failText == "Наприклад: 1250,50 або 1 250.50 грн." && TextTool.translit.failTitle == "Виділіть текст українською")
+        check("інструменти: повідомлення й назви як у Windows", TextTool.hotkeyTools.count == 3 && TextTool.allCases.count == 4 && !TextTool.fixLayout.notifies && TextTool.amount.failText == "Наприклад: 1250,50 або 1 250.50 грн." && TextTool.translit.failTitle == "Виділіть текст українською")
         do {
             let suite3 = "ua.uaswitch.mac.selftest-tools-\(ProcessInfo.processInfo.processIdentifier)"
             let ud3 = UserDefaults(suiteName: suite3)!; ud3.removePersistentDomain(forName: suite3)

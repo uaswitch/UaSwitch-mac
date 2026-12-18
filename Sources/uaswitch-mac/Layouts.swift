@@ -36,7 +36,9 @@ final class Layouts {
         return Self.make(s)
     }
 
-    func select(_ s: Source) { TISSelectInputSource(s.ref) }
+    /// `true`, якщо система прийняла перемикання.
+    @discardableResult
+    func select(_ s: Source) -> Bool { TISSelectInputSource(s.ref) == noErr }
 
     /// Символ, який дає клавіша в розкладці (nil — мертва клавіша чи керуючий символ).
     func char(key: UInt16, shift: Bool, caps: Bool, in s: Source) -> Character? {
@@ -63,13 +65,17 @@ final class Layouts {
         }
     }
 
-    /// Переклад довільного тексту: напрямок за переважанням кирилиці чи латиниці.
-    func convertText(_ text: String) -> String {
+    /// Переклад довільного тексту: напрямок за переважанням кирилиці чи латиниці (`Layouts.ConvertText` у Windows).
+    /// `toUa` — єдине джерело напрямку: за ним же вибирається розкладка, на яку перемикаємось після заміни виділеного.
+    func convertDirected(_ text: String) -> (text: String, toUa: Bool) {
         let cyr = text.filter { ("\u{0400}"..."\u{04FF}").contains($0) }.count
         let lat = text.filter { $0.isASCII && $0.isLetter }.count
-        let map = lat >= cyr ? enToUa : uaToEn
-        return String(text.map { map[$0] ?? $0 })
+        let toUa = lat >= cyr
+        let map = toUa ? enToUa : uaToEn
+        return (String(text.map { map[$0] ?? $0 }), toUa)
     }
+
+    func convertText(_ text: String) -> String { convertDirected(text).text }
 }
 
 private extension Unicode.GeneralCategory { var isControl: Bool { self == .control } }

@@ -60,8 +60,10 @@ final class Target: NSObject, NSMenuDelegate {
     @objc func runTool(_ s: NSMenuItem) {
         guard let i = s.representedObject as? Int else { return }
         // Меню закривається, а фокус лишається в програмі, де виділено текст; даємо меню зникнути (як 150 мс у Windows)
-        _ = after(0.15) { [self] in tools?.run(TextTool.allCases[i], viaMenu: true) }
+        _ = after(0.15) { [self] in tools?.run(TextTool.hotkeyTools[i], viaMenu: true) }
     }
+    /// «Виправити виділене»: те саме, що подвійний Shift без свіжого слова; меню даємо закритись, як і для інших інструментів.
+    @objc func fixSelection() { _ = after(0.15) { [self] in tools?.run(.fixLayout, viaMenu: true) } }
     func menuWillOpen(_ menu: NSMenu) {
         for (t, mi) in toolItems { mi.title = "\(t.title)  (⌃⌥\(monitor.toolKeys.label(t)))" }
         // Меню статус-рядка не активує UaSwitch: активною лишається програма, в якій людина друкувала
@@ -126,6 +128,7 @@ func runMenuBar(_ monitor: Monitor) {
     let sel = SelectionTools(monitor: monitor); t.tools = sel
     sel.onNotify = { title, text in item.button?.title = "⚠︎ " + title; item.button?.toolTip = text; _ = after(2.5) { refresh(); item.button?.toolTip = nil } }
     HotkeyCenter.shared.handler = { tool in sel.run(tool, viaMenu: false) }
+    monitor.onManualSelection = { sel.run(.fixLayout, viaMenu: false) } // подвійний Shift без свіжого слова
     HotkeyCenter.shared.apply(to: monitor)
     for (title, sel, on) in [("Автоматичне виправлення", #selector(Target.toggleAuto(_:)), monitor.autoMode), ("Раннє автовиправлення", #selector(Target.toggleEarly(_:)), monitor.earlySwitch), ("Пауза", #selector(Target.togglePause(_:)), monitor.paused)] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; mi.state = on ? .on : .off; menu.addItem(mi)
@@ -139,6 +142,7 @@ func runMenuBar(_ monitor: Monitor) {
         let mi = NSMenuItem(title: title, action: #selector(Target.toggleFlag(_:)), keyEquivalent: ""); mi.target = t
         mi.representedObject = kp; mi.state = monitor[keyPath: kp] ? .on : .off; menu.addItem(mi)
     }
+    let fixSel = NSMenuItem(title: TextTool.fixLayout.title, action: #selector(Target.fixSelection), keyEquivalent: ""); fixSel.target = t; menu.addItem(fixSel)
     menu.addItem(.separator())
     t.excludeItem.action = #selector(Target.toggleExcludeApp(_:)); t.excludeItem.target = t
     menu.addItem(t.excludeItem); menu.addItem(t.excludedListItem)
@@ -148,7 +152,7 @@ func runMenuBar(_ monitor: Monitor) {
     }
     // Текстові інструменти для виділеного тексту
     let toolsMenu = NSMenu(); toolsMenu.autoenablesItems = false
-    for (i, tl) in TextTool.allCases.enumerated() {
+    for (i, tl) in TextTool.hotkeyTools.enumerated() {
         let mi = NSMenuItem(title: tl.title, action: #selector(Target.runTool(_:)), keyEquivalent: ""); mi.target = t; mi.representedObject = i
         toolsMenu.addItem(mi); t.toolItems.append((tl, mi))
     }

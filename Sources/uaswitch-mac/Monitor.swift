@@ -24,6 +24,8 @@ final class Monitor {
     var toolKeys = TextToolKeys()
     /// Віртуальні коди зареєстрованих гарячих клавіш: їх натискання не скидає слово (потрібне для «регістр по колу» одразу після слова)
     var ownHotkeyCodes: Set<UInt16> = []
+    /// Ручне виправлення, коли свіжого слова немає: виправити виділений текст (`ConvertSmart` у Windows). Колбек, щоб Monitor не залежав від `SelectionTools`.
+    var onManualSelection: (() -> Void)?
     /// Програми-виключення (bundle id): там нічого не збираємо й не виправляємо (`IsExcludedApp` у Windows)
     var excluded = ExcludedApps()
     /// Bundle id активної програми. У тестах підміняється (E2E не вводить у сторонні застосунки).
@@ -538,10 +540,9 @@ final class Monitor {
     func manualConvert() {
         undo = nil
         if isExcludedNow() { reset(); return }
-        guard lay.ready, !keys.isEmpty, !blocked, !paused, let cur = shown, let ua = lay.ua, let en = lay.en else {
-            if verbose { log("manual: немає щойно набраного слова (виправлення виділеного не входить у прототип)") }
-            return
-        }
+        // Слово, яке щойно набрали, має пріоритет; без нього — виділений текст (ConvertSmart у Windows)
+        if keys.isEmpty, !paused { onManualSelection?(); return }
+        guard lay.ready, !keys.isEmpty, !blocked, !paused, let cur = shown, let ua = lay.ua, let en = lay.en else { return }
         if autoFix != .none { // як RevertAuto у Windows: спершу повертаємо регістр, який виправила автоматика
             keys = Self.flipped(keys, autoFix); autoFix = .none
             if !autoLayout { // автоматика змінила лише регістр — подвійний Shift скасовує саме його
@@ -642,6 +643,17 @@ final class Monitor {
     }
 
     /// Перемкнути розкладку самі: ця зміна не вважається ручною.
+    /// Розкладки (для виправлення виділеного: напрямок перекладу й цільова розкладка беруться з `Layouts.convertDirected`).
+    var layouts: Layouts { lay }
+    /// Перемкнути розкладку на українську чи англійську як своє перемикання (наступне слово не вважається ручною зміною мови).
+    /// `false`, якщо потрібної розкладки немає чи система не прийняла перемикання.
+    func switchLayout(toUa: Bool) -> Bool {
+        guard let t = toUa ? lay.ua : lay.en else { return false }
+        if t.id == lay.current()?.id { return true }
+        ownTarget = t.id
+        guard lay.select(t) else { ownTarget = nil; return false }
+        return true
+    }
     private func selectOwn(_ l: Layouts.Source) { if l.id != lay.current()?.id { ownTarget = l.id }; lay.select(l) }
 
     /// Поле пароля за Accessibility (AXSecureTextField) — додатково до Secure Input.
