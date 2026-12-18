@@ -88,7 +88,7 @@ func runE2E(_ m: Monitor) {
         }
         guard ok() else { log("e2e: фокус не повернувся в tv за 2 с (firstResponder=\(String(describing: win.firstResponder))) — зупиняюсь без введення"); exit(5) }
     }
-    func fresh(_ s: Layouts.Source, keepLists: Bool = false) { if !keepLists { m.exceptions.setAll([]); m.force.setAll([]); m.undoAddsException = true }; m.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(s); requireFocusInTv(); pump(0.1) }
+    func fresh(_ s: Layouts.Source, keepLists: Bool = false) { if !keepLists { m.exceptions.setAll([]); m.force.setAll([]); m.undoAddsException = true; m.respectManual = true; m.backspaceUndo = true }; m.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(s); requireFocusInTv(); pump(0.1) }
 
     var fails = 0
     func expect(_ name: String, _ got: String, _ want: String, layout wantLayout: Layouts.Source? = nil) {
@@ -202,7 +202,7 @@ func runE2E(_ m: Monitor) {
         fresh(ua); typeUa("знаю що "); pump(0.7); shiftTap(); shiftTap(); pump(0.5)
         expect("кома + подвійний Shift: слово стає EN, кома лишається", tv.string, "знаю, " + layouts.convertText("що") + " ", layout: us)
         // Гілка 1 — ранню заміну дочекались ДО пробілу (до 1 с): тоді слово вже AutoConverted і після пробілу ставиться кома
-        fresh(ua); typeUa("знаю "); setLayout(us)
+        fresh(ua); typeUa("знаю "); let rm0 = m.respectManual; m.respectManual = false; setLayout(us) // перевіряємо ранню заміну й кому, а не RespectManual (його — блок 17)
         let a0 = m.stats.auto, c0 = m.stats.comma
         type(layouts.convertText("якщо"))
         let early = NSDate().addingTimeInterval(1)
@@ -212,13 +212,15 @@ func runE2E(_ m: Monitor) {
         type(" "); pump(0.7)
         expect("кома після раннього виправлення: «знаю, якщо»", tv.string, "знаю, якщо ", layout: ua)
         expect("рання гілка: автозамін 1, ком 1", "\(m.stats.auto - a0) \(m.stats.comma - c0)", "1 1")
+        m.respectManual = rm0
         // Гілка 2 — швидкий набір без паузи: пробіл приходить раніше за дебаунс раннього виправлення, слово конвертується після пробілу.
         // Як у Windows (AutoCheckCore), конвертація і кома в одному проході взаємовиключні — коми немає
-        fresh(ua); typeUa("знаю "); setLayout(us)
+        fresh(ua); typeUa("знаю "); let rm1 = m.respectManual; m.respectManual = false; setLayout(us)
         let a1 = m.stats.auto, c1 = m.stats.comma
         typeFast(layouts.convertText("якщо") + " ", gap: 0); pump(0.8)
         expect("швидкий набір без паузи: конвертація після пробілу, без коми", tv.string, "знаю якщо ", layout: ua)
         expect("швидка гілка: автозамін 1, ком 0", "\(m.stats.auto - a1) \(m.stats.comma - c1)", "1 0")
+        m.respectManual = rm1
         // «zrof» — це «якща», не слово: розкладку посеред тексту змінили, а слово не чіпаємо (контекст між словами зберігається)
         fresh(ua); typeUa("знаю "); setLayout(us); type("zrof "); pump(0.8)
         expect("зміна розкладки між словами: не слово «zrof» лишається", tv.string, "знаю zrof ", layout: us)
@@ -397,6 +399,21 @@ func runE2E(_ m: Monitor) {
         m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(us); pump(0.3)
         type("ghbdsn "); pump(0.6); key(51); pump(0.4)
         expect("поле пароля: Backspace звичайний, нічого не відновлює", secure.stringValue, "ghbdsn", layout: us)
+        // 17. RespectManual: перше слово після ручної зміни розкладки не перекладається
+        fresh(ua); typeUa("привіт "); pump(0.4); setLayout(us); type("ghbdsn "); pump(0.7)
+        expect("ручна зміна мови: перше слово не перекладається", tv.string, "привіт ghbdsn ", layout: us)
+        type("ghbdsn "); pump(0.7)
+        expect("ручна зміна мови: друге слово вже перекладається", tv.string, "привіт ghbdsn привіт ", layout: ua)
+        fresh(ua); typeUa("привіт "); pump(0.4); setLayout(us); type("ghbdsn"); pump(0.6)
+        expect("ручна зміна мови: раннє виправлення мовчить", tv.string, "привіт ghbdsn", layout: us)
+        fresh(ua); m.respectManual = false; typeUa("привіт "); pump(0.4); setLayout(us); type("ghbdsn "); pump(0.7)
+        expect("перемикач вимкнено: перше слово перекладається", tv.string, "привіт привіт ", layout: ua)
+        fresh(us); type("How are you? "); pump(0.4); setLayout(ua); typeUa("добре "); pump(0.7)
+        expect("ручна зміна мови: велика літера речення все одно ставиться", tv.string, "How are you? Добре ", layout: ua)
+        fresh(us); type("ghbdsn "); pump(0.7); type("hello "); pump(0.7)
+        expect("автоматична зміна мови ручною не вважається", tv.string, "привіт hello ", layout: us)
+        fresh(ua); typeUa("привіт "); pump(0.4); setLayout(us); type("ghbdsn "); pump(0.7); key(51); pump(0.4)
+        expect("ручна зміна мови + Backspace без автодії: звичайний", tv.string, "привіт ghbdsn", layout: us)
         // 15. Поле пароля: раннє виправлення не діє
         m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; setLayout(us); pump(0.3)
         type("ghbdsn"); pump(0.5)

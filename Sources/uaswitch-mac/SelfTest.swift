@@ -190,6 +190,7 @@ func runSelfTest() -> Bool {
     // Прапорець «скасування додає виняток» за замовчуванням увімкнений, як UndoAddsException у Windows (tap не запускаємо, списки — у тимчасовій теці)
     let mon = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("monitor", isDirectory: true))
     check("undoAddsException за замовчуванням увімкнений", mon.undoAddsException)
+    check("respectManual за замовчуванням увімкнений (як RespectManual у Windows)", mon.respectManual)
     check("backspaceUndo за замовчуванням увімкнений (як BackspaceUndo у Windows)", mon.backspaceUndo)
     print("\(total - fail)/\(total) пройдено")
     return fail == 0

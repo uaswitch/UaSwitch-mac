@@ -13,6 +13,8 @@ final class Monitor {
     var autoComma = true, spaceAfterPunct = true, fixCaps = true, fixTwoCaps = true, sentenceCaps = true
     /// Backspace одразу після автовиправлення скасовує його (`BackspaceUndo` у Windows, за замовчуванням увімкнено)
     var backspaceUndo = true
+    /// Перше слово після ручної зміни розкладки не перекладається автоматично (`RespectManual` у Windows, за замовчуванням увімкнено)
+    var respectManual = true
     var onCorrected: ((_ auto: Bool) -> Void)?
     var verbose = false
 
@@ -35,6 +37,9 @@ final class Monitor {
     private var commaDone = false            // у цьому слові кому чи пробіл уже вставлено
     private var autoFix = Fix.none, autoLayout = false // що автоматика зробила зі словом: подвійний Shift скасовує саме це
     private var capsOn = false               // Caps Lock за прапорами останньої події
+    private var manualLayout = false        // розкладку перед цим словом змінила людина (не ми): розкладку слова авто не чіпає
+    private var lastLayout: String?, lastFocus: (pid: pid_t, el: AXUIElement?)? // розкладка і поле, де був початок попереднього слова
+    private var ownTarget: String?           // розкладка, на яку щойно перемкнули ми самі
     private var noAuto = false               // людина вже втрутилась у це слово (ручне перемикання) — авто його не чіпає
     private var recent: [Int8] = []          // 1 = укр., 2 = англ., 0 = кінець речення
     private var tap: CFMachPort?
@@ -78,7 +83,7 @@ final class Monitor {
             keys = s.keys; shown = s.shown; wordLayout = s.wordLayout; shownCount = s.shownCount; screenText = s.screenText
             autoFix = s.autoFix; autoLayout = s.autoLayout; earlyDone = s.earlyDone; commaDone = s.commaDone; recentWords = s.recentWords
             autoOriginal = s.autoOriginal; lagFrom = s.lagFrom
-            if u.layout != nil, let p = s.shown { lay.select(p) } // розкладка, в якій слово набирали
+            if u.layout != nil, let p = s.shown { selectOwn(p) } // розкладка, в якій слово набирали
             noAuto = true // слово вже скасовано людиною: авто його більше не чіпає
             if undoAddsException, let w = u.exception { exceptions.add(w) }
             autoOriginal = nil
@@ -111,8 +116,8 @@ final class Monitor {
         return true
     }
 
-    func reset() { undo = nil; autoOriginal = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
-    func resetAll() { reset(); recent.removeAll() }
+    func reset() { manualLayout = false; undo = nil; autoOriginal = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
+    func resetAll() { reset(); recent.removeAll(); lastLayout = nil; lastFocus = nil; ownTarget = nil }
 
     private func handle(_ type: CGEventType, _ ev: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return }
@@ -156,6 +161,10 @@ final class Monitor {
                 wordLayout = cur; shown = cur
                 blocked = secureFieldFocused()
                 focus = focusNow()
+                // Мова змінилась між словами в тому самому полі, і це зробили не ми — отже, людина сама (Windows: `Word.ManualLayout`)
+                if let f = focus, let last = lastLayout, last != cur.id, ownTarget != cur.id, let lf = lastFocus, Self.sameFocus(lf, f) { manualLayout = true }
+                if ownTarget == cur.id { ownTarget = nil }
+                lastLayout = cur.id; lastFocus = focus
             } else if cur.id != wordLayout?.id {
                 // Розкладка ще не встигла перемкнутись після раннього виправлення: літера пішла в старій (аналог FixTail у Windows)
                 if earlyDone, cur.id == lagFrom, ProcessInfo.processInfo.systemUptime < lagUntil { late = true }
@@ -205,7 +214,7 @@ final class Monitor {
     }
 
     private func earlyReady() -> (cur: Layouts.Source, alt: Layouts.Source, ct: String, at: String)? {
-        guard autoMode, earlySwitch, !earlyDone, !noAuto, !hasLate, trailing == 0, keys.count >= 4, lay.ready, !keys.contains(where: { $0.caps != capsOn }),
+        guard autoMode, earlySwitch, !earlyDone, !noAuto, !(manualLayout && respectManual), !hasLate, trailing == 0, keys.count >= 4, lay.ready, !keys.contains(where: { $0.caps != capsOn }),
               let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return nil }
         let alt = cur.id == ua.id ? en : ua
         guard let ct = reading(cur), let at = reading(alt), !exceptions.blocks(ct), det.shouldSwitchEarly(ct, at, curIsUa: cur.isUa) else { return nil }
@@ -247,7 +256,7 @@ final class Monitor {
         let src = CGEventSource(stateID: .privateState)
         for _ in 0..<(keys.count - first + trailing) { post(src, key: 51) }
         typeString(src, text + String(repeating: " ", count: trailing))
-        lay.select(l); shown = l; screenText = nil
+        selectOwn(l); shown = l; screenText = nil
         for i in first..<keys.count { keys[i].late = false }
         stats.tail += 1
         if verbose { log("tail: дописано \(keys.count - first) літ. після запізнілого перемикання") }
@@ -294,7 +303,8 @@ final class Monitor {
         let ctF = reading(cur, fk) ?? ct, atF = reading(alt, fk) ?? at
         // Примусовий переклад: у списку є те, що вийде («gta»), або те, що набрано кирилицею («пеф»); виняток сильніший
         let forced = !excepted && (force.contains(atF) || Rules.typedForced(cur: ctF, alt: atF, curIsUa: isUa, curListed: force.contains(ctF), curKnownUa: det.isKnownWord(ctF, isUa: true)))
-        let layout = !excepted && (forced || det.shouldConvert(ctF, atF, curIsUa: isUa, ctxUa: cu, ctxEn: ce))
+        let manual = manualLayout && respectManual // людина щойно сама перемкнула мову: перше слово не перекладаємо (регістр, апостроф, кому — так)
+        let layout = !excepted && (forced || !manual && det.shouldConvert(ctF, atF, curIsUa: isUa, ctxUa: cu, ctxEn: ce))
         if !layout && fix == .twoCaps && !det.isKnownWord(ctF, isUa: isUa) { fix = .none }
         if fix == .none && wantsSentenceCap(layout ? at : ct) { fix = .sentence }
         if !layout && fix == .none {
@@ -421,7 +431,7 @@ final class Monitor {
         let erase = shownCount + trailing // слово + пробіли після нього
         for _ in 0..<erase { post(src, key: 51) }
         typeString(src, text + String(repeating: " ", count: trailing))
-        if let l = layout { lay.select(l); shown = l; wordLayout = l } // далі слово продовжують набирати вже в новій розкладці
+        if let l = layout { selectOwn(l); shown = l; wordLayout = l } // далі слово продовжують набирати вже в новій розкладці
         shownCount = text.count; screenText = text
         for i in keys.indices { keys[i].late = false } // слово надруковано заново цілком
         if auto { stats.auto += 1 } else { stats.manual += 1 }
@@ -463,12 +473,14 @@ final class Monitor {
     private func focusNow() -> (pid: pid_t, el: AXUIElement?) { (NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0, focusedElement()) }
 
     /// Фокус (застосунок і елемент) той самий, що на початку слова. Без Accessibility порівнюється лише застосунок.
-    private func focusUnchanged() -> Bool {
-        guard let f = focus else { return false }
-        let now = focusNow()
+    private func focusUnchanged() -> Bool { focus.map { Self.sameFocus($0, focusNow()) } ?? false }
+    private static func sameFocus(_ f: (pid: pid_t, el: AXUIElement?), _ now: (pid: pid_t, el: AXUIElement?)) -> Bool {
         guard now.pid == f.pid else { return false }
         switch (f.el, now.el) { case (nil, nil): return true; case let (a?, b?): return CFEqual(a, b); default: return false }
     }
+
+    /// Перемкнути розкладку самі: ця зміна не вважається ручною.
+    private func selectOwn(_ l: Layouts.Source) { if l.id != lay.current()?.id { ownTarget = l.id }; lay.select(l) }
 
     /// Поле пароля за Accessibility (AXSecureTextField) — додатково до Secure Input.
     func secureFieldFocused() -> Bool {
