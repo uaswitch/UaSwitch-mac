@@ -137,7 +137,7 @@ func runMenuBar(_ monitor: Monitor) {
     let flags: [(String, ReferenceWritableKeyPath<Monitor, Bool>)] = [
         ("Коми перед сполучниками", \.autoComma), ("Пробіл після розділових знаків", \.spaceAfterPunct),
         ("Backspace скасовує автовиправлення", \.backspaceUndo), ("Не перекладати перше слово після ручної зміни мови", \.respectManual), ("Запам'ятовувати скасовані слова (виняток)", \.undoAddsException), ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
-        ("Велика літера на початку речення", \.sentenceCaps), ("Автозаміна скорочень текстом", \.autoReplace), ("Подвійний Shift виправляє слово чи виділене", \.doubleShift)]
+        ("Велика літера на початку речення", \.sentenceCaps), ("Автозаміна скорочень текстом", \.autoReplace), ("Подвійний Shift виправляє слово чи виділене", \.doubleShift), ("Подвійний Ctrl виправляє слово чи виділене", \.doubleCtrl)]
     for (title, kp) in flags {
         let mi = NSMenuItem(title: title, action: #selector(Target.toggleFlag(_:)), keyEquivalent: ""); mi.target = t
         mi.representedObject = kp; mi.state = monitor[keyPath: kp] ? .on : .off; menu.addItem(mi)

@@ -25,9 +25,11 @@ final class Monitor {
     /// Віртуальні коди зареєстрованих гарячих клавіш: їх натискання не скидає слово (потрібне для «регістр по колу» одразу після слова)
     var ownHotkeyCodes: Set<UInt16> = []
     /// Подвійний Shift виправляє слово чи виділене (`DoubleShift` у Windows, за замовчуванням увімкнено). Зміна діє одразу, незавершений тап скидається.
-    var doubleShift = true { didSet { lastTapAt = 0 } }
-    /// Подвійний Ctrl (`DoubleCtrl` у Windows, за замовчуванням увімкнено). Лише налаштування: обробки поки немає (M5.4), у меню не показується.
-    var doubleCtrl = true
+    var doubleShift = true { didSet { shiftTap.resetTap() } }
+    /// Подвійний Ctrl (`DoubleCtrl` у Windows, за замовчуванням увімкнено). Те саме, що подвійний Shift; стани Shift і Ctrl незалежні.
+    var doubleCtrl = true { didSet { ctrlTap.resetTap() } }
+    /// Годинник подвійних тапів (секунди). У тестах підміняється, щоб перевіряти 350/450 мс без очікування.
+    var clock: () -> Double = { ProcessInfo.processInfo.systemUptime }
     /// Ручне виправлення, коли свіжого слова немає: виправити виділений текст (`ConvertSmart` у Windows). Колбек, щоб Monitor не залежав від `SelectionTools`.
     var onManualSelection: (() -> Void)?
     /// Програми-виключення (bundle id): там нічого не збираємо й не виправляємо (`IsExcludedApp` у Windows)
@@ -71,8 +73,8 @@ final class Monitor {
     var trace: ((String) -> Void)?
     private func ms() -> String { String(format: "%.1f", ProcessInfo.processInfo.systemUptime * 1000) }
     private static let timebase: Double = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return Double(t.numer) / Double(t.denom) }()
-    // Подвійний Shift
-    private var shiftDownAt = 0.0, lastTapAt = 0.0, otherKey = false, shiftIsDown = false
+    // Подвійний Shift / Ctrl: два незалежні детектори однієї логіки
+    private var shiftTap = DoubleTap(), ctrlTap = DoubleTap()
     private(set) var seen = 0
     private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, skippedExcluded: 0, tail: 0, comma: 0, undone: 0, replaced: 0)
 
@@ -174,7 +176,7 @@ final class Monitor {
         guard type == .keyDown, !paused else { return }
         if isExcludedNow() { reset(); stats.skippedExcluded += 1; return } // програма-виняток: слова не збираємо, нічого не чіпаємо
         seen += 1; generation &+= 1 // нова клавіша: усі відкладені дії попереднього стану втрачають чинність
-        otherKey = true; lastTapAt = 0
+        shiftTap.keyPressed(); ctrlTap.keyPressed()
         if let tr = trace {
             let evSec = Double(ev.timestamp) * Self.timebase / 1e9
             tr("tap key#\(seen) t=\(ms()) lat=\(String(format: "%.1f", (ProcessInfo.processInfo.systemUptime - evSec) * 1000))ms keys=\(keys.count)")
@@ -233,19 +235,18 @@ final class Monitor {
         }
     }
 
-    // MARK: подвійний Shift
+    // MARK: подвійний Shift / Ctrl
 
     private func handleFlags(_ ev: CGEvent) {
-        let down = ev.flags.contains(.maskShift)
-        if !doubleShift { lastTapAt = 0; shiftIsDown = down; return } // вимкнено в налаштуваннях
-        if isExcludedNow() { lastTapAt = 0; shiftIsDown = down; return } // у виключених програмах подвійний Shift не діє
-        let now = ProcessInfo.processInfo.systemUptime
-        let others = ev.flags.intersection([.maskCommand, .maskControl, .maskAlternate])
-        if down && !shiftIsDown { shiftDownAt = now; otherKey = !others.isEmpty }
-        else if !down && shiftIsDown && !otherKey && now - shiftDownAt < 0.35 {
-            if now - lastTapAt < 0.45 { lastTapAt = 0; later { self.manualConvert() } } else { lastTapAt = now }
-        }
-        shiftIsDown = down
+        let f = ev.flags
+        let shift = f.contains(.maskShift), ctrl = f.contains(.maskControl)
+        let cmdAlt = f.contains(.maskCommand) || f.contains(.maskAlternate)
+        let active = !paused && !isExcludedNow() // пауза й програми-виключення: тапи не накопичуються
+        let now = clock()
+        // Кожен детектор бачить інший модифікатор як «сторонній»: його поява під час тапу чи між тапами скидає стан.
+        let fireShift = shiftTap.feed(down: shift, enabled: doubleShift && active, others: ctrl || cmdAlt, now: now)
+        let fireCtrl = ctrlTap.feed(down: ctrl, enabled: doubleCtrl && active, others: shift || cmdAlt, now: now)
+        if fireShift || fireCtrl { later { self.manualConvert() } }
     }
 
     // MARK: автоматика
@@ -683,4 +684,31 @@ func after(_ s: Double, _ f: @escaping () -> Void) -> Timer {
     let t = Timer(timeInterval: s, repeats: false) { _ in f() }
     RunLoop.main.add(t, forMode: .common)
     return t
+}
+
+/// Подвійний тап одного модифікатора (Shift чи Ctrl), як у Windows: натискання ≤ 350 мс, інтервал між тапами ≤ 450 мс (нестрого, у цілих мілісекундах),
+/// без інших клавіш і модифікаторів ні під час натискання, ні при відпусканні.
+struct DoubleTap {
+    static let maxHoldMs = 350, maxGapMs = 450 // Windows: TapMaxHoldMs, DoubleTapMs; порівняння нестроге (<=), у цілих мілісекундах
+    private static func ms(_ d: Double) -> Int { d.isFinite ? Int((d * 1000).rounded()) : Int.max }
+    private var downAt = 0.0, lastTapAt = -Double.infinity, tainted = false, isDown = false, lastOthers = false
+
+    mutating func resetTap() { lastTapAt = -.infinity }
+    /// Звичайна клавіша: поточний тап зіпсовано, незавершений скинуто.
+    mutating func keyPressed() { tainted = true; lastTapAt = -.infinity }
+
+    /// Подія зміни модифікаторів. `down` — цей модифікатор затиснуто, `others` — затиснуто якийсь інший.
+    /// Повертає true, коли завершився другий тап поспіль.
+    mutating func feed(down: Bool, enabled: Bool, others: Bool, now: Double) -> Bool {
+        defer { isDown = down; lastOthers = others }
+        guard enabled else { resetTap(); return false }
+        if others && !lastOthers { resetTap() }
+        if down && !isDown { downAt = now; tainted = others; return false }
+        if down { if others { tainted = true }; return false }
+        guard isDown else { return false }
+        guard !tainted, !others, Self.ms(now - downAt) <= Self.maxHoldMs else { resetTap(); return false }
+        if Self.ms(now - lastTapAt) <= Self.maxGapMs { resetTap(); return true }
+        lastTapAt = now
+        return false
+    }
 }

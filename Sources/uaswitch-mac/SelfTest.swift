@@ -604,12 +604,156 @@ func runSelfTest() -> Bool {
                 check("DoubleShift вимкнений: виправлення виділеного подвійним Shift не викликається", calls == 0 && ge2().isEmpty)
                 e2.manualConvert()
                 check("DoubleShift вимкнений: пункт меню (manualConvert без слова) викликає виділене", calls == 1)
-                // DoubleCtrl поки не має обробки: прапорець Control не спричиняє жодної дії
-                func ctrlEv(_ down: Bool) -> CGEvent { let e = CGEvent(source: nil)!; e.type = .flagsChanged; e.flags = down ? .maskControl : []; return e }
-                let (f2, gf2) = make(); f2.primeWord(codes: btw, layout: en)
-                for d in [true, false, true, false] { f2.handle(.flagsChanged, ctrlEv(d)) }
-                spin(0.05)
-                check("DoubleCtrl: обробки ще немає (M5.4) — подвійний Ctrl нічого не робить", gf2().isEmpty)
+            }
+            // M5.4: подвійний Ctrl та спільний детектор з Shift (годинник підмінено — 350/450 мс без очікування)
+            do {
+                front = "com.example.allowed"
+                func fl(_ f: CGEventFlags) -> CGEvent { let e = CGEvent(source: nil)!; e.type = .flagsChanged; e.flags = f; return e }
+                let C = CGEventFlags.maskControl, S = CGEventFlags.maskShift, A = CGEventFlags.maskAlternate, M = CGEventFlags.maskCommand
+                var t = 100.0
+                func mk(_ prime: Bool = true) -> (Monitor, () -> [(Int, String)]) {
+                    let (m, g) = make(); m.clock = { t }; if prime { m.primeWord(codes: btw, layout: en) }; return (m, g)
+                }
+                /// Тап: натиснути, почекати `hold`, відпустити, і почекати `gap` до наступної дії.
+                func tap(_ m: Monitor, _ f: CGEventFlags, hold: Double = 0.08, gap: Double = 0.1) {
+                    m.handle(.flagsChanged, fl(f)); t += hold; m.handle(.flagsChanged, fl([])); t += gap
+                }
+                func arrow() -> CGEvent { CGEvent(keyboardEventSource: nil, virtualKey: 123, keyDown: true)! }
+                func fired(_ g: () -> [(Int, String)]) -> Int { spin(0.05); return g().count }
+                let (a, ga) = mk()
+                tap(a, C); tap(a, C)
+                check("подвійний Ctrl виправляє слово", fired(ga) == 1)
+                tap(a, C); tap(a, C)
+                check("подвійний Ctrl: повторне виправлення повертає слово назад", fired(ga) == 2 && ga()[1].1 != ga()[0].1)
+                tap(a, C)
+                check("подвійний Ctrl: одинарний тап нічого не робить", fired(ga) == 2)
+                let (a3, ga3) = mk()
+                tap(a3, C); tap(a3, C); tap(a3, C)
+                check("подвійний Ctrl: три тапи — одне виправлення (третій починає нову пару)", fired(ga3) == 1)
+                // межі часу
+                let (b, gb) = mk()
+                tap(b, C, hold: 0.36); tap(b, C, hold: 0.36)
+                check("подвійний Ctrl: довге утримання (≥350 мс) — не тап", fired(gb) == 0)
+                tap(b, C, hold: 0.34); tap(b, C, hold: 0.34)
+                check("подвійний Ctrl: утримання 340 мс ще тап", fired(gb) == 1)
+                let (b2, gb2) = mk()
+                tap(b2, C, gap: 0.5); tap(b2, C)
+                check("подвійний Ctrl: інтервал між тапами 500+ мс — не подвійний", fired(gb2) == 0)
+                tap(b2, C, gap: 0.2); tap(b2, C)
+                check("подвійний Ctrl: інтервал значно менший за 450 мс — подвійний", fired(gb2) == 1)
+                // точні межі як у Windows (нестрого): утримання ≤ 350 мс, інтервал між відпусканнями тапів ≤ 450 мс
+                for (nm, f) in [("Ctrl", C), ("Shift", S)] {
+                    let (p1, g1) = mk(); tap(p1, f, hold: 0.35); tap(p1, f, hold: 0.35)
+                    check("межа: \(nm) утримання рівно 350 мс — тап", fired(g1) == 1)
+                    let (p2, g2) = mk(); tap(p2, f, hold: 0.351); tap(p2, f, hold: 0.351)
+                    check("межа: \(nm) утримання 351 мс — не тап", fired(g2) == 0)
+                    let (p3, g3) = mk(); tap(p3, f, hold: 0.35); tap(p3, f, hold: 0.351)
+                    check("межа: \(nm) другий тап 351 мс — не подвійний", fired(g3) == 0)
+                    let (p4, g4) = mk(); tap(p4, f, hold: 0.08, gap: 0.37); tap(p4, f, hold: 0.08)
+                    check("межа: \(nm) інтервал між тапами рівно 450 мс — подвійний", fired(g4) == 1)
+                    let (p5, g5) = mk(); tap(p5, f, hold: 0.08, gap: 0.371); tap(p5, f, hold: 0.08)
+                    check("межа: \(nm) інтервал 451 мс — не подвійний", fired(g5) == 0)
+                    let (p6, g6) = mk(); tap(p6, f, hold: 0.35, gap: 0.1); tap(p6, f, hold: 0.35) // 100+350 = 450
+                    check("межа: \(nm) обидва межові значення разом — подвійний", fired(g6) == 1)
+                }
+                // інша клавіша й інший модифікатор
+                let (c, gc) = mk()
+                c.handle(.flagsChanged, fl(C)); c.handle(.keyDown, arrow()); t += 0.05; c.handle(.flagsChanged, fl([])); t += 0.1
+                tap(c, C)
+                check("подвійний Ctrl: Ctrl + інша клавіша — не тап", fired(gc) == 0)
+                let (c2, gc2) = mk()
+                tap(c2, C); c2.handle(.keyDown, arrow()); t += 0.05; tap(c2, C)
+                check("подвійний Ctrl: клавіша між тапами скидає пару", fired(gc2) == 0)
+                for (name, other) in [("Shift", S), ("Option", A), ("Command", M)] {
+                    let (d, gd) = mk()
+                    d.handle(.flagsChanged, fl([C, other])); t += 0.05; d.handle(.flagsChanged, fl([])); t += 0.1; tap(d, C)
+                    check("подвійний Ctrl: Ctrl + \(name) (натиснуті разом) — не тап", fired(gd) == 0)
+                    let (d2, gd2) = mk()
+                    d2.handle(.flagsChanged, fl(C)); t += 0.03; d2.handle(.flagsChanged, fl([C, other])); t += 0.03
+                    d2.handle(.flagsChanged, fl(C)); t += 0.03; d2.handle(.flagsChanged, fl([])); t += 0.1; tap(d2, C)
+                    check("подвійний Ctrl: \(name) під час утримання Ctrl — не тап", fired(gd2) == 0)
+                    let (d3, gd3) = mk()
+                    d3.handle(.flagsChanged, fl(C)); t += 0.03; d3.handle(.flagsChanged, fl([C, other])); t += 0.03
+                    d3.handle(.flagsChanged, fl(other)); t += 0.03; d3.handle(.flagsChanged, fl([])); t += 0.1; tap(d3, C)
+                    check("подвійний Ctrl: перевірка при відпусканні (\(name) ще затиснуто) — не тап", fired(gd3) == 0)
+                }
+                // змішані тапи
+                func mix(_ name: String, _ seq: [CGEventFlags], expect n: Int, _ extra: ((Monitor) -> Void)? = nil) {
+                    let (m, g) = mk(); for f in seq { tap(m, f) }; extra?(m)
+                    check(name, fired(g) == n)
+                }
+                mix("змішані тапи Ctrl→Shift не запускають виправлення", [C, S], expect: 0)
+                mix("змішані тапи Shift→Ctrl не запускають виправлення", [S, C], expect: 0)
+                mix("Ctrl, Shift, Ctrl: Shift між тапами Ctrl скидає пару", [C, S, C], expect: 0)
+                mix("Shift, Ctrl, Shift: Ctrl між тапами Shift скидає пару", [S, C, S], expect: 0)
+                mix("після змішаних тапів подвійний Shift працює (регресія)", [C, S, S, S], expect: 1)
+                mix("після змішаних тапів подвійний Ctrl працює", [S, C, C, C], expect: 1)
+                // лівий і правий Ctrl: події мають той самий прапорець; різниця лише в коді клавіші
+                let (f, gf) = mk()
+                for code in [59, 62] as [Int64] {
+                    for down in [true, false] { let ev = fl(down ? C : []); ev.setIntegerValueField(.keyboardEventKeycode, value: code); f.handle(.flagsChanged, ev); t += 0.05 }
+                }
+                check("подвійний Ctrl: лівий, потім правий Ctrl", fired(gf) == 1)
+                let (f2, gf2) = mk()
+                for code in [62, 59] as [Int64] { for _ in 0..<2 { for down in [true, false] { let ev = fl(down ? C : []); ev.setIntegerValueField(.keyboardEventKeycode, value: code); f2.handle(.flagsChanged, ev); t += 0.05 } } }
+                check("подвійний Ctrl: два правих тапи, потім два лівих — дві пари", fired(gf2) == 2)
+                // вимкнення й повторне ввімкнення
+                let (g, gg) = mk(); g.doubleCtrl = false
+                tap(g, C); tap(g, C)
+                check("DoubleCtrl вимкнений: подвійний Ctrl не виправляє слово", fired(gg) == 0)
+                g.doubleCtrl = true
+                tap(g, C); tap(g, C)
+                check("DoubleCtrl: повторне ввімкнення без перезапуску — виправляє", fired(gg) == 1)
+                g.doubleCtrl = false; tap(g, S); tap(g, S)
+                check("DoubleCtrl вимкнений не впливає на DoubleShift", fired(gg) == 2)
+                let (h, gh) = mk(); h.doubleShift = false
+                tap(h, S); tap(h, S); tap(h, C); tap(h, C)
+                check("DoubleShift вимкнений не блокує DoubleCtrl", fired(gh) == 1)
+                let (h2, gh2) = mk()
+                tap(h2, C); h2.doubleCtrl = false; h2.doubleCtrl = true; tap(h2, C)
+                check("DoubleCtrl: перемикання налаштування скидає незавершений тап", fired(gh2) == 0)
+                tap(h2, C)
+                check("DoubleCtrl: після скидання повна пара знову працює", fired(gh2) == 1)
+                // виділене за відсутності слова
+                var calls = 0
+                let (i, gi) = mk(false); i.onManualSelection = { calls += 1 }
+                tap(i, C); tap(i, C); spin(0.05)
+                check("подвійний Ctrl без слова викликає виправлення виділеного", calls == 1 && gi().isEmpty)
+                i.doubleCtrl = false; tap(i, C); tap(i, C); spin(0.05)
+                check("DoubleCtrl вимкнений: виділене не виправляється", calls == 1)
+                i.manualConvert()
+                check("DoubleCtrl вимкнений: пункт меню (manualConvert) працює", calls == 2)
+                // пауза й виключені програми
+                let (j, gj) = mk(); j.paused = true
+                tap(j, C); tap(j, C)
+                check("пауза: подвійний Ctrl нічого не робить", fired(gj) == 0)
+                var calls2 = 0; j.onManualSelection = { calls2 += 1 }; tap(j, C); tap(j, C); spin(0.05)
+                check("пауза: виділене подвійним Ctrl не виправляється", calls2 == 0)
+                front = "com.example.excluded"
+                let (k, gk) = mk()
+                tap(k, C); tap(k, C)
+                check("виключена програма: подвійний Ctrl нічого не робить", fired(gk) == 0)
+                // перехід у виключену програму між тапами: тап не накопичується
+                front = "com.example.allowed"
+                let (k2, gk2) = mk()
+                tap(k2, C); front = "com.example.excluded"; tap(k2, C); front = "com.example.allowed"; tap(k2, C)
+                check("виключена програма між тапами скидає пару", fired(gk2) == 0)
+                // регресія подвійного Shift
+                let (n, gn) = mk()
+                tap(n, S); tap(n, S)
+                check("регресія: подвійний Shift виправляє слово", fired(gn) == 1)
+                tap(n, S); tap(n, S)
+                check("регресія: подвійний Shift повертає слово назад", fired(gn) == 2)
+                tap(n, S, hold: 0.4); tap(n, S, hold: 0.4)
+                check("регресія: довге утримання Shift — не тап", fired(gn) == 2)
+                tap(n, S, gap: 0.5); tap(n, S)
+                check("регресія: інтервал 500 мс між тапами Shift — не подвійний", fired(gn) == 2)
+                n.handle(.flagsChanged, fl(S)); n.handle(.keyDown, arrow()); t += 0.05; n.handle(.flagsChanged, fl([])); t += 0.1; tap(n, S)
+                check("регресія: Shift + клавіша — не тап", fired(gn) == 2)
+                let (n2, gn2) = mk()
+                n2.handle(.flagsChanged, fl([S, C])); t += 0.05; n2.handle(.flagsChanged, fl([])); t += 0.1
+                tap(n2, S)
+                check("регресія: Shift + Ctrl разом — не тап", fired(gn2) == 0)
             }
             // manualConvert напряму
             front = "com.example.excluded"

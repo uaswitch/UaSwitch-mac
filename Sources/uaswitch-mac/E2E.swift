@@ -12,7 +12,18 @@ final class E2ERecorder {
     var recs: [Rec] = []
 }
 
+/// Діагностика секції 24 (лише E2E, production-код не змінюється): хронологічний лог із часовими мітками (мс від старту діагностики).
+/// Рядки йдуть у stderr без буферизації, тому порядок у файлі збігається з порядком подій. У логу лише номери, прапорці й стани — без тексту користувача.
+var e2eDiagOn = false
+private var e2eDiagT0 = ProcessInfo.processInfo.systemUptime
+func e2eDiag(_ s: String) {
+    guard e2eDiagOn else { return }
+    let t = (ProcessInfo.processInfo.systemUptime - e2eDiagT0) * 1000
+    FileHandle.standardError.write(Data(String(format: "[diag +%8.1f мс] ", t).utf8 + Data((s + "\n").utf8)))
+}
+
 func runE2E(_ m: Monitor) {
+    setvbuf(stdout, nil, _IOLBF, 0) // рядкова буферизація: порядок stdout і stderr у файлі достовірний
     guard m.start() else { log("немає Input Monitoring: \(permissions())"); exit(3) }
     let win = NSWindow(contentRect: NSRect(x: 200, y: 300, width: 520, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
     win.title = "UaSwitch e2e"
@@ -36,9 +47,35 @@ func runE2E(_ m: Monitor) {
         while Date() < end { if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.004), inMode: .default, dequeue: true) { NSApp.sendEvent(e) } }
     }
     /// Запобіжник: синтетичні події йдуть у фронтальну програму, тож перед КОЖНОЮ подією перевіряємо, що активне саме наше вікно.
+    /// Знімок фокуса: стан застосунку й вікна, фронтальна програма (pid і bundle id), першовідповідач.
+    func focusSnapshot() -> String {
+        let f = NSWorkspace.shared.frontmostApplication
+        return "isActive=\(NSApp.isActive) keyWindow=\(win.isKeyWindow) front=\(f?.processIdentifier ?? -1)/\(f?.bundleIdentifier ?? "-") own=\(ProcessInfo.processInfo.processIdentifier) tvFirst=\(win.firstResponder === tv)"
+    }
+    /// Стан вікон на момент втрати key-статусу (лише діагностика E2E): вікна застосунку й усі екранні вікна вище за наше (власник, шар, прозорість, геометрія; назви вікон не читаємо).
+    func windowDump() -> String {
+        var out = "keyWindow=\(NSApp.keyWindow.map { "\($0.windowNumber)" } ?? "nil") mainWindow=\(NSApp.mainWindow.map { "\($0.windowNumber)" } ?? "nil") isActive=\(NSApp.isActive) modal=\(NSApp.modalWindow != nil)\n"
+        for w in NSApp.windows { out += "    app-window #\(w.windowNumber) \(Swift.type(of: w)) key=\(w.isKeyWindow) main=\(w.isMainWindow) visible=\(w.isVisible) level=\(w.level.rawValue) canBecomeKey=\(w.canBecomeKey) occluded=\(!w.occlusionState.contains(.visible)) own=\(w === win)\n" }
+        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
+            let ours = Int(win.windowNumber)
+            for (i, w) in list.enumerated() {
+                let num = w[kCGWindowNumber as String] as? Int ?? -1
+                let owner = w[kCGWindowOwnerName as String] as? String ?? "?"
+                let layer = w[kCGWindowLayer as String] as? Int ?? 0
+                let alpha = w[kCGWindowAlpha as String] as? Double ?? 1
+                let b = w[kCGWindowBounds as String] as? [String: Any]
+                let geo = b.map { "\($0["X"] ?? "?"),\($0["Y"] ?? "?") \($0["Width"] ?? "?")x\($0["Height"] ?? "?")" } ?? "?"
+                out += "    z\(i) #\(num) owner=\(owner) pid=\(w[kCGWindowOwnerPID as String] as? Int ?? -1) layer=\(layer) alpha=\(alpha) \(geo)\(num == ours ? "  <== наше вікно" : "")\n"
+                if num == ours { break }
+            }
+        }
+        return out
+    }
     func requireActive() {
         guard NSApp.isActive, win.isKeyWindow, NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier else {
-            log("e2e: вікно тесту втратило фокус — зупиняюсь, нічого більше не друкую"); exit(4)
+            log("e2e: вікно тесту втратило фокус — зупиняюсь, нічого більше не друкую; " + focusSnapshot())
+            if e2eDiagOn { e2eDiag("втрата фокуса: " + windowDump()) }
+            exit(4)
         }
     }
     func key(_ code: CGKeyCode, shift: Bool = false, caps: Bool = false) {
@@ -91,6 +128,16 @@ func runE2E(_ m: Monitor) {
             requireActive()
             let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: 56, keyDown: down)
             e?.type = .flagsChanged; e?.flags = down ? .maskShift : []
+            e2eDiag("post Shift \(down ? "down" : "up") (\(focusSnapshot()))")
+            e?.post(tap: .cghidEventTap); pump(0.04)
+        }
+    }
+    func ctrlTap() {
+        for down in [true, false] {
+            requireActive()
+            let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: 59, keyDown: down)
+            e?.type = .flagsChanged; e?.flags = down ? .maskControl : []
+            e2eDiag("post Ctrl \(down ? "down" : "up") (\(focusSnapshot()))")
             e?.post(tap: .cghidEventTap); pump(0.04)
         }
     }
@@ -194,6 +241,10 @@ func runE2E(_ m: Monitor) {
         for _ in 0..<20 where !(NSApp.isActive && win.isKeyWindow) { NSApp.activate(ignoringOtherApps: true); win.makeKeyAndOrderFront(nil); pump(0.1) }
         guard NSApp.isActive, win.isKeyWindow else { log("e2e: вікно не стало активним — нічого не друкую"); exit(4) }
         if ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "fast" { runFast(); return }
+        // `UASWITCH_E2E_ONLY=section24`: лише секція 24 (подвійний Ctrl) з тією самою ініціалізацією (ізольований домен налаштувань, restart, підміна активної програми).
+        let only24 = ["section24", "ctrlprobe"].contains(ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] ?? "")
+        if only24 { print("e2e: ізольований запуск секції 24") }
+        if !only24 {
         // 1. Автоматичне UA: ghbdsn␣ у US → привіт␣, розкладка → UA
         fresh(us); type("ghbdsn "); pump(0.5)
         expect("авто EN→UA ghbdsn", tv.string, "привіт ", layout: ua)
@@ -590,6 +641,7 @@ func runE2E(_ m: Monitor) {
         fresh(ua); m.replacements.setAll([("спс", "дякую")]); typeUa("спс"); pump(0.2); win.makeFirstResponder(tv2); pump(0.1); type(" "); pump(0.6)
         expect("інше поле: заміни немає", tv2.string, " ")
         win.makeFirstResponder(tv)
+        } // кінець секцій 1–18 (пропускаються в ізольованому запуску)
         // 19. Збережені налаштування (SettingsStore) справді керують поведінкою після «перезапуску»: save → новий Monitor → load.
         // Окремий домен UserDefaults: справжні налаштування не читаються й не змінюються. Старий Monitor ставимо на паузу, щоб його tap не діяв удруге.
         let suite = "ua.uaswitch.mac.e2e-\(ProcessInfo.processInfo.processIdentifier)"
@@ -607,9 +659,60 @@ func runE2E(_ m: Monitor) {
         func freshOn(_ mon: Monitor, _ l: Layouts.Source) { mon.exceptions.setAll([]); mon.force.setAll([]); mon.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(l); requireFocusInTv(); pump(0.1) }
         func defaultsOn(_ mon: Monitor) { SettingsStore(defaults: UserDefaults(suiteName: suite + ".blank")!).load(into: mon) } // усе стандартне
 
+        let okApp = "test.allowed.app", exApp = "test.excluded.app"
+        var fakeFront: String? = okApp
+        func useFake(_ mon: Monitor) { mon.frontBundleID = { fakeFront } }
+        var cur: Monitor = m
+        if only24 {
+            // та сама початкова стадія, що й після секцій 19–23: стандартні налаштування, новий Monitor, підміна активної програми
+            defaultsOn(m); store.reset(); store.save(from: m); cur = restart(m); useFake(cur)
+            // Контрольний експеримент (`UASWITCH_E2E_PROBE=A|B|C`): однакова послідовність Ctrl-тапів, лише фіксація стану вікна й розкладки.
+            //  A: UA, Monitor працює, DoubleCtrl вимкнено; B: UA, Monitor не запущено; C: EN, Monitor не запущено. requireActive не послаблюється.
+            if let sc = ProcessInfo.processInfo.environment["UASWITCH_E2E_PROBE"] {
+                let wantUa = sc != "C"
+                if sc == "A" { cur.doubleCtrl = false; cur.doubleShift = false } else { m.stop(); cur.stop() }
+                fakeFront = okApp; cur.paused = false; useFake(cur)
+                e2eDiagOn = true; e2eDiagT0 = ProcessInfo.processInfo.systemUptime
+                var lostAt: Double?
+                func lay() -> String { layouts.current()?.id.replacingOccurrences(of: "com.apple.keylayout.", with: "") ?? "?" }
+                func st() -> String { "layout=\(lay()) isActive=\(NSApp.isActive) keyWindow=\(win.isKeyWindow) front=\(NSWorkspace.shared.frontmostApplication?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? "own" : "other")" }
+                e2eDiag("PROBE \(sc): старт; \(st()); monitor=\(sc == "A" ? "працює, doubleCtrl=false" : "не запущено")")
+                var obs: [NSObjectProtocol] = []
+                for (n, label) in [(NSWindow.didResignKeyNotification, "window.didResignKey"), (NSWindow.didBecomeKeyNotification, "window.didBecomeKey")] {
+                    obs.append(NotificationCenter.default.addObserver(forName: n, object: win, queue: .main) { _ in
+                        if label == "window.didResignKey", lostAt == nil { lostAt = (ProcessInfo.processInfo.systemUptime - e2eDiagT0) * 1000 }
+                        e2eDiag("подія: \(label); \(st())")
+                    })
+                }
+                obs.append(NotificationCenter.default.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { _ in e2eDiag("подія: app.didResignActive; \(st())") })
+                let ptap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+                    eventsOfInterest: CGEventMask(1 << CGEventType.flagsChanged.rawValue), callback: { _, _, ev, _ in
+                        e2eDiag("session tap: flagsChanged keycode=\(ev.getIntegerValueField(.keyboardEventKeycode)) ctrl=\(ev.flags.contains(.maskControl)) raw=0x\(String(ev.flags.rawValue, radix: 16))")
+                        return Unmanaged.passUnretained(ev)
+                    }, userInfo: nil)
+                var psrc: CFRunLoopSource?
+                if let t = ptap { psrc = CFMachPortCreateRunLoopSource(nil, t, 0); CFRunLoopAddSource(CFRunLoopGetMain(), psrc, .commonModes); CGEvent.tapEnable(tap: t, enable: true) }
+                freshOn(cur, wantUa ? ua : us); tv.string = "ghbdsn"
+                e2eDiag("PROBE \(sc): після підготовки; \(st())")
+                for round in 1...4 {
+                    e2eDiag("PROBE \(sc): раунд \(round) (подвійний Ctrl, ті самі інтервали, що в секції 24); \(st())")
+                    ctrlTap(); ctrlTap(); pump(0.5)
+                    e2eDiag("PROBE \(sc): раунд \(round) завершено; \(st())")
+                }
+                e2eDiag("PROBE-RESULT \(sc): key-статус \(lostAt.map { "втрачено на +\(String(format: "%.1f", $0)) мс" } ?? "НЕ втрачено"); кінцевий стан: \(st())")
+                for o in obs { NotificationCenter.default.removeObserver(o) }
+                if let t = ptap { CGEvent.tapEnable(tap: t, enable: false) }
+                if let src = psrc { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes) }
+                e2eDiagOn = false
+                ud.removePersistentDomain(forName: suite)
+                try? FileManager.default.removeItem(at: e2eData)
+                if let o = orig { layouts.select(o) }
+                exit(0)
+            }
+        } else {
         // 19.1 Вимкнене автовиправлення
         defaultsOn(m); m.autoMode = false; store.save(from: m)
-        var cur = restart(m)
+        cur = restart(m)
         expect("збережене: автовиправлення вимкнено після перезапуску", String(cur.autoMode), "false")
         freshOn(cur, us); type("ghbdsn "); pump(0.7)
         expect("збережене вимкнене автовиправлення: слово не виправляється", tv.string, "ghbdsn ", layout: us)
@@ -654,9 +757,6 @@ func runE2E(_ m: Monitor) {
         expect("повторне ввімкнення автовиправлення й автозаміни: обидва працюють", tv.string, "привіт дякую ", layout: ua)
         // 20. Програми-виключення (IsExcludedApp): вводимо лише у власне вікно тесту, «активну програму» підміняємо через frontBundleID.
         // Ізольований домен, справжні налаштування не чіпаємо; після кожного «перезапуску» підміну ставимо заново.
-        let okApp = "test.allowed.app", exApp = "test.excluded.app"
-        var fakeFront: String? = okApp
-        func useFake(_ mon: Monitor) { mon.frontBundleID = { fakeFront } }
         defaultsOn(cur); cur.excluded = ExcludedApps(); cur.excluded.set(exApp, excluded: true); store.reset(); store.save(from: cur)
         cur = restart(cur); useFake(cur)
         expect("виключення: список збережено й відновлено після перезапуску", String(cur.excluded.contains(exApp)) + String(cur.excluded.contains("com.apple.Terminal")), "truetrue")
@@ -889,7 +989,7 @@ func runE2E(_ m: Monitor) {
             print("діагностика: прапорці модифікаторів після секції 21 = 0x\(flagsNow())")
             userClipboard.restore(to: .general)
         }
-        // 23. Налаштування ручних тригерів (M5.3): DoubleShift діє одразу й зберігається між запусками; DoubleCtrl лише зберігається.
+        // 23. Налаштування ручних тригерів (M5.3): DoubleShift діє одразу й зберігається між запусками; DoubleCtrl зберігається (обробка — секція 24).
         // Ізольований домен налаштувань; справжні налаштування не чіпаємо.
         do {
             fakeFront = okApp; cur.paused = false; useFake(cur)
@@ -920,6 +1020,91 @@ func runE2E(_ m: Monitor) {
             cur = restart(cur); useFake(cur)
             expect("збережено: повторне ввімкнення DoubleShift і DoubleCtrl після перезапуску", String(cur.doubleShift) + "|" + String(cur.doubleCtrl), "true|true")
             ds("збережено: після повторного ввімкнення подвійний Shift виправляє слово", cur, expectFixed: true)
+            cur.earlySwitch = true; cur.autoMode = true
+        }
+        } // кінець секцій 19–23 (пропускаються в ізольованому запуску)
+        // 24. Подвійний Ctrl (M5.4): той самий manualConvert, що й подвійний Shift; стани Shift і Ctrl незалежні.
+        do {
+            fakeFront = okApp; cur.paused = false; useFake(cur)
+            cur.earlySwitch = false; cur.autoMode = false // слово без пробілу, лише ручне виправлення
+            // Діагностика (лише в E2E): trace Monitor, незалежний пасивний tap для flagsChanged, лічильники ручних дій (наявні `stats.manual`, `onCorrected`).
+            e2eDiagOn = true; e2eDiagT0 = ProcessInfo.processInfo.systemUptime
+            e2eDiag("секція 24 старт; \(focusSnapshot()); doubleShift=\(cur.doubleShift) doubleCtrl=\(cur.doubleCtrl) paused=\(cur.paused)")
+            cur.trace = { e2eDiag("monitor: " + $0) }
+            var correctedCalls = 0, selectionCalls = 0
+            cur.onCorrected = { auto in correctedCalls += 1; e2eDiag("monitor: onCorrected(auto=\(auto))") }
+            final class FlagsLog { var n = 0 }
+            let flagsLog = FlagsLog()
+            let diagTap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+                eventsOfInterest: CGEventMask(1 << CGEventType.flagsChanged.rawValue), callback: { _, _, ev, _ in
+                    let f = ev.flags
+                    e2eDiag("session tap: flagsChanged keycode=\(ev.getIntegerValueField(.keyboardEventKeycode)) ctrl=\(f.contains(.maskControl)) shift=\(f.contains(.maskShift)) alt=\(f.contains(.maskAlternate)) cmd=\(f.contains(.maskCommand)) raw=0x\(String(f.rawValue, radix: 16))")
+                    return Unmanaged.passUnretained(ev)
+                }, userInfo: nil)
+            // Події вікна й застосунку, перемикання розкладки (системне сповіщення) з мітками часу.
+            var diagObservers: [(NotificationCenter, NSObjectProtocol)] = []
+            func observe(_ c: NotificationCenter, _ name: Notification.Name, _ object: Any?, _ label: String) {
+                diagObservers.append((c, c.addObserver(forName: name, object: object, queue: .main) { _ in
+                    e2eDiag("подія: \(label); keyWindow=\(NSApp.keyWindow.map { "#\($0.windowNumber)" } ?? "nil") mainWindow=\(NSApp.mainWindow.map { "#\($0.windowNumber)" } ?? "nil") isActive=\(NSApp.isActive) layout=\(layouts.current()?.id ?? "?")")
+                }))
+            }
+            observe(.default, NSWindow.didResignKeyNotification, win, "window.didResignKey")
+            observe(.default, NSWindow.didBecomeKeyNotification, win, "window.didBecomeKey")
+            observe(.default, NSWindow.didResignMainNotification, win, "window.didResignMain")
+            observe(.default, NSWindow.didBecomeMainNotification, win, "window.didBecomeMain")
+            observe(.default, NSApplication.didResignActiveNotification, nil, "app.didResignActive")
+            observe(.default, NSApplication.didBecomeActiveNotification, nil, "app.didBecomeActive")
+            observe(.default, NSWindow.didChangeOcclusionStateNotification, win, "window.didChangeOcclusionState")
+            observe(DistributedNotificationCenter.default(), Notification.Name("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"), nil, "розкладку перемкнено (TIS)")
+            var diagSrc: CFRunLoopSource?
+            if let t = diagTap { diagSrc = CFMachPortCreateRunLoopSource(nil, t, 0); CFRunLoopAddSource(CFRunLoopGetMain(), diagSrc, .commonModes); CGEvent.tapEnable(tap: t, enable: true) }
+            else { e2eDiag("діагностичний tap не створено") }
+            func dc(_ name: String, expectFixed: Bool, taps: () -> Void) {
+                freshOn(cur, us); type("ghbdsn"); pump(0.1)
+                let man0 = cur.stats.manual, cor0 = correctedCalls, sel0 = selectionCalls
+                e2eDiag("«\(name)»: до тапів: \(focusSnapshot()) tv=\(tv.string.count) симв. manual=\(man0)")
+                taps()
+                e2eDiag("«\(name)»: після тапів: \(focusSnapshot())")
+                pump(0.5)
+                e2eDiag("«\(name)»: після очікування: \(focusSnapshot()) ΔstatsManual=\(cur.stats.manual - man0) Δcorrected=\(correctedCalls - cor0) Δselection=\(selectionCalls - sel0) doubleCtrl=\(cur.doubleCtrl) paused=\(cur.paused)")
+                if expectFixed { expect(name, tv.string, "привіт", layout: ua) } else { expect(name, tv.string, "ghbdsn", layout: us) }
+            }
+            cur.doubleShift = true; cur.doubleCtrl = true
+            dc("DoubleCtrl: подвійний Ctrl виправляє слово", expectFixed: true, taps: { ctrlTap(); ctrlTap() })
+            ctrlTap(); ctrlTap(); pump(0.5)
+            expect("DoubleCtrl: повторне виправлення повертає слово назад", tv.string, "ghbdsn", layout: us)
+            dc("змішані тапи Ctrl→Shift слова не чіпають", expectFixed: false, taps: { ctrlTap(); shiftTap() })
+            dc("змішані тапи Shift→Ctrl слова не чіпають", expectFixed: false, taps: { shiftTap(); ctrlTap() })
+            dc("Ctrl, Shift, Ctrl: Shift між тапами скидає пару", expectFixed: false, taps: { ctrlTap(); shiftTap(); ctrlTap() })
+            dc("регресія: подвійний Shift усе ще виправляє слово", expectFixed: true, taps: { shiftTap(); shiftTap() })
+            // виділене за відсутності слова
+            let tools24 = SelectionTools(monitor: cur, io: SystemSelectionIO()); cur.onManualSelection = { selectionCalls += 1; e2eDiag("monitor: onManualSelection (manualConvert без слова)"); tools24.run(.fixLayout, viaMenu: false) }
+            freshOn(cur, us); win.makeFirstResponder(tv); tv.string = "ghbdsn"; tv.setSelectedRange(NSRange(location: 0, length: 6)); pump(0.2)
+            ctrlTap(); ctrlTap(); pump(0.8)
+            expect("DoubleCtrl: виправлення виділеного за відсутності слова", tv.string, "привіт", layout: ua)
+            // вимкнений і повторно ввімкнений без перезапуску
+            cur.doubleCtrl = false
+            dc("DoubleCtrl вимкнений: подвійний Ctrl слова не чіпає", expectFixed: false, taps: { ctrlTap(); ctrlTap() })
+            dc("DoubleCtrl вимкнений не блокує DoubleShift", expectFixed: true, taps: { shiftTap(); shiftTap() })
+            freshOn(cur, us); type("ghbdsn"); pump(0.1); cur.manualConvert(); pump(0.5)
+            expect("DoubleCtrl вимкнений: ручне виправлення з меню працює", tv.string, "привіт", layout: ua)
+            cur.doubleCtrl = true
+            dc("DoubleCtrl увімкнений знову без перезапуску: виправляє слово", expectFixed: true, taps: { ctrlTap(); ctrlTap() })
+            // пауза й виключена програма
+            cur.paused = true
+            dc("пауза: подвійний Ctrl слова не чіпає", expectFixed: false, taps: { ctrlTap(); ctrlTap() })
+            cur.paused = false; fakeFront = exApp; cur.excluded = ExcludedApps([exApp])
+            dc("виключена програма: подвійний Ctrl слова не чіпає", expectFixed: false, taps: { ctrlTap(); ctrlTap() })
+            cur.excluded = ExcludedApps(); fakeFront = okApp; cur.onManualSelection = nil
+            e2eDiag("секція 24 кінець; \(focusSnapshot())")
+            if let t = diagTap { CGEvent.tapEnable(tap: t, enable: false) }
+            if let src = diagSrc { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes) }
+            for (c, o) in diagObservers { c.removeObserver(o) }
+            cur.trace = nil; cur.onCorrected = nil; e2eDiagOn = false
+            let rawFlags = CGEventSource.flagsState(.combinedSessionState).rawValue
+            print("діагностика: прапорці модифікаторів після секції 24 = 0x\(String(rawFlags, radix: 16))")
+            let held: CGEventFlags = [.maskControl, .maskShift, .maskAlternate, .maskCommand]
+            expect("секція 24: після тесту модифікатори (Ctrl/Shift/Option/Command) не залишились затиснутими", String(CGEventFlags(rawValue: rawFlags).intersection(held).rawValue), "0")
             cur.earlySwitch = true; cur.autoMode = true
         }
         cur.paused = true; cur.resetAll()
