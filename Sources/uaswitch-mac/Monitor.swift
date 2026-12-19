@@ -20,6 +20,8 @@ final class Monitor {
     var respectManual = true
     /// Гарячі клавіші ⌃⌥+літера для виділеного тексту (`HotkeyTranslit`, `HotkeyAmount`, `HotkeyCase` у Windows, за замовчуванням увімкнено)
     var hotkeyTranslit = true, hotkeyAmount = true, hotkeyCase = true
+    /// Гаряча клавіша ручного виправлення слова чи виділеного ⌃⌥L (`HotkeyConvert`, `ConvertKey` у Windows)
+    var hotkeyConvert = true
     /// Літери гарячих клавіш інструментів (`TranslitKey`, `AmountKey`, `CaseKey`)
     var toolKeys = TextToolKeys()
     /// Віртуальні коди зареєстрованих гарячих клавіш: їх натискання не скидає слово (потрібне для «регістр по колу» одразу після слова)

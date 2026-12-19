@@ -264,14 +264,14 @@ func runSelfTest() -> Bool {
     let store = SettingsStore(defaults: ud)
     let m0 = fresh()
     check("налаштування: стандартні значення Monitor збігаються зі стандартними в сховищі", SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
-    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 17 && Set(SettingsStore.items.map { $0.key }).count == 17)
+    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 18 && Set(SettingsStore.items.map { $0.key }).count == 18)
     check("налаштування: без запису лишаються стандартні, нічого не застосовано", store.load(into: m0) == 0 && SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
     check("налаштування: завантаження нічого не пише у сховище", SettingsStore.items.allSatisfy { ud.object(forKey: $0.key) == nil })
     // усе вимкнено (і пауза увімкнена) → «перезапуск» → відновлено
     for i in SettingsStore.items { m0[keyPath: i.path] = i.inverted ? true : false }
     store.save(from: m0)
     let m1 = fresh()
-    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 21 /* 17 перемикачів + список виключень + 3 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.doubleShift && !m1.doubleCtrl)
+    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 23 /* 18 перемикачів + список виключень + 4 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl)
     check("налаштування: «Enabled» у сховищі — протилежне до паузи (як у Windows)", ud.object(forKey: "Enabled") as? Bool == false && ud.object(forKey: "AutoMode") as? Bool == false)
     // один перемикач
     m1.autoReplace = true; store.save(from: m1)
@@ -299,7 +299,7 @@ func runSelfTest() -> Bool {
     check("налаштування: текст true/false приймається, число 0 — ні (не булеве)", store.load(into: m6) == 2 && !m6.autoMode && m6.fixCaps && m6.fixTwoCaps)
     ud.set(true, forKey: "НевідомийКлюч"); ud.set(false, forKey: "FixApostrophe")
     let m7 = fresh()
-    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 17)
+    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 18)
     // M5.3: DoubleShift / DoubleCtrl (стандартно true, як у Windows) — збереження, відновлення, пошкоджені значення
     do {
         store.reset()
@@ -1056,6 +1056,83 @@ func runSelfTest() -> Bool {
             (m, got, t) = prime(); m.ownHotkeyCodes = [15]
             m.handle(.keyDown, chord(15, [.maskControl, .maskAlternate, .maskCommand]))
             check("слово: з ⌘ це вже не наша клавіша — слово скидається", !m.cycleWordCase())
+            // M5.5: ⌃⌥L — ручне виправлення через наявний manualConvert (слово → повтор назад → виділене)
+            do {
+                var waited = 0
+                let ok: (Double, @escaping (Bool) -> Void) -> Void = { _, d in waited += 1; d(true) }
+                (m, got, t) = prime(); m.ownHotkeyCodes = [37]
+                m.handle(.keyDown, chord(37, [.maskControl, .maskAlternate]))
+                HotkeyCenter.perform(.fixLayout, monitor: m, tools: t, waitReleased: ok)
+                check("⌃⌥L: слово не псується натисканням і виправляється через manualConvert після відпускання модифікаторів", waited == 1 && got().count == 1 && got()[0].0 == 5 && got()[0].1 == "руддщ")
+                m.handle(.keyDown, chord(37, [.maskControl, .maskAlternate]))
+                HotkeyCenter.perform(.fixLayout, monitor: m, tools: t, waitReleased: ok)
+                check("⌃⌥L: повторне виправлення повертає слово назад", got().count == 2 && got()[1].1 == "hello")
+                (m, got, t) = prime(); m.ownHotkeyCodes = [37]
+                HotkeyCenter.perform(.fixLayout, monitor: m, tools: t, waitReleased: { _, d in d(false) })
+                check("⌃⌥L: модифікатори не відпущено вчасно — нічого не змінюємо", got().isEmpty)
+                var calls = 0
+                let (mm, _, tt) = make(.text("ghbdsn")); mm.onManualSelection = { calls += 1 }
+                HotkeyCenter.perform(.fixLayout, monitor: mm, tools: tt, waitReleased: ok)
+                check("⌃⌥L: без свіжого слова викликається виправлення виділеного", calls == 1)
+                (m, got, t) = prime(); m.paused = true
+                HotkeyCenter.perform(.fixLayout, monitor: m, tools: t, waitReleased: ok)
+                check("⌃⌥L: пауза — нічого не робить", got().isEmpty)
+                (m, got, t) = prime(); front = "com.example.excluded"
+                HotkeyCenter.perform(.fixLayout, monitor: m, tools: t, waitReleased: ok)
+                check("⌃⌥L: програма-виняток — нічого не робить", got().isEmpty); front = "com.example.allowed"
+                (m, got, t) = prime(); calls = 0; m.onManualSelection = { calls += 1 }; m.paused = true
+                HotkeyCenter.perform(.fixLayout, monitor: m, tools: t, waitReleased: ok)
+                check("⌃⌥L: на паузі виділене не виправляється", calls == 0)
+                // інші інструменти йдуть через SelectionTools, а не manualConvert
+                let (m5, io5, t5) = make(.text("мама")); var tw = 0
+                HotkeyCenter.perform(.cycleCase, monitor: m5, tools: t5, waitReleased: { _, d in tw += 1; d(true) })
+                check("⌃⌥R (інший інструмент) не чекає модифікаторів і працює через SelectionTools", tw == 0 && io5.writes.first?.1 == "МАМА")
+                // подвійне ⌃⌥L швидко не вважається подвійним Ctrl
+                let (m6, g6, _) = prime(); m6.ownHotkeyCodes = [37]; var tm = 100.0; m6.clock = { tm }
+                func fl(_ f: CGEventFlags) -> CGEvent { let e = CGEvent(source: nil)!; e.type = .flagsChanged; e.flags = f; return e }
+                for _ in 0..<2 {
+                    m6.handle(.flagsChanged, fl(.maskControl)); tm += 0.03; m6.handle(.flagsChanged, fl([.maskControl, .maskAlternate])); tm += 0.03
+                    m6.handle(.keyDown, chord(37, [.maskControl, .maskAlternate])); tm += 0.03
+                    m6.handle(.flagsChanged, fl(.maskControl)); tm += 0.03; m6.handle(.flagsChanged, fl([])); tm += 0.08
+                }
+                spin(0.05)
+                check("⌃⌥L двічі поспіль не вважається подвійним Ctrl (виправлення лише від гарячої клавіші)", g6().isEmpty)
+            }
+        }
+        // M5.5: реєстрація Carbon — дублікати, невдала зміна без втрати робочої комбінації, системні комбінації (локальні екземпляри, цифри 1–4)
+        do {
+            let A = HotkeyCenter(), B = HotkeyCenter()
+            defer { A.unregisterAll(); B.unregisterAll() }
+            check("реєстрація: чотири різні комбінації ⌃⌥ реєструються", A.set([(.translit, 49), (.amount, 50), (.cycleCase, 51), (.fixLayout, 52)]).isEmpty && TextTool.hotkeyTools.allSatisfy { A.registeredKey($0) != nil })
+            A.unregisterAll()
+            check("реєстрація: дубльована літера відхиляється, перша лишається", A.set([(.translit, 49), (.fixLayout, 49)]) == [.fixLayout] && A.registeredKey(.translit) == 49 && A.registeredKey(.fixLayout) == nil)
+            check("реєстрація: чужа зайнята клавіша відхиляється системою (Carbon)", B.set([(.amount, 49)]) == [.amount] && B.registeredKey(.amount) == nil)
+            check("реєстрація: недійсний код відхиляється", B.set([(.amount, 33)]) == [.amount])
+            B.set([(.amount, 50)])
+            let failed = A.set([(.translit, 50), (.fixLayout, 52)])
+            check("зміна клавіші на зайняту: невдача, попередня робоча комбінація лишається", failed == [.translit] && A.registeredKey(.translit) == 49 && A.registeredKey(.fixLayout) == 52)
+            check("після невдачі попередня комбінація досі зареєстрована (повторна реєстрація тієї ж літери — без помилки)", A.set([(.translit, 49), (.fixLayout, 52)]).isEmpty && B.set([(.cycleCase, 49)]) == [.cycleCase])
+            check("зміна клавіші на вільну: нова діє, стара звільняється", A.set([(.translit, 53), (.fixLayout, 52)]).isEmpty && A.registeredKey(.translit) == 53 && B.set([(.cycleCase, 49)]).isEmpty)
+            A.set([(.fixLayout, 52)])
+            check("вимкнений інструмент знімається з реєстрації", A.registeredKey(.translit) == nil && A.registeredKey(.fixLayout) == 52)
+            // apply(to:): ownHotkeyCodes — лише справді зареєстровані; пауза знімає все; вимкнений ⌃⌥L не реєструється
+            let C = HotkeyCenter(); defer { C.unregisterAll() }
+            let mc = fresh(); mc.toolKeys = TextToolKeys(translit: 54, amount: 55, cycleCase: 56, convert: 57)
+            check("apply: усі чотири зареєстровано, ownHotkeyCodes містить код ⌃⌥L-клавіші", C.apply(to: mc).isEmpty && mc.ownHotkeyCodes.count == 4 && mc.ownHotkeyCodes.contains(TextToolKeys.keyCode(57)!))
+            mc.hotkeyConvert = false; C.apply(to: mc)
+            check("apply: вимкнена ⌃⌥L знімається, її код не в ownHotkeyCodes", C.registeredKey(.fixLayout) == nil && !mc.ownHotkeyCodes.contains(TextToolKeys.keyCode(57)!) && mc.ownHotkeyCodes.count == 3)
+            mc.hotkeyConvert = true; mc.toolKeys.set(.fixLayout, 49); let blocker = HotkeyCenter(); defer { blocker.unregisterAll() }; blocker.set([(.amount, 49)])
+            let f2 = C.apply(to: mc)
+            check("apply: невдала зміна літери ⌃⌥L не втрачає попередню (ownHotkeyCodes без нової, але з робочими)", f2 == [.fixLayout] && C.registeredKey(.fixLayout) == nil && mc.ownHotkeyCodes.count == 3)
+            mc.toolKeys.set(.fixLayout, 57); C.apply(to: mc); mc.toolKeys.set(.fixLayout, 49); C.apply(to: mc)
+            check("apply: після успішної реєстрації невдала зміна зберігає робочу комбінацію", C.registeredKey(.fixLayout) == 57 && mc.ownHotkeyCodes.contains(TextToolKeys.keyCode(57)!) && !mc.ownHotkeyCodes.contains(TextToolKeys.keyCode(49)!))
+            check("меню: після невдалої зміни показується фактично зареєстрована літера (9), а не налаштована (1)", C.shownLabel(.fixLayout, in: mc) == "9" && mc.toolKeys.label(.fixLayout) == "1")
+            mc.paused = true; C.apply(to: mc)
+            check("меню: коли нічого не зареєстровано, показується налаштована літера", C.shownLabel(.fixLayout, in: mc) == "1")
+            check("apply: пауза знімає всі гарячі клавіші", mc.ownHotkeyCodes.isEmpty && TextTool.hotkeyTools.allSatisfy { C.registeredKey($0) == nil })
+            // системні комбінації: стандартні ⌃⌥T/S/R/L не зайняті ввімкненими системними; перевірка справді бачить системні (⌃⌥ — не їх модифікатори, тож контроль: Cmd+Tab)
+            check("системні комбінації: стандартні ⌃⌥T, ⌃⌥S, ⌃⌥R, ⌃⌥L не конфліктують із системними", TextTool.hotkeyTools.allSatisfy { !HotkeyCenter.systemConflict(keyCode: TextToolKeys.keyCode(TextToolKeys().key($0))!) })
+            check("системні комбінації: перевірка бачить відомі системні (⌘Tab зайнято системою)", HotkeyCenter.systemConflict(keyCode: 48, modifiers: 256) || HotkeyCenter.systemConflict(keyCode: 48, modifiers: 768))
         }
         // з) ручне виправлення виділеного (fixLayout): напрямок, розкладка після заміни, захисти, пріоритет слова
         do {
@@ -1167,10 +1244,10 @@ func runSelfTest() -> Bool {
             }
         }
         // ж) літери гарячих клавіш і налаштування
-        check("гарячі клавіші: стандартні ⌃⌥T, ⌃⌥S, ⌃⌥R", TextToolKeys().label(.translit) == "T" && TextToolKeys().label(.amount) == "S" && TextToolKeys().label(.cycleCase) == "R")
+        check("гарячі клавіші: стандартні ⌃⌥T, ⌃⌥S, ⌃⌥R, ⌃⌥L", TextToolKeys().label(.fixLayout) == "L" && TextToolKeys.keyCode(76) == 37 && TextToolKeys().label(.translit) == "T" && TextToolKeys().label(.amount) == "S" && TextToolKeys().label(.cycleCase) == "R")
         check("гарячі клавіші: літери й цифри мають коди, інше — ні", TextToolKeys.keyCode(84) == 17 && TextToolKeys.keyCode(82) == 15 && TextToolKeys.keyCode(83) == 1 && TextToolKeys.keyCode(55) == 26 && TextToolKeys.keyCode(64) == nil && TextToolKeys.keyCode(97) == nil && TextToolKeys.keyCode(0) == nil)
         check("гарячі клавіші: усі літери A–Z і цифри 0–9 мають унікальні коди", Set((65...90).compactMap { TextToolKeys.keyCode($0) } + (48...57).compactMap { TextToolKeys.keyCode($0) }).count == 36)
-        check("інструменти: повідомлення й назви як у Windows", TextTool.hotkeyTools.count == 3 && TextTool.allCases.count == 4 && !TextTool.fixLayout.notifies && TextTool.amount.failText == "Наприклад: 1250,50 або 1 250.50 грн." && TextTool.translit.failTitle == "Виділіть текст українською")
+        check("інструменти: повідомлення й назви як у Windows", TextTool.hotkeyTools.count == 4 && TextTool.selectionTools.count == 3 && !TextTool.selectionTools.contains(.fixLayout) && TextTool.allCases.count == 4 && !TextTool.fixLayout.notifies && TextTool.amount.failText == "Наприклад: 1250,50 або 1 250.50 грн." && TextTool.translit.failTitle == "Виділіть текст українською")
         do {
             let suite3 = "ua.uaswitch.mac.selftest-tools-\(ProcessInfo.processInfo.processIdentifier)"
             let ud3 = UserDefaults(suiteName: suite3)!; ud3.removePersistentDomain(forName: suite3)
@@ -1187,6 +1264,21 @@ func runSelfTest() -> Bool {
             check("налаштування: некоректні літери (знак, довгий текст, булів) → стандартні", c.toolKeys == TextToolKeys())
             ud3.set("r", forKey: "TranslitKey"); ud3.set(57, forKey: "AmountKey"); ud3.set(["x"], forKey: "CaseKey"); ud3.set(65.5, forKey: "HotkeyAmount")
             let d = fresh(); st3.load(into: d)
+            // M5.5: HotkeyConvert / ConvertKey
+            let e0 = fresh()
+            check("налаштування: ⌃⌥L за замовчуванням увімкнена, літера L", e0.hotkeyConvert && e0.toolKeys.convert == 76 && SettingsStore.items.contains { $0.key == "HotkeyConvert" && $0.standard } && SettingsStore.toolKeyNames.contains { $0.1 == "ConvertKey" })
+            e0.hotkeyConvert = false; e0.toolKeys.set(.fixLayout, 57); st3.save(from: e0)
+            check("налаштування: у сховищі під іменами Windows (HotkeyConvert, ConvertKey)", ud3.object(forKey: "HotkeyConvert") as? Bool == false && (ud3.object(forKey: "ConvertKey") as? Int) == 57)
+            let e1 = fresh(); st3.load(into: e1)
+            check("налаштування: вимкнена ⌃⌥L і змінена літера відновлюються, інші літери не змінились", !e1.hotkeyConvert && e1.toolKeys.convert == 57 && e1.hotkeyTranslit)
+            ud3.set("l", forKey: "ConvertKey"); let e2 = fresh(); st3.load(into: e2)
+            check("налаштування: ConvertKey «l» → L", e2.toolKeys.convert == 76)
+            for bad: Any in [33, "ab", true, ["x"], 65.5] { ud3.set(bad, forKey: "ConvertKey"); let e3 = fresh(); st3.load(into: e3); if e3.toolKeys.convert != 76 { check("налаштування: некоректний ConvertKey → L", false) } }
+            check("налаштування: некоректний ConvertKey (знак, довгий текст, булів, масив, дріб) → L", true)
+            ud3.set(5, forKey: "HotkeyConvert"); let e4 = fresh(); st3.load(into: e4)
+            check("налаштування: пошкоджений HotkeyConvert → увімкнено", e4.hotkeyConvert)
+            st3.reset()
+            check("налаштування: reset прибирає HotkeyConvert і ConvertKey", ud3.object(forKey: "HotkeyConvert") == nil && ud3.object(forKey: "ConvertKey") == nil)
             check("налаштування: літера малою, число, масив, дріб — «r» → R, 57 → 9, решта стандартні", d.toolKeys.translit == 82 && d.toolKeys.amount == 57 && d.toolKeys.cycleCase == 82 && d.hotkeyAmount)
         }
         // з) буфер обміну: повна резервна копія й відновлення (на приватному буфері, справжній не чіпаємо)

@@ -30,6 +30,7 @@ final class SettingsStore {
         Item(key: "HotkeyTranslit", path: \.hotkeyTranslit, standard: true, inverted: false),
         Item(key: "HotkeyAmount", path: \.hotkeyAmount, standard: true, inverted: false),
         Item(key: "HotkeyCase", path: \.hotkeyCase, standard: true, inverted: false),
+        Item(key: "HotkeyConvert", path: \.hotkeyConvert, standard: true, inverted: false),
         Item(key: "DoubleShift", path: \.doubleShift, standard: true, inverted: false),
         Item(key: "DoubleCtrl", path: \.doubleCtrl, standard: true, inverted: false),
         // Лише macOS-меню: у Settings.cs окремих ключів для них немає
@@ -64,8 +65,8 @@ final class SettingsStore {
         }
     }
 
-    /// Ключі літер гарячих клавіш (`TranslitKey`, `AmountKey`, `CaseKey` у Windows): код літери A–Z чи цифри 0–9 числом; текст з одним символом теж приймається.
-    static let toolKeyNames: [(TextTool, String)] = [(.translit, "TranslitKey"), (.amount, "AmountKey"), (.cycleCase, "CaseKey")]
+    /// Ключі літер гарячих клавіш (`TranslitKey`, `AmountKey`, `CaseKey`, `ConvertKey` у Windows): код літери A–Z чи цифри 0–9 числом; текст з одним символом теж приймається.
+    static let toolKeyNames: [(TextTool, String)] = [(.translit, "TranslitKey"), (.amount, "AmountKey"), (.cycleCase, "CaseKey"), (.fixLayout, "ConvertKey")]
     private func storedKey(_ name: String) -> Int? {
         var v: Int?
         switch defaults.object(forKey: name) {

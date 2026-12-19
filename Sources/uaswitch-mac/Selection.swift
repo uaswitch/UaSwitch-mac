@@ -7,17 +7,19 @@ import Cocoa
 
 enum TextTool: CaseIterable {
     case translit, amount, cycleCase
-    /// Ручне виправлення виділеного: текст, набраний не в тій розкладці (`ConvertSelection` у Windows). Гарячої клавіші немає (M5.5).
+    /// Ручне виправлення слова чи виділеного (`ConvertSmart`/`ConvertSelection` у Windows). Гаряча клавіша ⌃⌥L (M5.5) викликає `Monitor.manualConvert`, а не цей інструмент напряму.
     case fixLayout
 
-    /// Інструменти з гарячими клавішами ⌃⌥+літера (`fixLayout` сюди не входить).
-    static let hotkeyTools: [TextTool] = [.translit, .amount, .cycleCase]
+    /// Інструменти з гарячими клавішами ⌃⌥+літера. Порядок задає ідентифікатор Carbon і пріоритет при збігу літер.
+    static let hotkeyTools: [TextTool] = [.translit, .amount, .cycleCase, .fixLayout]
+    /// Інструменти для виділеного тексту, що запускаються через `SelectionTools` (пункти підменю «Текстові інструменти»).
+    static let selectionTools: [TextTool] = [.translit, .amount, .cycleCase]
     /// Чи показувати людині повідомлення, коли виділеного немає чи воно не підходить (у Windows `ConvertSelection` мовчить).
     var notifies: Bool { self != .fixLayout }
 
     /// Ключ налаштування гарячої клавіші у Windows (`HotkeyTranslit`, `HotkeyAmount`, `HotkeyCase`).
     var title: String { switch self { case .translit: return "Транслітерація виділеного"; case .amount: return "Сума прописом"; case .cycleCase: return "Регістр по колу"; case .fixLayout: return "Виправити виділене" } }
-    var toggleTitle: String { switch self { case .translit: return "Гаряча клавіша: транслітерація"; case .amount: return "Гаряча клавіша: сума прописом"; case .cycleCase: return "Гаряча клавіша: регістр по колу"; case .fixLayout: return "" } }
+    var toggleTitle: String { switch self { case .translit: return "Гаряча клавіша: транслітерація"; case .amount: return "Гаряча клавіша: сума прописом"; case .cycleCase: return "Гаряча клавіша: регістр по колу"; case .fixLayout: return "Гаряча клавіша: виправити слово чи виділене" } }
     /// Повідомлення, якщо виділеного немає чи воно не підходить (ті самі, що у Windows)
     var failTitle: String { switch self { case .translit: return "Виділіть текст українською"; case .amount: return "Виділіть суму числом"; case .cycleCase: return "Виділіть текст"; case .fixLayout: return "Виділіть текст" } }
     var failText: String {
@@ -40,15 +42,16 @@ enum TextTool: CaseIterable {
     }
 }
 
-/// Літери гарячих клавіш (`TranslitKey`, `AmountKey`, `CaseKey` у Windows): літера A–Z або цифра 0–9; сполучення завжди ⌃⌥ + клавіша.
+/// Літери гарячих клавіш (`TranslitKey`, `AmountKey`, `CaseKey`, `ConvertKey` у Windows): літера A–Z або цифра 0–9; сполучення завжди ⌃⌥ + клавіша.
 struct TextToolKeys: Equatable {
     var translit: Int = 84 // 'T'
     var amount: Int = 83   // 'S'
     var cycleCase: Int = 82 // 'R'
+    var convert: Int = 76   // 'L' (Layout): ручне виправлення слова чи виділеного
 
     static func isValid(_ k: Int) -> Bool { (65...90).contains(k) || (48...57).contains(k) }
-    func key(_ t: TextTool) -> Int { switch t { case .translit: return translit; case .amount: return amount; case .cycleCase: return cycleCase; case .fixLayout: return 0 } }
-    mutating func set(_ t: TextTool, _ k: Int) { switch t { case .translit: translit = k; case .amount: amount = k; case .cycleCase: cycleCase = k; case .fixLayout: break } }
+    func key(_ t: TextTool) -> Int { switch t { case .translit: return translit; case .amount: return amount; case .cycleCase: return cycleCase; case .fixLayout: return convert } }
+    mutating func set(_ t: TextTool, _ k: Int) { switch t { case .translit: translit = k; case .amount: amount = k; case .cycleCase: cycleCase = k; case .fixLayout: convert = k } }
     /// Символ для меню: «T»
     func label(_ t: TextTool) -> String { String(UnicodeScalar(UInt8(key(t)))) }
 
@@ -317,30 +320,59 @@ final class SystemSelectionIO: SelectionIO {
 
 /// Гарячі клавіші ⌃⌥+літера через Carbon `RegisterEventHotKey` (як `RegisterHotKey` у Windows): система віддає натискання нам і
 /// не передає застосунку; дозволів не потребує. Реєструються лише ввімкнені інструменти, на паузі — жоден.
+/// Зміна набору не знімає робочу реєстрацію наперед: нова клавіша спершу реєструється, і лише при успіху стара знімається;
+/// при невдачі (клавіша зайнята системою, іншою програмою чи іншим нашим інструментом) попередня комбінація лишається.
 final class HotkeyCenter {
     static let shared = HotkeyCenter()
     var handler: ((TextTool) -> Void)?
-    private var refs: [EventHotKeyRef] = []
+    private var registered: [TextTool: (key: Int, ref: EventHotKeyRef)] = [:]
     private var installed = false
     private static let signature: OSType = 0x55615478 // «UaTx»
+    static let modifiers = UInt32(controlKey | optionKey)
 
-    /// Зареєструвати вказані інструменти (попередні реєстрації знімаються). Повертає ті, що не вдалось зареєструвати (клавіша зайнята).
+    /// Літера, з якою інструмент зараз справді зареєстрований (nil — ні).
+    func registeredKey(_ t: TextTool) -> Int? { registered[t]?.key }
+
+    /// Чи займає системна комбінація (Системні налаштування → Клавіатура → Комбінації клавіш) саме ⌃⌥+цю клавішу. Лише ввімкнені.
+    static func systemConflict(keyCode: UInt16, modifiers: UInt32 = HotkeyCenter.modifiers) -> Bool {
+        var arr: Unmanaged<CFArray>?
+        guard CopySymbolicHotKeys(&arr) == noErr, let list = arr?.takeRetainedValue() as? [[String: Any]] else { return false }
+        return list.contains {
+            ($0["kHISymbolicHotKeyEnabled"] as? Bool ?? (($0["kHISymbolicHotKeyEnabled"] as? Int) == 1))
+                && ($0["kHISymbolicHotKeyCode"] as? Int) == Int(keyCode) && ($0["kHISymbolicHotKeyModifiers"] as? Int) == Int(modifiers)
+        }
+    }
+
+    /// Привести реєстрації до вказаного набору. Повертає інструменти, для яких не вдалось зареєструвати нову клавішу
+    /// (їхня попередня реєстрація, якщо була, лишається). Дублікати літер відхиляються: перший за порядком отримує клавішу.
     @discardableResult
     func set(_ tools: [(TextTool, Int)]) -> [TextTool] {
-        unregisterAll()
         if !installed { install() }
+        let wanted = Set(tools.map { $0.0 })
+        for (t, r) in registered where !wanted.contains(t) { UnregisterEventHotKey(r.ref); registered[t] = nil }
         var failed: [TextTool] = []
+        var claimed = Set<Int>()
         for (tool, key) in tools {
-            guard let code = TextToolKeys.keyCode(key) else { failed.append(tool); continue }
+            if claimed.contains(key) { failed.append(tool); log("гаряча клавіша ⌃⌥\(Self.label(key)) уже призначена іншому інструменту"); continue }
+            claimed.insert(key)
+            if registered[tool]?.key == key { continue } // уже зареєстровано
+            guard let code = TextToolKeys.keyCode(key), !Self.systemConflict(keyCode: code) else {
+                failed.append(tool); log("гаряча клавіша ⌃⌥\(Self.label(key)) відхилена (недійсна чи зайнята системною комбінацією)"); continue
+            }
             var ref: EventHotKeyRef?
             let id = EventHotKeyID(signature: Self.signature, id: UInt32(TextTool.hotkeyTools.firstIndex(of: tool)! + 1))
-            let st = RegisterEventHotKey(UInt32(code), UInt32(controlKey | optionKey), id, GetApplicationEventTarget(), 0, &ref)
-            if st == noErr, let r = ref { refs.append(r) } else { failed.append(tool); log("гаряча клавіша ⌃⌥\(UnicodeScalar(UInt8(key))) не зареєстрована (код \(st))") }
+            let st = RegisterEventHotKey(UInt32(code), Self.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+            if st == noErr, let r = ref {
+                if let old = registered[tool] { UnregisterEventHotKey(old.ref) } // стару знімаємо лише після успіху нової
+                registered[tool] = (key, r)
+            } else { failed.append(tool); log("гаряча клавіша ⌃⌥\(Self.label(key)) не зареєстрована (код \(st))") }
         }
+        if !registered.isEmpty, NSWorkspace.shared.isVoiceOverEnabled { log("VoiceOver увімкнено: його модифікатор ⌃⌥ може перехоплювати гарячі клавіші ⌃⌥+літера") }
         return failed
     }
 
-    func unregisterAll() { for r in refs { UnregisterEventHotKey(r) }; refs.removeAll() }
+    func unregisterAll() { for (_, r) in registered { UnregisterEventHotKey(r.ref) }; registered.removeAll() }
+    private static func label(_ k: Int) -> String { String(UnicodeScalar(UInt8(truncatingIfNeeded: k))) }
 
     private func install() {
         installed = true
@@ -354,20 +386,34 @@ final class HotkeyCenter {
             return noErr
         }, 1, &spec, nil, nil)
     }
+
+    /// Дія гарячої клавіші: `fixLayout` — це `Monitor.manualConvert` (слово → повтор назад → виділене), інші — інструменти для виділеного.
+    /// Для ручного виправлення спершу чекаємо, поки людина відпустить ⌃⌥: інакше синтетичний ввід замінника йшов би при затиснутих модифікаторах.
+    static func perform(_ tool: TextTool, monitor: Monitor, tools: SelectionTools,
+                        waitReleased: (Double, @escaping (Bool) -> Void) -> Void = SystemSelectionIO.waitModifiersReleased) {
+        guard tool == .fixLayout else { tools.run(tool, viaMenu: false); return }
+        waitReleased(1.0) { ok in if ok { monitor.manualConvert() } }
+    }
 }
 
 extension Monitor {
-    func hotkeyEnabled(_ t: TextTool) -> Bool { switch t { case .translit: return hotkeyTranslit; case .amount: return hotkeyAmount; case .cycleCase: return hotkeyCase; case .fixLayout: return false } }
+    func hotkeyEnabled(_ t: TextTool) -> Bool { switch t { case .translit: return hotkeyTranslit; case .amount: return hotkeyAmount; case .cycleCase: return hotkeyCase; case .fixLayout: return hotkeyConvert } }
 }
 
 extension HotkeyCenter {
+    /// Літера для меню: та, з якою інструмент справді зареєстрований; якщо не зареєстрований (вимкнено, пауза, невдача) — налаштована.
+    func shownLabel(_ t: TextTool, in m: Monitor) -> String {
+        if let k = registeredKey(t), TextToolKeys.isValid(k) { return String(UnicodeScalar(UInt8(k))) }
+        return m.toolKeys.label(t)
+    }
     /// Привести реєстрацію у відповідність до стану: лише ввімкнені інструменти й не на паузі (як `_hotkeys.Set(id, HotkeyX && Enabled)` у Windows).
     /// `ownHotkeyCodes` Monitor-а містить лише справді зареєстровані клавіші.
     @discardableResult
     func apply(to m: Monitor) -> [TextTool] {
         let want = TextTool.hotkeyTools.filter { !m.paused && m.hotkeyEnabled($0) }.map { ($0, m.toolKeys.key($0)) }
         let failed = set(want)
-        m.ownHotkeyCodes = Set(want.filter { !failed.contains($0.0) }.compactMap { TextToolKeys.keyCode($0.1) })
+        _ = want // ownHotkeyCodes — лише справді зареєстровані клавіші (разом зі збереженими попередніми при невдачі зміни)
+        m.ownHotkeyCodes = Set(TextTool.hotkeyTools.compactMap { registeredKey($0) }.compactMap { TextToolKeys.keyCode($0) })
         return failed
     }
 }

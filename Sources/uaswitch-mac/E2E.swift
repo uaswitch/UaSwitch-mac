@@ -16,10 +16,10 @@ final class E2ERecorder {
 /// Рядки йдуть у stderr без буферизації, тому порядок у файлі збігається з порядком подій. У логу лише номери, прапорці й стани — без тексту користувача.
 var e2eDiagOn = false
 private var e2eDiagT0 = ProcessInfo.processInfo.systemUptime
-func e2eDiag(_ s: String) {
+func e2eDiag(_ s: @autoclosure () -> String) {
     guard e2eDiagOn else { return }
     let t = (ProcessInfo.processInfo.systemUptime - e2eDiagT0) * 1000
-    FileHandle.standardError.write(Data(String(format: "[diag +%8.1f мс] ", t).utf8 + Data((s + "\n").utf8)))
+    FileHandle.standardError.write(Data(String(format: "[diag +%8.1f мс] ", t).utf8 + Data((s() + "\n").utf8)))
 }
 
 func runE2E(_ m: Monitor) {
@@ -242,7 +242,8 @@ func runE2E(_ m: Monitor) {
         guard NSApp.isActive, win.isKeyWindow else { log("e2e: вікно не стало активним — нічого не друкую"); exit(4) }
         if ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "fast" { runFast(); return }
         // `UASWITCH_E2E_ONLY=section24`: лише секція 24 (подвійний Ctrl) з тією самою ініціалізацією (ізольований домен налаштувань, restart, підміна активної програми).
-        let only24 = ["section24", "ctrlprobe"].contains(ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] ?? "")
+        let only25 = ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "section25"
+        let only24 = ["section24", "section25", "ctrlprobe"].contains(ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] ?? "")
         if only24 { print("e2e: ізольований запуск секції 24") }
         if !only24 {
         // 1. Автоматичне UA: ghbdsn␣ у US → привіт␣, розкладка → UA
@@ -657,6 +658,33 @@ func runE2E(_ m: Monitor) {
             return n
         }
         func freshOn(_ mon: Monitor, _ l: Layouts.Source) { mon.exceptions.setAll([]); mon.force.setAll([]); mon.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(l); requireFocusInTv(); pump(0.1) }
+        // Передумови тестів (секції 24–25): фактичне введення слова й розкладка перевіряються ДО перевірки ручного виправлення.
+        // Не виконана передумова — це FAIL (рахується один раз), сама перевірка не виконується й не зараховується як PASS («SKIP»),
+        // а стан заспокоюється (текст у полі перестає змінюватись), щоб запізнілі події не потрапили в наступний тест. Автоповторів немає.
+        var skipped = 0
+        func settleField() { // подія-орієнтоване очікування: текст незмінний 2 кроки по 50 мс, не довше 1 с
+            var last = tv.string, same = 0; let end = Date().addingTimeInterval(1)
+            while same < 2, Date() < end { pump(0.05); let now = tv.string; if now == last { same += 1 } else { same = 0; last = now } }
+        }
+        func skip(_ name: String) { skipped += 1; print("SKIP \(name): перевірку не виконано (передумова не виконана), НЕ зараховано як PASS") }
+        func precondition(_ name: String, text want: String, layout l: Layouts.Source, selected: Bool = false) -> Bool {
+            var bad: [String] = []
+            if tv.string != want { bad.append("у полі «\(tv.string)» замість «\(want)»") }
+            if layouts.current()?.id != l.id { bad.append("розкладка \(layouts.current()?.id.split(separator: ".").last.map(String.init) ?? "?") замість \(l.id.split(separator: ".").last.map(String.init) ?? "?")") }
+            let fr = win.firstResponder
+            if !(NSApp.isActive && win.isKeyWindow && (fr === tv || (fr as? NSView).map { $0.isDescendant(of: tv) } == true)) { bad.append("фокус не в полі") }
+            if selected, tv.selectedRange() != NSRange(location: 0, length: (want as NSString).length) { bad.append("виділення не те") }
+            if bad.isEmpty { return true }
+            fails += 1
+            print("FAIL передумова «\(name)» не виконана: \(bad.joined(separator: "; "))")
+            skip(name); settleField(); return false
+        }
+        /// Чекає завершення виправлення виділеного: спершу запуск (лічильник), потім `!busy`; обидва очікування обмежені.
+        func awaitSelection(_ t: SelectionTools, started: () -> Bool) {
+            let e1 = Date().addingTimeInterval(1.5); while !started(), Date() < e1 { pump(0.02) }
+            let e2 = Date().addingTimeInterval(5); while t.busy, Date() < e2 { pump(0.02) }
+            if !started() || t.busy { print("діагностика: виправлення виділеного \(started() ? "не завершилось за 5 с" : "не запустилось за 1,5 с")") }
+        }
         func defaultsOn(_ mon: Monitor) { SettingsStore(defaults: UserDefaults(suiteName: suite + ".blank")!).load(into: mon) } // усе стандартне
 
         let okApp = "test.allowed.app", exApp = "test.excluded.app"
@@ -895,7 +923,7 @@ func runE2E(_ m: Monitor) {
             cur.toolKeys = TextToolKeys(translit: 55, amount: 56, cycleCase: 57)
             HotkeyCenter.shared.handler = { tool in tools.run(tool, viaMenu: false) }
             let failedKeys = HotkeyCenter.shared.apply(to: cur)
-            expect("гарячі клавіші: ⌃⌥7/8/9 зареєстровано", String(failedKeys.count) + "|" + String(cur.ownHotkeyCodes.count), "0|3")
+            expect("гарячі клавіші: ⌃⌥7/8/9 і ⌃⌥L зареєстровано", String(failedKeys.count) + "|" + String(cur.ownHotkeyCodes.count), "0|4")
             /// ⌃⌥+клавіша «як з клавіатури»: Control і Option натискаються й відпускаються окремими подіями, стан модифікаторів системи не «залипає»
             func chord(_ key: CGKeyCode) {
                 func post(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, flagsChanged: Bool = false) {
@@ -1024,18 +1052,19 @@ func runE2E(_ m: Monitor) {
         }
         } // кінець секцій 19–23 (пропускаються в ізольованому запуску)
         // 24. Подвійний Ctrl (M5.4): той самий manualConvert, що й подвійний Shift; стани Shift і Ctrl незалежні.
-        do {
+        if !only25 {
             fakeFront = okApp; cur.paused = false; useFake(cur)
             cur.earlySwitch = false; cur.autoMode = false // слово без пробілу, лише ручне виправлення
             // Діагностика (лише в E2E): trace Monitor, незалежний пасивний tap для flagsChanged, лічильники ручних дій (наявні `stats.manual`, `onCorrected`).
-            e2eDiagOn = true; e2eDiagT0 = ProcessInfo.processInfo.systemUptime
+            let diag = ProcessInfo.processInfo.environment["UASWITCH_E2E_DIAG"] == "1" // розширена діагностика — лише за вимогою
+            e2eDiagOn = diag; e2eDiagT0 = ProcessInfo.processInfo.systemUptime
             e2eDiag("секція 24 старт; \(focusSnapshot()); doubleShift=\(cur.doubleShift) doubleCtrl=\(cur.doubleCtrl) paused=\(cur.paused)")
-            cur.trace = { e2eDiag("monitor: " + $0) }
+            if diag { cur.trace = { e2eDiag("monitor: " + $0) } }
             var correctedCalls = 0, selectionCalls = 0
-            cur.onCorrected = { auto in correctedCalls += 1; e2eDiag("monitor: onCorrected(auto=\(auto))") }
+            if diag { cur.onCorrected = { auto in correctedCalls += 1; e2eDiag("monitor: onCorrected(auto=\(auto))") } }
             final class FlagsLog { var n = 0 }
             let flagsLog = FlagsLog()
-            let diagTap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
+            let diagTap = !diag ? nil : CGEvent.tapCreate(tap: .cgSessionEventTap, place: .tailAppendEventTap, options: .listenOnly,
                 eventsOfInterest: CGEventMask(1 << CGEventType.flagsChanged.rawValue), callback: { _, _, ev, _ in
                     let f = ev.flags
                     e2eDiag("session tap: flagsChanged keycode=\(ev.getIntegerValueField(.keyboardEventKeycode)) ctrl=\(f.contains(.maskControl)) shift=\(f.contains(.maskShift)) alt=\(f.contains(.maskAlternate)) cmd=\(f.contains(.maskCommand)) raw=0x\(String(f.rawValue, radix: 16))")
@@ -1048,6 +1077,7 @@ func runE2E(_ m: Monitor) {
                     e2eDiag("подія: \(label); keyWindow=\(NSApp.keyWindow.map { "#\($0.windowNumber)" } ?? "nil") mainWindow=\(NSApp.mainWindow.map { "#\($0.windowNumber)" } ?? "nil") isActive=\(NSApp.isActive) layout=\(layouts.current()?.id ?? "?")")
                 }))
             }
+            if diag {
             observe(.default, NSWindow.didResignKeyNotification, win, "window.didResignKey")
             observe(.default, NSWindow.didBecomeKeyNotification, win, "window.didBecomeKey")
             observe(.default, NSWindow.didResignMainNotification, win, "window.didResignMain")
@@ -1056,11 +1086,14 @@ func runE2E(_ m: Monitor) {
             observe(.default, NSApplication.didBecomeActiveNotification, nil, "app.didBecomeActive")
             observe(.default, NSWindow.didChangeOcclusionStateNotification, win, "window.didChangeOcclusionState")
             observe(DistributedNotificationCenter.default(), Notification.Name("com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged"), nil, "розкладку перемкнено (TIS)")
+            }
             var diagSrc: CFRunLoopSource?
             if let t = diagTap { diagSrc = CFMachPortCreateRunLoopSource(nil, t, 0); CFRunLoopAddSource(CFRunLoopGetMain(), diagSrc, .commonModes); CGEvent.tapEnable(tap: t, enable: true) }
-            else { e2eDiag("діагностичний tap не створено") }
-            func dc(_ name: String, expectFixed: Bool, taps: () -> Void) {
+            else if diag { e2eDiag("діагностичний tap не створено") }
+            @discardableResult
+            func dc(_ name: String, expectFixed: Bool, taps: () -> Void) -> Bool {
                 freshOn(cur, us); type("ghbdsn"); pump(0.1)
+                guard precondition(name, text: "ghbdsn", layout: us) else { return false }
                 let man0 = cur.stats.manual, cor0 = correctedCalls, sel0 = selectionCalls
                 e2eDiag("«\(name)»: до тапів: \(focusSnapshot()) tv=\(tv.string.count) симв. manual=\(man0)")
                 taps()
@@ -1068,11 +1101,14 @@ func runE2E(_ m: Monitor) {
                 pump(0.5)
                 e2eDiag("«\(name)»: після очікування: \(focusSnapshot()) ΔstatsManual=\(cur.stats.manual - man0) Δcorrected=\(correctedCalls - cor0) Δselection=\(selectionCalls - sel0) doubleCtrl=\(cur.doubleCtrl) paused=\(cur.paused)")
                 if expectFixed { expect(name, tv.string, "привіт", layout: ua) } else { expect(name, tv.string, "ghbdsn", layout: us) }
+                return true
             }
             cur.doubleShift = true; cur.doubleCtrl = true
-            dc("DoubleCtrl: подвійний Ctrl виправляє слово", expectFixed: true, taps: { ctrlTap(); ctrlTap() })
-            ctrlTap(); ctrlTap(); pump(0.5)
-            expect("DoubleCtrl: повторне виправлення повертає слово назад", tv.string, "ghbdsn", layout: us)
+            let firstFixed = dc("DoubleCtrl: подвійний Ctrl виправляє слово", expectFixed: true, taps: { ctrlTap(); ctrlTap() })
+            if firstFixed && tv.string == "привіт" { // повтор має сенс лише після успішного першого виправлення
+                ctrlTap(); ctrlTap(); pump(0.5)
+                expect("DoubleCtrl: повторне виправлення повертає слово назад", tv.string, "ghbdsn", layout: us)
+            } else { skip("DoubleCtrl: повторне виправлення повертає слово назад") }
             dc("змішані тапи Ctrl→Shift слова не чіпають", expectFixed: false, taps: { ctrlTap(); shiftTap() })
             dc("змішані тапи Shift→Ctrl слова не чіпають", expectFixed: false, taps: { shiftTap(); ctrlTap() })
             dc("Ctrl, Shift, Ctrl: Shift між тапами скидає пару", expectFixed: false, taps: { ctrlTap(); shiftTap(); ctrlTap() })
@@ -1080,14 +1116,21 @@ func runE2E(_ m: Monitor) {
             // виділене за відсутності слова
             let tools24 = SelectionTools(monitor: cur, io: SystemSelectionIO()); cur.onManualSelection = { selectionCalls += 1; e2eDiag("monitor: onManualSelection (manualConvert без слова)"); tools24.run(.fixLayout, viaMenu: false) }
             freshOn(cur, us); win.makeFirstResponder(tv); tv.string = "ghbdsn"; tv.setSelectedRange(NSRange(location: 0, length: 6)); pump(0.2)
-            ctrlTap(); ctrlTap(); pump(0.8)
-            expect("DoubleCtrl: виправлення виділеного за відсутності слова", tv.string, "привіт", layout: ua)
+            if precondition("DoubleCtrl: виправлення виділеного за відсутності слова", text: "ghbdsn", layout: us, selected: true) {
+                let sel0 = selectionCalls
+                ctrlTap(); ctrlTap()
+                awaitSelection(tools24, started: { selectionCalls > sel0 })
+                expect("DoubleCtrl: виправлення виділеного за відсутності слова", tv.string, "привіт", layout: ua)
+            }
             // вимкнений і повторно ввімкнений без перезапуску
             cur.doubleCtrl = false
             dc("DoubleCtrl вимкнений: подвійний Ctrl слова не чіпає", expectFixed: false, taps: { ctrlTap(); ctrlTap() })
             dc("DoubleCtrl вимкнений не блокує DoubleShift", expectFixed: true, taps: { shiftTap(); shiftTap() })
-            freshOn(cur, us); type("ghbdsn"); pump(0.1); cur.manualConvert(); pump(0.5)
-            expect("DoubleCtrl вимкнений: ручне виправлення з меню працює", tv.string, "привіт", layout: ua)
+            freshOn(cur, us); type("ghbdsn"); pump(0.1)
+            if precondition("DoubleCtrl вимкнений: ручне виправлення з меню працює", text: "ghbdsn", layout: us) {
+                cur.manualConvert(); pump(0.5)
+                expect("DoubleCtrl вимкнений: ручне виправлення з меню працює", tv.string, "привіт", layout: ua)
+            }
             cur.doubleCtrl = true
             dc("DoubleCtrl увімкнений знову без перезапуску: виправляє слово", expectFixed: true, taps: { ctrlTap(); ctrlTap() })
             // пауза й виключена програма
@@ -1107,6 +1150,97 @@ func runE2E(_ m: Monitor) {
             expect("секція 24: після тесту модифікатори (Ctrl/Shift/Option/Command) не залишились затиснутими", String(CGEventFlags(rawValue: rawFlags).intersection(held).rawValue), "0")
             cur.earlySwitch = true; cur.autoMode = true
         }
+        // 25. Гаряча клавіша ручного виправлення ⌃⌥L (M5.5): справжній Carbon-хоткей, той самий manualConvert (слово → повтор назад → виділене).
+        // Ізольований домен налаштувань; справжні налаштування не чіпаємо. Перед запуском закрийте справжній UaSwitch (він займає ⌃⌥L).
+        do {
+            fakeFront = okApp; cur.paused = false; useFake(cur)
+            cur.earlySwitch = false; cur.autoMode = false // слово без пробілу, лише ручне виправлення
+            cur.doubleShift = false; cur.doubleCtrl = false // перевіряємо саме гарячу клавішу
+            let tools25 = SelectionTools(monitor: cur, io: SystemSelectionIO())
+            var selCalls25 = 0
+            cur.onManualSelection = { selCalls25 += 1; tools25.run(.fixLayout, viaMenu: false) }
+            HotkeyCenter.shared.handler = { tool in HotkeyCenter.perform(tool, monitor: cur, tools: tools25) }
+            cur.toolKeys = TextToolKeys(translit: 55, amount: 56, cycleCase: 57) // ⌃⌥7/8/9; ⌃⌥L за замовчуванням
+            cur.hotkeyTranslit = true; cur.hotkeyAmount = true; cur.hotkeyCase = true; cur.hotkeyConvert = true
+            let failed25 = HotkeyCenter.shared.apply(to: cur)
+            expect("25: ⌃⌥7/8/9 і ⌃⌥L зареєстровано", String(failed25.count) + "|" + String(cur.ownHotkeyCodes.count) + "|" + String(HotkeyCenter.shared.registeredKey(.fixLayout) ?? 0), "0|4|76")
+            func hk(_ key: CGKeyCode) { // ⌃⌥+клавіша «як з клавіатури»
+                func post(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, flagsChanged: Bool = false) {
+                    requireActive()
+                    let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: down)
+                    if flagsChanged { e?.type = .flagsChanged }
+                    e?.flags = flags; e?.post(tap: .cghidEventTap); pump(0.02)
+                }
+                post(0x3B, down: true, flags: .maskControl, flagsChanged: true)
+                post(0x3A, down: true, flags: [.maskControl, .maskAlternate], flagsChanged: true)
+                post(key, down: true, flags: [.maskControl, .maskAlternate]); post(key, down: false, flags: [.maskControl, .maskAlternate])
+                post(0x3A, down: false, flags: .maskControl, flagsChanged: true)
+                post(0x3B, down: false, flags: [], flagsChanged: true)
+                pump(0.9)
+            }
+            @discardableResult
+            func word(_ name: String, _ expectFixed: Bool, key: CGKeyCode = 37) -> Bool {
+                freshOn(cur, us); type("ghbdsn"); pump(0.1)
+                guard precondition(name, text: "ghbdsn", layout: us) else { return false }
+                hk(key)
+                if expectFixed { expect(name, tv.string, "привіт", layout: ua) } else { expect(name, tv.string.contains("привіт") ? "fixed" : "not-fixed", "not-fixed") }
+                return true
+            }
+            let wordOK = word("25: ⌃⌥L виправляє набране слово", true)
+            if wordOK && tv.string == "привіт" { hk(37); expect("25: повторний ⌃⌥L повертає слово назад", tv.string, "ghbdsn", layout: us) }
+            else { skip("25: повторний ⌃⌥L повертає слово назад") }
+            // виділене за відсутності слова
+            freshOn(cur, us); tv.string = "ghbdsn"; win.makeFirstResponder(tv); tv.setSelectedRange(NSRange(location: 0, length: 6)); pump(0.2)
+            if precondition("25: ⌃⌥L виправляє виділений текст за відсутності слова", text: "ghbdsn", layout: us, selected: true) {
+                let s25 = selCalls25
+                hk(37)
+                awaitSelection(tools25, started: { selCalls25 > s25 })
+                expect("25: ⌃⌥L виправляє виділений текст за відсутності слова", tv.string, "привіт", layout: ua)
+            }
+            // п'ять послідовних циклів: слово чергується
+            freshOn(cur, us); type("ghbdsn"); pump(0.1)
+            if precondition("25: п'ять послідовних ⌃⌥L чергують слово", text: "ghbdsn", layout: us) {
+                var cycles: [String] = []
+                for _ in 0..<5 { hk(37); cycles.append(tv.string) }
+                expect("25: п'ять послідовних ⌃⌥L чергують слово", cycles.joined(separator: "|"), "привіт|ghbdsn|привіт|ghbdsn|привіт")
+            }
+            // набране слово не псується: після ⌃⌥L можна продовжити друк
+            freshOn(cur, us); type("ghbd"); pump(0.1)
+            if precondition("25: після ⌃⌥L друк продовжується без втрат", text: "ghbd", layout: us) {
+                hk(37); type("sn"); pump(0.3) // після виправлення розкладка UA: ті самі клавіші `s`,`n` дають «ів» — слово «привіт»
+                expect("25: після ⌃⌥L друк продовжується без втрат (у новій розкладці)", tv.string.replacingOccurrences(of: "\u{00AC}", with: ""), "привіт", layout: ua)
+            }
+            // вимкнений перемикач знімає реєстрацію: натискання доходить до вікна, слово не виправляється
+            cur.hotkeyConvert = false; HotkeyCenter.shared.apply(to: cur)
+            expect("25: вимкнена ⌃⌥L знята з реєстрації", String(HotkeyCenter.shared.registeredKey(.fixLayout) ?? 0) + "|" + String(cur.ownHotkeyCodes.count), "0|3")
+            word("25: вимкнена ⌃⌥L слова не виправляє", false)
+            cur.hotkeyConvert = true; HotkeyCenter.shared.apply(to: cur)
+            word("25: повторно ввімкнена ⌃⌥L знову виправляє слово без перезапуску", true)
+            // зміна літери: нова працює, стара — ні; невдала зміна (дубль ⌃⌥7) лишає робочу
+            cur.toolKeys.set(.fixLayout, 75); HotkeyCenter.shared.apply(to: cur) // K
+            expect("25: літеру змінено на K", String(HotkeyCenter.shared.registeredKey(.fixLayout) ?? 0), "75")
+            word("25: ⌃⌥K після зміни літери виправляє слово", true, key: 40)
+            word("25: стара ⌃⌥L після зміни літери не діє", false)
+            cur.toolKeys.set(.fixLayout, 55) // уже зайнята ⌃⌥7 (транслітерація)
+            let dup = HotkeyCenter.shared.apply(to: cur)
+            expect("25: дубль літери відхилено, попередня ⌃⌥K лишилась робочою", String(dup.count) + "|" + String(HotkeyCenter.shared.registeredKey(.fixLayout) ?? 0), "1|75")
+            expect("25: меню показує фактично зареєстровану літеру (K), а не налаштовану (7)", HotkeyCenter.shared.shownLabel(.fixLayout, in: cur) + "|" + cur.toolKeys.label(.fixLayout), "K|7")
+            cur.toolKeys.set(.fixLayout, 76); HotkeyCenter.shared.apply(to: cur)
+            expect("25: після повернення ⌃⌥L меню й реєстрація збігаються", HotkeyCenter.shared.shownLabel(.fixLayout, in: cur) + "|" + String(HotkeyCenter.shared.registeredKey(.fixLayout) ?? 0), "L|76")
+            // пауза знімає реєстрацію; програма-виняток: хоткей перехоплено, але слово не чіпаємо
+            cur.paused = true; HotkeyCenter.shared.apply(to: cur)
+            expect("25: на паузі ⌃⌥L знято з реєстрації", String(HotkeyCenter.shared.registeredKey(.fixLayout) ?? 0) + "|" + String(cur.ownHotkeyCodes.count), "0|0")
+            cur.paused = false; HotkeyCenter.shared.apply(to: cur)
+            cur.excluded = ExcludedApps(); cur.excluded.set(exApp, excluded: true); fakeFront = exApp
+            word("25: програма-виняток: ⌃⌥L слова не чіпає", false)
+            cur.excluded = ExcludedApps(); fakeFront = okApp
+            let rawFlags25 = CGEventSource.flagsState(.combinedSessionState).rawValue
+            print("діагностика: прапорці модифікаторів після секції 25 = 0x\(String(rawFlags25, radix: 16))")
+            let held25: CGEventFlags = [.maskControl, .maskShift, .maskAlternate, .maskCommand]
+            expect("25: після тесту модифікатори (Ctrl/Shift/Option/Command) не залишились затиснутими", String(CGEventFlags(rawValue: rawFlags25).intersection(held25).rawValue), "0")
+            HotkeyCenter.shared.unregisterAll(); cur.ownHotkeyCodes = []; HotkeyCenter.shared.handler = nil; cur.onManualSelection = nil
+            cur.doubleShift = true; cur.doubleCtrl = true; cur.earlySwitch = true; cur.autoMode = true
+        }
         cur.paused = true; cur.resetAll()
         ud.removePersistentDomain(forName: suite)
         try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist"))
@@ -1114,8 +1248,9 @@ func runE2E(_ m: Monitor) {
         print("tap бачив keyDown: \(m.seen)")
         print("статистика: авто=\(m.stats.auto) ручних=\(m.stats.manual) пропущено-secure=\(m.stats.skippedSecure)")
         if let o = orig { layouts.select(o) }
-        print(fails == 0 ? "E2E: усе пройшло" : "E2E: провалів \(fails)")
+        if skipped > 0 { print("E2E: пропущено перевірок через невиконані передумови: \(skipped) (не зараховано як PASS)") }
+        print(fails == 0 && skipped == 0 ? "E2E: усе пройшло" : "E2E: провалів \(fails), пропущено \(skipped)")
         try? FileManager.default.removeItem(at: e2eData) // тимчасові списки тесту
-        exit(fails == 0 ? 0 : 1)
+        exit(fails == 0 && skipped == 0 ? 0 : 1)
     }
 }
