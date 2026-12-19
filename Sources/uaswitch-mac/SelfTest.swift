@@ -1238,9 +1238,10 @@ func runSelfTest() -> Bool {
                 // після виправлення виділеного слово скинуто: подвійний Shift вдруге знову читає виділене (не старе слово)
                 let (m2, io2, t2) = make(.text("ghbdsn")); m2.onManualSelection = { t2.run(.fixLayout, viaMenu: false) }
                 m2.primeWord(codes: ghbdsn, layout: en); _ = m2.cycleWordCase()
+                var tick2 = 0.0; m2.clock = { tick2 } // після 1500 мс послідовне виправлення (M5.6) не діє: наступний виклик — знову виділене
                 switched = []; t2.run(.fixLayout, viaMenu: false)
-                m2.manualConvert()
-                check("ручне виправлення: після заміни виділеного стан слова скинуто, наступний виклик — знову виділене", io2.writes.count == 2 && switched == [true, true])
+                tick2 = 5.0; m2.manualConvert()
+                check("ручне виправлення: після заміни виділеного стан слова скинуто, наступний виклик (поза 1500 мс) — знову виділене", io2.writes.count == 2 && switched == [true, true])
             }
         }
         // ж) літери гарячих клавіш і налаштування
@@ -1299,6 +1300,169 @@ func runSelfTest() -> Bool {
             check("буфер: порожній буфер відновлюється порожнім", (pb.pasteboardItems ?? []).isEmpty)
         }
         check("буфер: копіювання цілого рядка без виділення (VS Code) розпізнається", SystemSelectionIO.isWholeLineCopy("рядок\n") && !SystemSelectionIO.isWholeLineCopy("рядок") && !SystemSelectionIO.isWholeLineCopy("а\nб\n") && !SystemSelectionIO.isWholeLineCopy("\n\n"))
+    }
+    // 18. Послідовне виправлення ліворуч (M5.6, ExtendBackward): підробне текстове поле, жодного вводу й системних викликів
+    do {
+        final class FieldIO: SelectionIO {
+            var text: NSString, sel: NSRange
+            var pid: pid_t = 100, win: pid_t = 1, field: pid_t = 2
+            var ax = true, misselect = false, writeOK = true, holdSelect = false
+            var writes: [(String, String)] = [], collapses = 0, aborts = 0, extendCalls = 0
+            init(_ t: String, selecting s: String) { text = t as NSString; sel = text.range(of: s, options: .backwards) }
+            func focus() -> SelectionFocus? { SelectionFocus(pid: pid, el: AXUIElementCreateApplication(field), win: AXUIElementCreateApplication(win)) }
+            func read(_ done: @escaping (SelectionRead) -> Void) { done(sel.length == 0 ? .empty : .text(text.substring(with: sel))) }
+            func write(_ t: String, original: String, _ done: @escaping (Bool) -> Void) {
+                writes.append((original, t))
+                guard writeOK, sel.length > 0, text.substring(with: sel) == original else { done(false); return }
+                text = text.replacingCharacters(in: sel, with: t) as NSString; sel = NSRange(location: sel.location + (t as NSString).length, length: 0); done(true)
+            }
+            func abort() { aborts += 1 }
+            func caretPosition() -> Int? { ax && sel.length == 0 ? sel.location : nil }
+            func extendLeft(tail: String, caret: Int?, _ done: @escaping (ExtendRead) -> Void) {
+                extendCalls += 1
+                if ax, let c = caret {
+                    if sel.length > 0 { done(.notCollapsed); return }
+                    let tl = (tail as NSString).length
+                    guard sel.location == c, c >= tl, text.substring(with: NSRange(location: c - tl, length: tl)) == tail else { done(.failed); return }
+                    let s = SystemSelectionIO.wordStart(before: c - tl, in: text)
+                    guard s < c - tl else { done(.failed); return }
+                    sel = NSRange(location: s, length: c - s); done(.text(text.substring(with: sel))); return
+                }
+                guard caret == nil, sel.length == 0 else { done(.failed); return }
+                if misselect { collapses += 1; done(.failed); return } // як справжній: не те виділення → зняти й відмовитись
+                let c = sel.location, tl = (tail as NSString).length
+                guard c >= tl else { done(.failed); return }
+                let s = SystemSelectionIO.wordStart(before: c - tl, in: text)
+                guard s < c - tl else { collapses += 1; done(.failed); return }
+                sel = NSRange(location: s, length: c - s); done(.text(text.substring(with: sel)))
+            }
+            func collapseSelection(caret: Int?) { collapses += 1; sel = NSRange(location: sel.location + sel.length, length: 0) }
+        }
+        /// Обгортка: після успішного виділення виконує дію (імітує зміну фокуса між виділенням і записом)
+        final class WrapIO: SelectionIO {
+            let inner: FieldIO, afterSelect: () -> Void
+            init(_ i: FieldIO, _ a: @escaping () -> Void) { inner = i; afterSelect = a }
+            func focus() -> SelectionFocus? { inner.focus() }
+            func read(_ d: @escaping (SelectionRead) -> Void) { inner.read(d) }
+            func write(_ t: String, original: String, _ d: @escaping (Bool) -> Void) { inner.write(t, original: original, d) }
+            func abort() { inner.abort() }
+            func caretPosition() -> Int? { inner.caretPosition() }
+            func extendLeft(tail: String, caret: Int?, _ d: @escaping (ExtendRead) -> Void) { inner.extendLeft(tail: tail, caret: caret) { [self] r in afterSelect(); d(r) } }
+            func collapseSelection(caret: Int?) { inner.collapseSelection(caret: caret) }
+        }
+        var now = 10.0, front: String? = "com.example.allowed", secure = false
+        var switched: [Bool] = []
+        func conv(_ s: String) -> String { layouts.convertDirected(s).text }
+        func make(_ text: String, _ select: String) -> (Monitor, FieldIO, SelectionTools) {
+            front = "com.example.allowed"; secure = false; switched = []; now = 10.0
+            let m = fresh(); m.frontBundleID = { front }; m.excluded = ExcludedApps(["com.example.excluded"]); m.clock = { now }
+            let io = FieldIO(text, selecting: select)
+            let t = SelectionTools(monitor: m, io: io); t.isSecure = { secure }; t.switchLayout = { switched.append($0); return true }
+            return (m, io, t)
+        }
+        @discardableResult func go(_ t: SelectionTools, menu: Bool = false) -> Outcome? { var o: Outcome?; t.run(.fixLayout, viaMenu: menu) { o = $0 }; return o }
+        func keyEv(_ code: CGKeyCode, _ flags: CGEventFlags = []) -> CGEvent { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = flags; return e }
+        let full = "ghbdsn vbh ntrcn", want = conv("ghbdsn") + " " + conv("vbh") + " " + conv("ntrcn")
+        // а) послідовність із трьох слів
+        do {
+            let (_, io, t) = make(full, "ntrcn")
+            let o1 = go(t)
+            check("M5.6: перше виправлення виділеного — як раніше (done, одне слово, розкладка перемкнута)", o1 == .done && io.text as String == "ghbdsn vbh " + conv("ntrcn") && switched == [true] && t.extend?.tail == conv("ntrcn"))
+            now = 10.4; let o2 = go(t)
+            check("M5.6: другий тригер розширює на одне слово ліворуч", o2 == .extended && io.text as String == "ghbdsn " + conv("vbh") + " " + conv("ntrcn"))
+            check("M5.6: у запис пішла лише нова частина; виправлений хвіст не конвертувався вдруге", io.writes.count == 2 && io.writes[1].0 == "vbh " + conv("ntrcn") && io.writes[1].1 == conv("vbh") + " " + conv("ntrcn"))
+            check("M5.6: розкладку при розширенні не перемикаємо вдруге", switched == [true])
+            now = 10.9; let o3 = go(t)
+            check("M5.6: третій тригер продовжує розширення, текст виправлено цілком", o3 == .extended && io.text as String == want && io.writes.count == 3)
+            now = 11.2; let o4 = go(t)
+            check("M5.6: ліворуч слів немає — зупинка без запису, виділення знято, стан очищено", o4 == .blocked("виділення зсунулося не так, як очікували") && io.text as String == want && io.writes.count == 3 && t.extend == nil && io.sel.length == 0)
+            now = 11.3; let o5 = go(t)
+            check("M5.6: після зупинки наступний тригер — звичайний (немає виділення → noSelection), текст не чіпаємо", o5 == .noSelection && io.text as String == want && io.writes.count == 3)
+        }
+        // б) межі 1500 мс (від завершення попереднього виправлення; ціле число мс, нестрого, як у Windows)
+        for (dt, ok, label) in [(1.499, true, "1499"), (1.5, true, "1500"), (1.501, false, "1501"), (3.0, false, "3000")] {
+            let (_, io, t) = make(full, "ntrcn"); go(t); now = 10.0 + dt
+            let o = go(t)
+            check("M5.6: межа \(label) мс — \(ok ? "розширює" : "не розширює")", ok ? (o == .extended && io.writes.count == 2) : (o == .noSelection && io.writes.count == 1 && t.extend == nil))
+        }
+        do { let (_, io, t) = make(full, "ntrcn"); go(t); now = 9.0
+            check("M5.6: годинник ішов назад — розширення не виконується", go(t) == .noSelection && io.writes.count == 1) }
+        // в) зміна фокуса, вікна, поля, програми
+        for (what, change) in [("програма (pid)", { (io: FieldIO) in io.pid = 200 }), ("вікно", { io in io.win = 7 }), ("текстове поле", { io in io.field = 9 })] as [(String, (FieldIO) -> Void)] {
+            let (_, io, t) = make(full, "ntrcn"); go(t); change(io); now = 10.2
+            check("M5.6: змінилось \(what) — розширення не виконується, текст не чіпаємо", go(t) == .noSelection && io.text as String == "ghbdsn vbh " + conv("ntrcn") && io.writes.count == 1 && io.extendCalls == 0 && t.extend == nil)
+        }
+        do { let (_, io, t) = make(full, "ntrcn"); go(t); front = "com.example.other"; now = 10.2
+            check("M5.6: змінилась активна програма (bundle id) — розширення не виконується", go(t) == .noSelection && io.extendCalls == 0) }
+        // г) зміна тексту в полі
+        do { let (_, io, t) = make(full, "ntrcn"); go(t)
+            io.text = "ghbdsn vbh інше" as NSString; io.sel = NSRange(location: io.text.length, length: 0); now = 10.2
+            let o = go(t)
+            check("M5.6: хвіст у полі змінився — зупинка без запису, текст незмінний", o == .blocked("виділення зсунулося не так, як очікували") && io.text as String == "ghbdsn vbh інше" && io.writes.count == 1 && t.extend == nil) }
+        do { let (_, io, t) = make(full, "ntrcn"); go(t); io.sel = NSRange(location: 3, length: 0); now = 10.2
+            check("M5.6: каретка не там, де очікували — зупинка без запису", go(t) == .blocked("виділення зсунулося не так, як очікували") && io.writes.count == 1 && io.text as String == "ghbdsn vbh " + conv("ntrcn")) }
+        do { let (_, io, t) = make(full, "ntrcn"); go(t); io.sel = NSRange(location: 0, length: 6); now = 10.2
+            let o = go(t)
+            check("M5.6: людина виділила своє — це звичайне виправлення виділеного, а не розширення", o == .done && io.text as String == conv("ghbdsn") + " vbh " + conv("ntrcn")) }
+        // д) нове натискання, клік, пауза, виняток, Secure Input
+        do { let (m, io, t) = make(full, "ntrcn"); go(t); m.handle(.keyDown, keyEv(0)); now = 10.2
+            check("M5.6: нове натискання клавіші обриває послідовність", go(t) == .noSelection && io.extendCalls == 0 && io.writes.count == 1) }
+        do { let (m, io, t) = make(full, "ntrcn"); go(t); m.handle(.leftMouseDown, CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left)!); now = 10.2
+            check("M5.6: клік мишею обриває послідовність", go(t) == .noSelection && io.extendCalls == 0) }
+        do { let (m, io, t) = make(full, "ntrcn"); m.ownHotkeyCodes = [37]; go(t); m.handle(.keyDown, keyEv(37, [.maskControl, .maskAlternate])); now = 10.2
+            check("M5.6: сама гаряча клавіша ⌃⌥L послідовність не обриває", go(t) == .extended && io.writes.count == 2) }
+        do { let (m, io, t) = make(full, "ntrcn"); go(t); m.paused = true; now = 10.2
+            check("M5.6: пауза — розширення блоковано, стан очищено", go(t) == .blocked("пауза") && io.extendCalls == 0 && t.extend == nil); m.paused = false
+            check("M5.6: після паузи розширення не відновлюється", go(t) == .noSelection) }
+        do { let (_, io, t) = make(full, "ntrcn"); go(t); front = "com.example.excluded"; now = 10.2
+            check("M5.6: програма-виняток — розширення блоковано", go(t) == .blocked("програма-виняток") && io.extendCalls == 0 && t.extend == nil) }
+        do { let (_, io, t) = make(full, "ntrcn"); go(t); secure = true; now = 10.2
+            check("M5.6: Secure Input / поле пароля — розширення блоковано", go(t) == .blocked("поле пароля") && io.extendCalls == 0 && t.extend == nil) }
+        do { let (m, io, t) = make(full, "ntrcn"); go(t); now = 10.2
+            let o = { var o: Outcome?; t.run(.fixLayout, viaMenu: true) { o = $0 }; return o }()
+            _ = m
+            check("M5.6: запуск з меню не розширює (меню — окремий виклик, не повтор)", o == .noSelection && io.extendCalls == 0) }
+        do { let (_, io, t) = make(full, "ntrcn"); go(t); now = 10.2
+            var o: Outcome?; t.run(.translit, viaMenu: true) { o = $0 }
+            check("M5.6: інший інструмент скидає послідовність", t.extend == nil && o != nil && io.extendCalls == 0) }
+        // е) захисні сценарії
+        do { let (_, io, t) = make(full, "ntrcn"); go(t); io.writeOK = false; now = 10.2
+            check("M5.6: невдалий запис при розширенні → failed, стан очищено, текст незмінний", go(t) == .failed && t.extend == nil && io.text as String == "ghbdsn vbh " + conv("ntrcn")) }
+        do { // вже правильний текст зліва (напрямок протилежний) не псуємо
+            let (_, io, t) = make("привіт ntrcn", "ntrcn"); go(t); now = 10.2
+            let o = go(t)
+            check("M5.6: ліворуч уже кирилиця — не конвертуємо у зворотний бік, зупинка, виділення знято", o == .unchanged && io.text as String == "привіт " + conv("ntrcn") && io.writes.count == 1 && io.sel.length == 0 && t.extend == nil) }
+        do { let (_, io, t) = make("123 ntrcn", "ntrcn"); go(t); now = 10.2
+            check("M5.6: ліворуч лише цифри (без змін) — зупинка без запису", go(t) == .unchanged && io.writes.count == 1 && t.extend == nil && io.sel.length == 0) }
+        do { // тримається пауза/зміна фокуса під час виділення
+            let (_, io, t) = make(full, "ntrcn"); go(t); now = 10.2
+            let orig = io.text as String
+            // фокус змінюється після виділення, до запису: запис не виконується
+            final class Hop: @unchecked Sendable { var fire: (() -> Void)? }
+            let hop = Hop(); hop.fire = { io.pid = 300 }
+            let wrapped = WrapIO(io) { hop.fire?() }
+            t.io = wrapped
+            check("M5.6: фокус змінився між виділенням і записом — запису немає, виділення знято", go(t) == .blocked("умови змінились") && io.text as String == orig && io.writes.count == 1 && io.collapses == 1)
+        }
+        // є) резервний шлях (немає AX-діапазону): перевірка виділення, знімання при невідповідності
+        do { let (_, io, t) = make(full, "ntrcn"); io.ax = false; go(t)
+            check("M5.6: без AX стан без каретки (резервний шлях)", t.extend != nil && t.extend?.caret == nil); now = 10.2
+            check("M5.6: резервний шлях (Option+Shift+Left) розширює, коли виділення перевірено", go(t) == .extended && io.text as String == "ghbdsn " + conv("vbh") + " " + conv("ntrcn")) }
+        do { let (_, io, t) = make(full, "ntrcn"); io.ax = false; go(t); io.misselect = true; now = 10.2
+            let o = go(t)
+            check("M5.6: резервний шлях: невдале виділення — відмова, виділення знято, текст і буфер не змінено", o == .blocked("виділення зсунулося не так, як очікували") && io.text as String == "ghbdsn vbh " + conv("ntrcn") && io.collapses == 1 && io.writes.count == 1 && io.aborts >= 1 && t.extend == nil) }
+        // ж) регресія ручних тригерів: слово має пріоритет; без слова — виділене, потім розширення
+        do { let (m, io, t) = make(full, "ntrcn")
+            var words = 0; m.dryRun = { _, _ in words += 1 }
+            m.onManualSelection = { t.run(.fixLayout, viaMenu: false) }
+            m.manualConvert()
+            check("M5.6: manualConvert без слова → виправлення виділеного (спільний шлях Shift/Ctrl/⌃⌥L)", io.text as String == "ghbdsn vbh " + conv("ntrcn") && t.extend != nil)
+            now = 10.3; m.manualConvert()
+            check("M5.6: повторний manualConvert у межах 1500 мс → розширення", io.text as String == "ghbdsn " + conv("vbh") + " " + conv("ntrcn")) }
+        do { let (m, _, t) = make(full, "ntrcn"); var sel = 0
+            m.onManualSelection = { sel += 1; t.run(.fixLayout, viaMenu: false) }
+            m.paused = true; m.manualConvert()
+            check("M5.6: пауза — manualConvert нічого не запускає", sel == 0 && t.extend == nil) }
     }
     print("\(total - fail)/\(total) пройдено")
     return fail == 0

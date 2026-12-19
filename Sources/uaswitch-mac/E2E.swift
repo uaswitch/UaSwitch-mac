@@ -243,8 +243,10 @@ func runE2E(_ m: Monitor) {
         if ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "fast" { runFast(); return }
         // `UASWITCH_E2E_ONLY=section24`: лише секція 24 (подвійний Ctrl) з тією самою ініціалізацією (ізольований домен налаштувань, restart, підміна активної програми).
         let only25 = ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "section25"
-        let only24 = ["section24", "section25", "ctrlprobe"].contains(ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] ?? "")
-        if only24 { print("e2e: ізольований запуск секції 24") }
+        // `UASWITCH_E2E_ONLY=section26`: лише секція 26 (послідовне виправлення, M5.6); секції 24 і 25 у цьому режимі не виконуються.
+        let only26 = ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "section26"
+        let only24 = ["section24", "section25", "section26", "ctrlprobe"].contains(ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] ?? "")
+        if only24 { print(only26 ? "e2e: ізольований запуск секції 26" : "e2e: ізольований запуск секції 24") }
         if !only24 {
         // 1. Автоматичне UA: ghbdsn␣ у US → привіт␣, розкладка → UA
         fresh(us); type("ghbdsn "); pump(0.5)
@@ -1052,7 +1054,7 @@ func runE2E(_ m: Monitor) {
         }
         } // кінець секцій 19–23 (пропускаються в ізольованому запуску)
         // 24. Подвійний Ctrl (M5.4): той самий manualConvert, що й подвійний Shift; стани Shift і Ctrl незалежні.
-        if !only25 {
+        if !only25 && !only26 {
             fakeFront = okApp; cur.paused = false; useFake(cur)
             cur.earlySwitch = false; cur.autoMode = false // слово без пробілу, лише ручне виправлення
             // Діагностика (лише в E2E): trace Monitor, незалежний пасивний tap для flagsChanged, лічильники ручних дій (наявні `stats.manual`, `onCorrected`).
@@ -1152,7 +1154,7 @@ func runE2E(_ m: Monitor) {
         }
         // 25. Гаряча клавіша ручного виправлення ⌃⌥L (M5.5): справжній Carbon-хоткей, той самий manualConvert (слово → повтор назад → виділене).
         // Ізольований домен налаштувань; справжні налаштування не чіпаємо. Перед запуском закрийте справжній UaSwitch (він займає ⌃⌥L).
-        do {
+        if !only26 {
             fakeFront = okApp; cur.paused = false; useFake(cur)
             cur.earlySwitch = false; cur.autoMode = false // слово без пробілу, лише ручне виправлення
             cur.doubleShift = false; cur.doubleCtrl = false // перевіряємо саме гарячу клавішу
@@ -1239,6 +1241,159 @@ func runE2E(_ m: Monitor) {
             let held25: CGEventFlags = [.maskControl, .maskShift, .maskAlternate, .maskCommand]
             expect("25: після тесту модифікатори (Ctrl/Shift/Option/Command) не залишились затиснутими", String(CGEventFlags(rawValue: rawFlags25).intersection(held25).rawValue), "0")
             HotkeyCenter.shared.unregisterAll(); cur.ownHotkeyCodes = []; HotkeyCenter.shared.handler = nil; cur.onManualSelection = nil
+            cur.doubleShift = true; cur.doubleCtrl = true; cur.earlySwitch = true; cur.autoMode = true
+        }
+        // 26. Послідовне виправлення ліворуч (M5.6, ExtendBackward): справжні AX і буфер обміну, власне вікно тесту.
+        // Окремий запуск: `UASWITCH_E2E_ONLY=section26` (секції 1–25 не виконуються; ізольований домен налаштувань, restart, підміна активної програми).
+        // Тригер — `Monitor.manualConvert()` (той самий шлях, що в подвійних Shift/Ctrl і ⌃⌥L); глобальні гарячі клавіші не реєструємо.
+        if !only24 || only26 {
+            fakeFront = okApp; cur.paused = false; useFake(cur)
+            cur.earlySwitch = false; cur.autoMode = false; cur.doubleShift = false; cur.doubleCtrl = false
+            let userClipboard26 = PasteboardBackup(.general) // буфер людини відновимо наприкінці секції
+            // Для ⌘C/⌘V (резервний шлях) потрібне головне меню з Edit; у секції 21 воно створюється, а в окремому запуску — ні
+            let mainMenu26 = NSMenu(), appItem26 = NSMenuItem(), editItem26 = NSMenuItem()
+            mainMenu26.addItem(appItem26); mainMenu26.addItem(editItem26)
+            let edit26 = NSMenu(title: "Edit")
+            edit26.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+            edit26.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+            edit26.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+            edit26.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+            editItem26.submenu = edit26; NSApp.mainMenu = mainMenu26
+            let io26 = SystemSelectionIO(); io26.trace = { print("діагностика 26: \($0)") }
+            let tools26 = SelectionTools(monitor: cur, io: io26)
+            var last26: Outcome?, calls26 = 0
+            cur.onManualSelection = { calls26 += 1; tools26.run(.fixLayout, viaMenu: false) { last26 = $0 } }
+            func o26(_ o: Outcome?) -> String { o.map { "\($0)" } ?? "nil" }
+            /// Ручний тригер і очікування завершення (запуск ≤ 1,5 с, виконання ≤ 6 с).
+            func trigger26() -> Outcome? {
+                last26 = nil; let n = calls26
+                cur.manualConvert()
+                let e = Date().addingTimeInterval(7); while (calls26 == n || last26 == nil), Date() < e { pump(0.01) }
+                return last26
+            }
+            /// Тригер на паузі: чи дійшов виклик до `SelectionTools` (очікуємо, що ні)
+            func trigger26Raw() -> Bool { let n = calls26; cur.manualConvert(); pump(0.3); return calls26 != n }
+            func clip26(_ sv: String) -> String { (NSPasteboard.general.string(forType: .string) ?? "") == sv ? "clip-ok" : "clip-changed" }
+            func sent26() -> String { let sv = "sentinel26-\(ProcessInfo.processInfo.processIdentifier)"; NSPasteboard.general.clearContents(); NSPasteboard.general.setString(sv, forType: .string); return sv }
+            /// Початок: текст у полі, виділено `sub` (останнє входження), розкладка EN, фокус у полі. Інакше FAIL+SKIP, без каскаду.
+            func setup26(_ name: String, _ text: String, select sub: String) -> Bool {
+                freshOn(cur, us); tv.string = text; win.makeFirstResponder(tv)
+                let r = (text as NSString).range(of: sub, options: .backwards); tv.setSelectedRange(r); pump(0.2)
+                var bad: [String] = []
+                if tv.string != text { bad.append("у полі «\(tv.string)»") }
+                if layouts.current()?.id != us.id { bad.append("розкладка не EN") }
+                let fr = win.firstResponder
+                if !(NSApp.isActive && win.isKeyWindow && (fr === tv || (fr as? NSView).map { $0.isDescendant(of: tv) } == true)) { bad.append("фокус не в полі") }
+                if tv.selectedRange() != r { bad.append("виділення не те") }
+                if tools26.busy { bad.append("SelectionTools зайнято") }
+                if bad.isEmpty { return true }
+                fails += 1; print("FAIL передумова «\(name)» не виконана: \(bad.joined(separator: "; "))"); skip(name); settleField(); return false
+            }
+            let full26 = "ghbdsn vbh ntrcn"
+            let t1 = "ghbdsn vbh " + layouts.convertText("ntrcn"), t2 = "ghbdsn " + layouts.convertText("vbh") + " " + layouts.convertText("ntrcn")
+            let t3 = layouts.convertText("ghbdsn") + " " + layouts.convertText("vbh") + " " + layouts.convertText("ntrcn")
+            // 26.1 AX: три слова послідовно; хвіст не конвертується вдруге; розкладка лишається UA; буфер не чіпали
+            io26.useAX = true
+            let s1 = sent26()
+            if setup26("26.1 послідовне виправлення", full26, select: "ntrcn") {
+                expect("26.1: перший тригер виправляє виділене слово", o26(trigger26()) + "|" + tv.string, "done|" + t1, layout: ua)
+                expect("26.1: другий тригер розширює на слово ліворуч", o26(trigger26()) + "|" + tv.string, "extended|" + t2, layout: ua)
+                expect("26.1: третій тригер продовжує; виправлений текст не конвертовано повторно", o26(trigger26()) + "|" + tv.string, "extended|" + t3, layout: ua)
+                expect("26.1: ліворуч слів немає — зупинка, текст і виділення цілі", o26(trigger26()) + "|" + tv.string + "|" + String(tv.selectedRange().length), "blocked(\"виділення зсунулося не так, як очікували\")|" + t3 + "|0", layout: ua)
+                expect("26.1: шлях — Accessibility, буфер обміну не чіпали", io26.lastReadPath + "|" + clip26(s1), "ax|clip-ok")
+            }
+            // 26.2 межа часу: через 1,6 с розширення немає (звичайний тригер: нічого не виділено)
+            if setup26("26.2 перевищення 1500 мс", full26, select: "ntrcn") {
+                _ = trigger26(); pump(1.6)
+                expect("26.2: через 1,6 с тригер не розширює, текст не змінено", o26(trigger26()) + "|" + tv.string, "noSelection|" + t1, layout: ua)
+            }
+            // 26.3 нове натискання клавіші обриває послідовність
+            if setup26("26.3 набір тексту обриває", full26, select: "ntrcn") {
+                _ = trigger26(); type("x"); key(51); pump(0.15) // символ і Backspace: текст той самий, слова немає, але ввід був
+                expect("26.3: після набору тригер не розширює і нічого не видаляє", o26(trigger26()) + "|" + tv.string, "noSelection|" + t1, layout: ua)
+            }
+            // 26.4 зміна фокуса на інше поле
+            if setup26("26.4 зміна поля", full26, select: "ntrcn") {
+                _ = trigger26(); win.makeFirstResponder(tv2); pump(0.15)
+                expect("26.4: інше поле — розширення не виконується, обидва поля цілі", o26(trigger26()) + "|" + tv.string + "|" + tv2.string, "noSelection|" + t1 + "|", layout: ua)
+            }
+            // 26.5 текст у полі змінили (не клавішами): очікуваний хвіст зник
+            if setup26("26.5 зміна тексту", full26, select: "ntrcn") {
+                _ = trigger26(); tv.string = "ghbdsn vbh інше"; tv.setSelectedRange(NSRange(location: (tv.string as NSString).length, length: 0)); pump(0.2)
+                expect("26.5: хвіст змінився — зупинка без змін тексту", o26(trigger26()) + "|" + tv.string, "blocked(\"виділення зсунулося не так, як очікували\")|ghbdsn vbh інше", layout: ua)
+            }
+            // 26.6 пауза між тригерами
+            if setup26("26.6 пауза", full26, select: "ntrcn") {
+                _ = trigger26(); cur.paused = true
+                expect("26.6: на паузі ручний тригер нічого не запускає", String(trigger26Raw()) + "|" + tv.string, "false|" + t1, layout: ua)
+                var po: Outcome?; tools26.run(.fixLayout, viaMenu: false) { po = $0 } // сам інструмент на паузі: блок і скидання стану
+                expect("26.6: пауза — розширення блоковано, стан очищено, текст не змінено", o26(po) + "|" + String(tools26.extend == nil) + "|" + tv.string, "blocked(\"пауза\")|true|" + t1, layout: ua)
+                cur.paused = false
+            }
+            // 26.7 шлях через буфер (Option+Shift+Left як резервний): перевірка виділення копіюванням, буфер відновлено
+            io26.useAX = false
+            let s7 = sent26()
+            if setup26("26.7 резервний шлях", full26, select: "ntrcn") {
+                expect("26.7: перший тригер (буфер) виправляє виділене", o26(trigger26()) + "|" + tv.string, "done|" + t1, layout: ua)
+                expect("26.7: другий тригер — Option+Shift+Left, виділення перевірено, розширено", o26(trigger26()) + "|" + tv.string, "extended|" + t2, layout: ua)
+                expect("26.7: шлях — буфер обміну; буфер людини відновлено", io26.lastReadPath + "/" + io26.lastWritePath + "|" + clip26(s7), "pasteboard/pasteboard|clip-ok")
+            }
+            io26.useAX = true
+            // 26.8 регресія: слово, набране щойно, має пріоритет і не потрапляє в розширення; повторний тригер повертає назад
+            freshOn(cur, us); type("ghbdsn"); pump(0.1)
+            if precondition("26.8 слово має пріоритет", text: "ghbdsn", layout: us) {
+                let c0 = calls26
+                cur.manualConvert(); pump(0.6)
+                expect("26.8: ручне виправлення слова (без виділеного), розширення не втручається", tv.string + "|" + String(calls26 == c0), "привіт|true", layout: ua)
+                cur.manualConvert(); pump(0.6)
+                expect("26.8: повторне ручне виправлення повертає слово назад", tv.string, "ghbdsn", layout: us)
+            }
+            // 26.9 усі три ручні тригери: подвійний Shift, подвійний Ctrl, ⌃⌥L (Carbon) — послідовне виправлення трьох слів
+            HotkeyCenter.shared.handler = { tool in HotkeyCenter.perform(tool, monitor: cur, tools: tools26) }
+            cur.toolKeys = TextToolKeys(translit: 55, amount: 56, cycleCase: 57); cur.hotkeyTranslit = false; cur.hotkeyAmount = false; cur.hotkeyCase = false
+            cur.hotkeyConvert = true
+            expect("26.9: ⌃⌥L зареєстровано", String(HotkeyCenter.shared.apply(to: cur).count) + "|" + String(HotkeyCenter.shared.registeredKey(.fixLayout) ?? 0), "0|76")
+            func hk26(_ code: CGKeyCode) {
+                func post(_ c: CGKeyCode, down: Bool, flags: CGEventFlags, flagsChanged: Bool = false) {
+                    requireActive()
+                    let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: c, keyDown: down)
+                    if flagsChanged { e?.type = .flagsChanged }
+                    e?.flags = flags; e?.post(tap: .cghidEventTap); pump(0.02)
+                }
+                post(0x3B, down: true, flags: .maskControl, flagsChanged: true)
+                post(0x3A, down: true, flags: [.maskControl, .maskAlternate], flagsChanged: true)
+                post(code, down: true, flags: [.maskControl, .maskAlternate]); post(code, down: false, flags: [.maskControl, .maskAlternate])
+                post(0x3A, down: false, flags: .maskControl, flagsChanged: true)
+                post(0x3B, down: false, flags: [], flagsChanged: true)
+            }
+            for (kind, name) in [(0, "подвійний Shift"), (1, "подвійний Ctrl"), (2, "⌃⌥L")] {
+                cur.doubleShift = kind == 0; cur.doubleCtrl = kind == 1
+                func fire() -> Outcome? {
+                    pump(0.3) // пауза між парами: попередня дія завершена, пара тапів починається з чистого стану
+                    last26 = nil; let n = calls26
+                    switch kind { case 0: shiftTap(); shiftTap(); case 1: ctrlTap(); ctrlTap(); default: hk26(37) }
+                    let e = Date().addingTimeInterval(7); while (calls26 == n || last26 == nil), Date() < e { pump(0.01) }
+                    return last26
+                }
+                if setup26("26.9 \(name)", full26, select: "ntrcn") {
+                    let a = o26(fire()), b = o26(fire()), c = o26(fire())
+                    expect("26.9 \(name): три послідовні виправлення (слово, +слово, +слово)", a + "|" + b + "|" + c + "|" + tv.string, "done|extended|extended|" + t3, layout: ua)
+                }
+            }
+            cur.doubleShift = false; cur.doubleCtrl = false
+            HotkeyCenter.shared.unregisterAll(); cur.ownHotkeyCodes = []; HotkeyCenter.shared.handler = nil
+            userClipboard26.restore(to: .general)
+            pump(0.4) // запізнілі події модифікаторів
+            let rawFlags26 = CGEventSource.flagsState(.combinedSessionState).rawValue
+            let held26: CGEventFlags = [.maskControl, .maskShift, .maskAlternate, .maskCommand]
+            expect("26: після тесту модифікатори не залишились затиснутими", String(CGEventFlags(rawValue: rawFlags26).intersection(held26).rawValue), "0")
+            if !CGEventFlags(rawValue: rawFlags26).intersection(held26).isEmpty { // прибираємо власний залишок (загублене відпускання синтетичної клавіші), щоб не зіпсувати людині роботу
+                for (code, flag) in [(CGKeyCode(59), CGEventFlags.maskControl), (56, .maskShift), (58, .maskAlternate), (55, .maskCommand)] where CGEventFlags(rawValue: rawFlags26).contains(flag) {
+                    let e = CGEvent(keyboardEventSource: CGEventSource(stateID: .hidSystemState), virtualKey: code, keyDown: false); e?.type = .flagsChanged; e?.flags = []; e?.post(tap: .cghidEventTap); pump(0.1)
+                }
+                print("діагностика 26: прапорці після прибирання = 0x\(String(CGEventSource.flagsState(.combinedSessionState).rawValue, radix: 16))")
+            }
+            cur.onManualSelection = nil; cur.paused = false
             cur.doubleShift = true; cur.doubleCtrl = true; cur.earlySwitch = true; cur.autoMode = true
         }
         cur.paused = true; cur.resetAll()

@@ -71,6 +71,12 @@ struct TextToolKeys: Equatable {
 struct SelectionFocus {
     let pid: pid_t
     let el: AXUIElement?
+    /// Вікно елемента (для послідовного виправлення, M5.6); `nil` — Accessibility його не віддала.
+    var win: AXUIElement? = nil
+    func sameWindow(_ o: SelectionFocus?) -> Bool {
+        guard let o else { return false }
+        switch (win, o.win) { case (nil, nil): return true; case let (a?, b?): return CFEqual(a, b); default: return false }
+    }
     func same(_ o: SelectionFocus?) -> Bool { o.map { Monitor.sameFocus((pid, el), ($0.pid, $0.el)) } ?? false }
 }
 
@@ -85,10 +91,36 @@ protocol SelectionIO: AnyObject {
     func write(_ text: String, original: String, _ done: @escaping (Bool) -> Void)
     /// Операцію скасовано після читання: прибрати за собою (відновити буфер обміну).
     func abort()
+    /// M5.6. Позиція каретки (UTF-16), якщо виділення порожнє і Accessibility її віддає; інакше `nil`.
+    func caretPosition() -> Int?
+    /// M5.6. Виділити ще одне слово ліворуч від `tail` (каретка стоїть одразу після `tail`) і прочитати виділене (`prevWord + tail`).
+    func extendLeft(tail: String, caret: Int?, _ done: @escaping (ExtendRead) -> Void)
+    /// M5.6. Зняти виділення, лишивши каретку в кінці (після невдалого розширення).
+    func collapseSelection(caret: Int?)
+}
+
+enum ExtendRead: Equatable { case text(String), notCollapsed, failed }
+
+extension SelectionIO { // типові реалізації: підробні IO без розширення просто «не вміють»
+    func caretPosition() -> Int? { nil }
+    func extendLeft(tail: String, caret: Int?, _ done: @escaping (ExtendRead) -> Void) { done(.failed) }
+    func collapseSelection(caret: Int?) {}
+}
+
+/// Стан послідовного виправлення (`_extTail/_extTick/_extFg` у Windows): що саме ми щойно виправили і де.
+struct ExtendState {
+    var tail: String // виправлений текст: його повторно не конвертуємо
+    var at: Double // `Monitor.clock()` на момент завершення виправлення
+    var toUa: Bool // напрямок виправлення: зліва додаємо лише слова того самого напрямку
+    var focus: SelectionFocus? // програма, вікно й поле
+    var caret: Int? // очікувана каретка (кінець `tail`), якщо Accessibility її віддає
+    var inputs: Int // `Monitor.inputs` на той момент: нове натискання чи клік обривають послідовність
+    var bundle: String?
 }
 
 enum Outcome: Equatable {
     case done, word, noSelection, unchanged, busy, failed
+    case extended // M5.6: виправлення розширено на слово ліворуч
     case switchFailed // текст замінено, але розкладку не перемкнуто (запис не повторюється)
     case blocked(String) // причина: технічна, без тексту
 }
@@ -102,6 +134,9 @@ final class SelectionTools {
     lazy var isSecure: () -> Bool = { [unowned self] in IsSecureEventInputEnabled() || self.monitor.secureFieldFocused() }
     static let maxLength = 100_000 // довші виділення не чіпаємо (захист від випадково виділеного документа)
     private(set) var busy = false
+    /// Вікно послідовного виправлення, мс (`ExtendWindowMs` у Windows): повторний тригер у цей час розширює виправлення на слово ліворуч.
+    static let extendWindowMs = 1500
+    private(set) var extend: ExtendState?
     private var watchdog: Timer?
     private(set) var stats = (done: 0, word: 0, blocked: 0)
     /// Перемкнути розкладку після `fixLayout` (`true` — на українську). У тестах підміняється.
@@ -118,9 +153,15 @@ final class SelectionTools {
             completion?(o)
         }
         guard !busy else { completion?(.busy); return }
-        guard !monitor.paused else { stats.blocked += 1; completion?(.blocked("пауза")); return }
-        guard !monitor.isExcludedNow() else { stats.blocked += 1; completion?(.blocked("програма-виняток")); return }
-        guard !isSecure() else { stats.blocked += 1; completion?(.blocked("поле пароля")); return }
+        guard !monitor.paused else { extend = nil; stats.blocked += 1; completion?(.blocked("пауза")); return }
+        guard !monitor.isExcludedNow() else { extend = nil; stats.blocked += 1; completion?(.blocked("програма-виняток")); return }
+        guard !isSecure() else { extend = nil; stats.blocked += 1; completion?(.blocked("поле пароля")); return }
+        // Послідовне виправлення (ConvertSmart → ExtendBackward у Windows): лише для ручного виправлення, не з меню
+        if tool != .fixLayout || viaMenu { extend = nil }
+        else if let st = extend {
+            if extendValid(st) { runExtend(st, completion: completion); return }
+            extend = nil
+        }
         // Регістр по колу одразу після слова (гарячою клавішею): змінює саме це слово (як у Windows)
         if tool == .cycleCase, !viaMenu, monitor.cycleWordCase() { stats.word += 1; completion?(.word); return }
         busy = true
@@ -141,9 +182,62 @@ final class SelectionTools {
                 // якщо перемкнути не вдалось, текст не чіпаємо вдруге
                 if let toUa = applied.toUa {
                     guard !monitor.paused, !monitor.isExcludedNow(), !isSecure(), f0 != nil ? f0!.same(io.focus()) : true else { finish(.blocked("умови змінились")); return }
-                    finish(switchLayout(toUa) ? .done : .switchFailed); return
+                    let switched = switchLayout(toUa)
+                    // Запам'ятовуємо виправлене: повторний тригер у межах 1500 мс додасть слово ліворуч
+                    extend = ExtendState(tail: result, at: monitor.clock(), toUa: toUa, focus: io.focus(), caret: io.caretPosition(), inputs: monitor.inputs, bundle: monitor.frontBundleID())
+                    finish(switched ? .done : .switchFailed); return
                 }
                 finish(.done)
+            }
+        }
+    }
+}
+
+// MARK: послідовне виправлення ліворуч (M5.6)
+
+extension SelectionTools {
+    /// Стан ще чинний: у межах 1500 мс (включно, ціле число мс, як `<=` у Windows), без нового вводу, той самий застосунок, вікно й поле.
+    func extendValid(_ st: ExtendState) -> Bool {
+        let ms = Int(((monitor.clock() - st.at) * 1000).rounded())
+        guard ms >= 0, ms <= Self.extendWindowMs, st.inputs == monitor.inputs, st.bundle == monitor.frontBundleID() else { return false }
+        guard let f = st.focus, let now = io.focus() else { return false }
+        return f.same(now) && f.sameWindow(now)
+    }
+
+    fileprivate func runExtend(_ st: ExtendState, completion: ((Outcome) -> Void)?) {
+        func finish(_ o: Outcome) { watchdog?.invalidate(); busy = false; if case .blocked = o { stats.blocked += 1 }; completion?(o) }
+        /// Невдача: послідовність закінчується, виділення знімаємо (текст не змінювався), буфер обміну повертаємо
+        func stop(_ o: Outcome, collapse: Bool) { extend = nil; if collapse { io.collapseSelection(caret: st.caret) }; io.abort(); finish(o) }
+        busy = true
+        watchdog = after(6) { [weak self] in self?.busy = false; self?.io.abort() }
+        let f0 = io.focus()
+        io.extendLeft(tail: st.tail, caret: st.caret) { [self] r in
+            switch r {
+            case .notCollapsed: // людина виділила щось своє: це звичайне виправлення виділеного
+                extend = nil; watchdog?.invalidate(); busy = false
+                run(.fixLayout, viaMenu: false, completion: completion)
+            case .failed:
+                stop(.blocked("виділення зсунулося не так, як очікували"), collapse: false)
+            case .text(let text):
+                let ts = Array(st.tail.unicodeScalars), xs = Array(text.unicodeScalars)
+                guard xs.count > ts.count, Array(xs.suffix(ts.count)) == ts else { stop(.blocked("виділення зсунулося не так, як очікували"), collapse: true); return }
+                guard text.utf16.count <= Self.maxLength else { stop(.blocked("надто довге виділення"), collapse: true); return }
+                let newPart = String(String.UnicodeScalarView(xs.prefix(xs.count - ts.count)))
+                // Тільки нова частина зліва; виправлений хвіст не чіпаємо. Напрямок має збігатися з першим виправленням,
+                // інакше це вже правильний текст — не псуємо його
+                let conv = monitor.layouts.convertDirected(newPart)
+                guard !newPart.allSatisfy({ $0.isWhitespace }), conv.toUa == st.toUa, conv.text != newPart else { stop(.unchanged, collapse: true); return }
+                guard !monitor.paused, !monitor.isExcludedNow(), !isSecure(), monitor.inputs == st.inputs, let f0, f0.same(io.focus()), f0.sameWindow(io.focus()) else {
+                    stop(.blocked("умови змінились"), collapse: true); return
+                }
+                let combined = conv.text + st.tail
+                io.write(combined, original: text) { [self] ok in
+                    monitor.resetAll()
+                    guard ok else { extend = nil; finish(.failed); return }
+                    stats.done += 1
+                    extend = ExtendState(tail: combined, at: monitor.clock(), toUa: st.toUa, focus: io.focus(), caret: io.caretPosition(), inputs: monitor.inputs, bundle: monitor.frontBundleID())
+                    finish(.extended)
+                }
             }
         }
     }
@@ -176,13 +270,20 @@ final class SystemSelectionIO: SelectionIO {
     let pasteboard: NSPasteboard
     /// Яким шляхом виконано останнє читання й запис: "ax" чи "pasteboard" (для діагностики й тестів; без тексту)
     private(set) var lastReadPath = "", lastWritePath = ""
+    /// Діагностика (лише тести): стан резервного розширення — довжини й ознаки, без вмісту.
+    var trace: ((String) -> Void)?
     private var backup: PasteboardBackup?
     private var countAfterCopy: Int?
     static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType") // менеджери буфера не зберігають такий вміст
 
     init(pasteboard: NSPasteboard = .general) { self.pasteboard = pasteboard }
 
-    func focus() -> SelectionFocus? { let f = Self.focusSnapshot(); return SelectionFocus(pid: f.pid, el: f.el) }
+    func focus() -> SelectionFocus? {
+        let f = Self.focusSnapshot()
+        var w: CFTypeRef?
+        let win: AXUIElement? = f.el.flatMap { AXUIElementCopyAttributeValue($0, kAXWindowAttribute as CFString, &w) == .success ? (w as! AXUIElement?) : nil }
+        return SelectionFocus(pid: f.pid, el: f.el, win: win)
+    }
     static func focusSnapshot() -> (pid: pid_t, el: AXUIElement?) {
         let sys = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(sys, 0.15)
@@ -278,7 +379,96 @@ final class SystemSelectionIO: SelectionIO {
         backup = nil; countAfterCopy = nil
     }
 
+    // MARK: розширення ліворуч (M5.6)
+
+    private static func axValueAndRange(_ el: AXUIElement) -> (text: NSString, range: CFRange)? {
+        var vv: CFTypeRef?, rv: CFTypeRef?
+        AXUIElementSetMessagingTimeout(el, 0.3)
+        guard AXUIElementCopyAttributeValue(el, kAXValueAttribute as CFString, &vv) == .success, let t = vv as? String,
+              AXUIElementCopyAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, &rv) == .success, let rvv = rv, CFGetTypeID(rvv) == AXValueGetTypeID() else { return nil }
+        var r = CFRange()
+        guard AXValueGetValue(rvv as! AXValue, .cfRange, &r), r.location >= 0, r.length >= 0, r.location + r.length <= (t as NSString).length else { return nil }
+        return (t as NSString, r)
+    }
+
+    private static func axSetRange(_ el: AXUIElement, _ loc: Int, _ len: Int) -> Bool {
+        var r = CFRange(location: loc, length: len)
+        guard let v = AXValueCreate(.cfRange, &r) else { return false }
+        return AXUIElementSetAttributeValue(el, kAXSelectedTextRangeAttribute as CFString, v) == .success
+    }
+
+    func caretPosition() -> Int? {
+        guard useAX, let el = Self.focusSnapshot().el, let v = Self.axValueAndRange(el), v.range.length == 0 else { return nil }
+        return v.range.location
+    }
+
+    func collapseSelection(caret: Int?) {
+        if useAX, let c = caret, let el = Self.focusSnapshot().el, Self.axSetRange(el, c, 0) { return }
+        Self.postKey(124, []) // стрілка вправо: каретка в кінець виділення (виділення завжди закінчується в кінці виправленого)
+    }
+
+    /// Слово ліворуч у тексті поля: пробіли до нього й саме слово (до наступного пробілу).
+    static func wordStart(before end: Int, in s: NSString) -> Int {
+        func sp(_ i: Int) -> Bool { let c = s.character(at: i); return c == 0x20 || c == 0x09 || c == 0x0A || c == 0x0D || c == 0xA0 }
+        var i = end
+        while i > 0, sp(i - 1) { i -= 1 }
+        guard i > 0 else { return end }
+        while i > 0, !sp(i - 1) { i -= 1 }
+        return i
+    }
+
+    func extendLeft(tail: String, caret: Int?, _ done: @escaping (ExtendRead) -> Void) {
+        // 1) Accessibility: точний діапазон; виділяємо й перевіряємо, що виділене саме те, що очікуємо
+        if useAX, let c = caret, let el = Self.focusSnapshot().el, let v = Self.axValueAndRange(el) {
+            if v.range.length > 0 { done(.notCollapsed); return }
+            let tl = (tail as NSString).length
+            guard v.range.location == c, c >= tl, v.text.substring(with: NSRange(location: c - tl, length: tl)) == tail else { done(.failed); return }
+            let start = Self.wordStart(before: c - tl, in: v.text)
+            guard start < c - tl, Self.axSetRange(el, start, c - start) else { done(.failed); return }
+            let want = v.text.substring(with: NSRange(location: start, length: c - start))
+            guard case .text(let got) = Self.axSelected(el), got == want else { _ = Self.axSetRange(el, c, 0); done(.failed); return }
+            lastReadPath = "ax"
+            done(.text(got)); return
+        }
+        // 2) Резервно: Option+Shift+Left (слово + слова хвоста) і перевірка результату копіюванням. Лише коли AX не дає діапазону
+        guard caret == nil else { done(.failed); return }
+        let words = max(1, tail.split(whereSeparator: { $0.isWhitespace }).count)
+        Self.waitModifiersReleased(1.0) { [self] ok in
+            guard ok else { done(.failed); return }
+            Self.postKey(123, [.maskAlternate, .maskShift], times: words + 1)
+            _ = after(0.08) { [self] in
+                lastReadPath = "pasteboard"
+                readViaPasteboard { [self] r in
+                    if case .text(let t) = r { trace?("extend fallback: прочитано \(t.count) символів, хвіст \(tail.count), закінчується хвостом: \(t.hasSuffix(tail))") } else { trace?("extend fallback: прочитати виділене не вдалось (\(r))") }
+                    guard case .text(let t) = r else { abort(); done(.failed); return } // нічого не скопіювалось: виділення немає, каретку не чіпаємо
+                    guard t.hasSuffix(tail), t.count > tail.count else { collapseSelection(caret: nil); abort(); done(.failed); return } // не те виділення: знімаємо, текст не чіпали
+                    done(.text(t))
+                }
+            }
+        }
+    }
+
     // MARK: синтетичні клавіші
+
+    /// Клавіша `times` разів з модифікаторами Shift/Option «як з клавіатури» (стрілки): модифікатори натискаються й відпускаються
+    /// окремими `flagsChanged`-подіями (інакше система вважає їх затиснутими, як було б із ⌘). Події позначені нашим маркером: `Monitor` їх ігнорує.
+    static func postKey(_ key: CGKeyCode, _ flags: CGEventFlags, times: Int = 1) {
+        let src = CGEventSource(stateID: .hidSystemState)
+        func post(_ code: CGKeyCode, down: Bool, flags f: CGEventFlags, modifier: Bool = false) {
+            let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)
+            if modifier { e?.type = .flagsChanged }
+            e?.flags = modifier ? f : f.union(.maskSecondaryFn) // справжні стрілки несуть прапорець Fn
+            e?.setIntegerValueField(.eventSourceUserData, value: Monitor.magic)
+            e?.post(tap: .cghidEventTap)
+        }
+        var mods: [(CGKeyCode, CGEventFlags)] = []
+        if flags.contains(.maskShift) { mods.append((0x38, .maskShift)) }
+        if flags.contains(.maskAlternate) { mods.append((0x3A, .maskAlternate)) }
+        var cur: CGEventFlags = []
+        for (c, f) in mods { cur.insert(f); post(c, down: true, flags: cur, modifier: true) }
+        for _ in 0..<max(1, times) { post(key, down: true, flags: cur); post(key, down: false, flags: cur) }
+        for (c, f) in mods.reversed() { cur.remove(f); post(c, down: false, flags: cur, modifier: true); _ = f }
+    }
 
     /// Чекаємо, поки людина відпустить модифікатори (гаряча клавіша ⌃⌥): інакше ⌘C/⌘V піде разом із ними.
     /// Стан модифікаторів сесії на момент останнього тайм-ауту очікування (лише біти прапорців; для діагностики).

@@ -78,6 +78,8 @@ final class Monitor {
     // Подвійний Shift / Ctrl: два незалежні детектори однієї логіки
     private var shiftTap = DoubleTap(), ctrlTap = DoubleTap()
     private(set) var seen = 0
+    /// Лічильник дій людини (клавіші без нашої гарячої клавіші, кліки мишею): послідовне виправлення (M5.6) припиняється, якщо він змінився.
+    private(set) var inputs = 0
     private(set) var stats = (auto: 0, manual: 0, skippedSecure: 0, skippedExcluded: 0, tail: 0, comma: 0, undone: 0, replaced: 0)
 
     /// Слова-винятки й примусовий переклад (локальні файли, як exceptions.txt і force.txt у Windows).
@@ -173,7 +175,7 @@ final class Monitor {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return }
         if ev.getIntegerValueField(.eventSourceUserData) == Self.magic { return }
         if type == .keyDown || type == .flagsChanged { capsOn = ev.flags.contains(.maskAlphaShift) }
-        if type == .leftMouseDown || type == .rightMouseDown { reset(); return }
+        if type == .leftMouseDown || type == .rightMouseDown { inputs &+= 1; reset(); return }
         if type == .flagsChanged { handleFlags(ev); return }
         guard type == .keyDown, !paused else { return }
         if isExcludedNow() { reset(); stats.skippedExcluded += 1; return } // програма-виняток: слова не збираємо, нічого не чіпаємо
@@ -191,6 +193,7 @@ final class Monitor {
         let f = ev.flags
         let armed = undo; undo = nil // скасування можливе лише для найближчої клавіші після автодії
         if f.contains(.maskControl), f.contains(.maskAlternate), !f.contains(.maskCommand), ownHotkeyCodes.contains(code) { return } // наша гаряча клавіша: слово лишається
+        inputs &+= 1
         if f.contains(.maskCommand) || f.contains(.maskControl) || f.contains(.maskAlternate) { reset(); return }
 
         switch code {
