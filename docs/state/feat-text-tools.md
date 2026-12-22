@@ -72,3 +72,9 @@
 - Варіант Б: ключ `SkipPasswords` (`Monitor.skipPasswords`, стандартно true, пункт меню «Не виправляти слова, схожі на паролі», `SettingsStore`) керує лише евристикою `looksLikeSecret` в автоматиці (`wordEnded` через `Monitor.looksSecret`). Secure Input і AXSecureTextField блокують завжди. Ручне виправлення й інструменти виділеного евристики не застосовують (як `ConvertSmart` у Windows). Звірку й відмінності див. docs/development.md, «SkipPasswords (M6.1)».
 - Реальний Secure Input і справжнє поле пароля не відтворено (selftest підміняє `isSecure`) — на M10.
 - Не закомічено; push не робити; M6.2 не починати.
+
+## Update: M6.2 PauseInGames (build і selftest — див. нижче; E2E і ручний QA не запускались)
+- `FullScreen.swift` (`FullScreen`, `FullScreenGate`), `Monitor.pauseInGames/gameActive/autoPaused/setGameActive/startFullScreenWatch`, `isExcludedNow()` = автопауза або виключення, `isExcludedAppNow()`; ключ `PauseInGames`, пункт меню «Пауза у повноекранних програмах», позначка «⏸» в меню. Гістерезис 4×150 мс, незалежність від ручної паузи, скидання стану при зміні.
+- Обмеження й ручний QA: docs/development.md, «PauseInGames (M6.2)»; у список M10 додано пункти 8 (isNumber/IsDigit, UTF-16/Character) і 9 (fullscreen).
+- Закомічено локально як M6.2; push не робити; M6.3 не починати.
+- M6.2: selftest першого прогону 573/588 (15 таймінгових FAIL), повторний 588/588 тієї ж збірки; причину (навантаження чи ні) не встановлено — пункт 10 списку M10. Ручний QA M6.2 (користувач): PASS основних сценаріїв (звичайне вікно, автопауза у fullscreen, відновлення, ручна пауза зберігається, вимкнений PauseInGames); решта не підтверджена (список у docs/development.md). Спостереження: «ghbdsn» не виправляється автоматично, ручне працює; причину не встановлено — пункт 11 списку M10.

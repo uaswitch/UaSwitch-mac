@@ -264,14 +264,14 @@ func runSelfTest() -> Bool {
     let store = SettingsStore(defaults: ud)
     let m0 = fresh()
     check("налаштування: стандартні значення Monitor збігаються зі стандартними в сховищі", SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
-    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 19 && Set(SettingsStore.items.map { $0.key }).count == 19)
+    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 20 && Set(SettingsStore.items.map { $0.key }).count == 20)
     check("налаштування: без запису лишаються стандартні, нічого не застосовано", store.load(into: m0) == 0 && SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
     check("налаштування: завантаження нічого не пише у сховище", SettingsStore.items.allSatisfy { ud.object(forKey: $0.key) == nil })
     // усе вимкнено (і пауза увімкнена) → «перезапуск» → відновлено
     for i in SettingsStore.items { m0[keyPath: i.path] = i.inverted ? true : false }
     store.save(from: m0)
     let m1 = fresh()
-    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 24 /* 19 перемикачів + список виключень + 4 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl)
+    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 25 /* 20 перемикачів + список виключень + 4 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl)
     check("налаштування: «Enabled» у сховищі — протилежне до паузи (як у Windows)", ud.object(forKey: "Enabled") as? Bool == false && ud.object(forKey: "AutoMode") as? Bool == false)
     // один перемикач
     m1.autoReplace = true; store.save(from: m1)
@@ -299,7 +299,7 @@ func runSelfTest() -> Bool {
     check("налаштування: текст true/false приймається, число 0 — ні (не булеве)", store.load(into: m6) == 2 && !m6.autoMode && m6.fixCaps && m6.fixTwoCaps)
     ud.set(true, forKey: "НевідомийКлюч"); ud.set(false, forKey: "FixApostrophe")
     let m7 = fresh()
-    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 19)
+    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 20)
     // M5.3: DoubleShift / DoubleCtrl (стандартно true, як у Windows) — збереження, відновлення, пошкоджені значення
     do {
         store.reset()
@@ -366,6 +366,89 @@ func runSelfTest() -> Bool {
             let (e, ge) = make(true); e.primeWord(codes: word, layout: en); e.manualConvert()
             let (f, gf) = make(false); f.primeWord(codes: word, layout: en); f.manualConvert()
             check("SkipPasswords: ручне виправлення однакове при вимкненому й увімкненому (як ConvertSmart у Windows)", ge().count == 1 && gf().count == 1 && ge()[0] == gf()[0])
+        }
+    }
+    // M6.2: PauseInGames — автопауза у повноекранних програмах
+    do {
+        let suite = "ua.uaswitch.mac.selftest.m62"
+        let udg = UserDefaults(suiteName: suite)!; udg.removePersistentDomain(forName: suite)
+        let sg = SettingsStore(defaults: udg)
+        let g0 = fresh()
+        check("PauseInGames: стандартно увімкнено (як у Windows), ключ у сховищі", g0.pauseInGames && !g0.gameActive && !g0.autoPaused && SettingsStore.items.contains { $0.key == "PauseInGames" && $0.standard && !$0.inverted })
+        g0.pauseInGames = false; sg.save(from: g0)
+        let g1 = fresh(); _ = sg.load(into: g1)
+        check("PauseInGames: вимкнене зберігається й відновлюється, інше стандартне", udg.object(forKey: "PauseInGames") as? Bool == false && !g1.pauseInGames && g1.autoMode)
+        sg.reset(); let g2 = fresh(); g2.pauseInGames = false; _ = sg.load(into: g2)
+        check("PauseInGames: reset прибирає запис і повертає стандартне значення", udg.object(forKey: "PauseInGames") == nil && g2.pauseInGames)
+        udg.removePersistentDomain(forName: suite)
+        // Чиста логіка визначення (без системи): кілька моніторів, розгорнуті вікна, шар, прозорість, чужий pid
+        let d1 = CGRect(x: 0, y: 0, width: 1440, height: 900), d2 = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
+        func win(_ pid: pid_t, _ r: CGRect, layer: Int = 0, alpha: Double = 1) -> WindowInfo { WindowInfo(pid: pid, layer: layer, alpha: alpha, bounds: r) }
+        check("fullscreen: вікно на весь дисплей активної програми", FullScreen.isFullScreen(frontPID: 7, windows: [win(7, d1)], displays: [d1]))
+        check("fullscreen: розгорнуте вікно (рядок меню й Dock лишаються) — ні", !FullScreen.isFullScreen(frontPID: 7, windows: [win(7, CGRect(x: 0, y: 25, width: 1440, height: 800))], displays: [d1]))
+        check("fullscreen: звичайне вікно — ні", !FullScreen.isFullScreen(frontPID: 7, windows: [win(7, CGRect(x: 100, y: 100, width: 800, height: 600))], displays: [d1]))
+        check("fullscreen: другий монітор — достатньо накрити один дисплей", FullScreen.isFullScreen(frontPID: 7, windows: [win(7, d2)], displays: [d1, d2]))
+        check("fullscreen: вікно через обидва монітори накриває один із них", FullScreen.isFullScreen(frontPID: 7, windows: [win(7, d1.union(d2))], displays: [d1, d2]))
+        check("fullscreen: допуск у кілька точок", FullScreen.isFullScreen(frontPID: 7, windows: [win(7, d1.insetBy(dx: -1, dy: -1)), ], displays: [d1]) && FullScreen.isFullScreen(frontPID: 7, windows: [win(7, CGRect(x: 1, y: 1, width: 1439, height: 899))], displays: [d1]))
+        check("fullscreen: вікно іншої програми на весь екран, а активна — ні", !FullScreen.isFullScreen(frontPID: 7, windows: [win(9, d1), win(7, CGRect(x: 0, y: 0, width: 300, height: 300))], displays: [d1]))
+        check("fullscreen: не шар 0 (меню, панелі) і прозоре вікно — ні", !FullScreen.isFullScreen(frontPID: 7, windows: [win(7, d1, layer: 25), win(7, d1, alpha: 0)], displays: [d1]))
+        check("fullscreen: без дисплеїв чи вікон — ні", !FullScreen.isFullScreen(frontPID: 7, windows: [win(7, d1)], displays: []) && !FullScreen.isFullScreen(frontPID: 7, windows: [], displays: [d1]))
+        // Гістерезис: активація на 4-му такті поспіль, коротке fullscreen не активує, відновлення одразу
+        do {
+            let g = FullScreenGate(); var probeNow = true, events: [Bool] = []
+            g.probe = { probeNow }; g.onChange = { events.append($0) }
+            g.tick(enabled: true); g.tick(enabled: true); g.tick(enabled: true)
+            check("PauseInGames: після трьох перевірок пауза ще не активна", !g.active && events.isEmpty)
+            g.tick(enabled: true)
+            check("PauseInGames: на четвертій перевірці поспіль пауза активується", g.active && events == [true])
+            g.tick(enabled: true); check("PauseInGames: далі без повторних подій", events == [true])
+            probeNow = false; g.tick(enabled: true)
+            check("PauseInGames: вихід з fullscreen відновлює роботу одразу", !g.active && events == [true, false])
+            events = []; probeNow = true
+            g.tick(enabled: true); g.tick(enabled: true); g.tick(enabled: true); probeNow = false; g.tick(enabled: true); probeNow = true; g.tick(enabled: true); g.tick(enabled: true); g.tick(enabled: true)
+            check("PauseInGames: короткочасний fullscreen (3 такти) не активує, лічильник скидається", !g.active && events.isEmpty)
+            g.tick(enabled: true); check("PauseInGames: після скидання потрібні знову чотири такти", g.active && events == [true])
+            g.tick(enabled: false)
+            check("PauseInGames: вимкнення під час паузи знімає її й більше не опитує", !g.active && events == [true, false] && { var asked = false; g.probe = { asked = true; return true }; g.tick(enabled: false); return !asked }())
+        }
+        // Інтеграція з Monitor: автоматика мовчить під час паузи, відкладене не виконується після відновлення
+        if let en = layouts.en {
+            func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+            func space() -> CGEvent { CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)! }
+            let word: [UInt16] = [5, 4, 11, 2, 1, 45] // «ghbdsn» → «привіт»
+            var front: String? = "com.example.allowed"
+            func make() -> (Monitor, () -> [(Int, String)]) {
+                let m = fresh(); m.hidIdle = { 1.0 }; m.frontBundleID = { front }; m.excluded = ExcludedApps(["com.example.excluded"])
+                var got: [(Int, String)] = []; m.dryRun = { got.append(($0, $1)) }
+                return (m, { got })
+            }
+            let (a, ga) = make(); a.primeWord(codes: word, layout: en); a.handle(.keyDown, space()); spin(0.05)
+            check("PauseInGames: без fullscreen слово виправляється (регресія)", ga().count == 1)
+            let (b, gb) = make(); b.setGameActive(true); b.primeWord(codes: word, layout: en); b.handle(.keyDown, space()); spin(0.05)
+            check("PauseInGames: під час автопаузи виправлення немає", gb().isEmpty && b.autoPaused && b.isExcludedNow())
+            let (c, gc) = make(); c.primeWord(codes: word, layout: en); c.handle(.keyDown, space()); c.setGameActive(true); spin(0.05)
+            check("PauseInGames: відкладена дія скасована входом у fullscreen", gc().isEmpty)
+            c.setGameActive(false); spin(0.05)
+            check("PauseInGames: після відновлення старий текст не виправляється", gc().isEmpty)
+            c.primeWord(codes: word, layout: en); c.handle(.keyDown, space()); spin(0.05)
+            check("PauseInGames: після відновлення нові слова знову виправляються", gc().count == 1)
+            let (d, gd) = make(); d.pauseInGames = false; d.setGameActive(true); d.primeWord(codes: word, layout: en); d.handle(.keyDown, space()); spin(0.05)
+            check("PauseInGames: вимкнено — fullscreen нічого не блокує", !d.autoPaused && gd().count == 1)
+            // незалежність від ручної паузи
+            let (e, ge) = make(); e.paused = true; e.setGameActive(true); e.setGameActive(false)
+            check("PauseInGames: вихід із fullscreen не скасовує ручну паузу", e.paused && !e.autoPaused)
+            e.primeWord(codes: word, layout: en); e.handle(.keyDown, space()); spin(0.05)
+            check("PauseInGames: ручна пауза після виходу з fullscreen і далі блокує", ge().isEmpty)
+            let (f, gf) = make(); f.setGameActive(true); f.paused = true; f.paused = false
+            f.primeWord(codes: word, layout: en); f.handle(.keyDown, space()); spin(0.05)
+            check("PauseInGames: зняття ручної паузи не скасовує автопаузу", f.autoPaused && gf().isEmpty)
+            // ExcludedApps: поводяться незалежно й разом
+            front = "com.example.excluded"
+            let (h, gh) = make(); h.primeWord(codes: word, layout: en); h.handle(.keyDown, space()); spin(0.05)
+            h.setGameActive(true); h.setGameActive(false)
+            check("PauseInGames: виключена програма лишається виключеною до, під час і після fullscreen", gh().isEmpty && h.isExcludedNow() && h.isExcludedAppNow())
+            front = "com.example.allowed"
+            check("PauseInGames: автопауза не робить звичайну програму «виключеною» в меню", { h.setGameActive(true); return h.isExcludedNow() && !h.isExcludedAppNow() }())
         }
     }
     check("налаштування: тести не чіпали справжній домен", SettingsStore.items.map { UserDefaults(suiteName: SettingsStore.suiteName)!.object(forKey: $0.key) as? Bool } == realBefore)
@@ -1215,6 +1298,11 @@ func runSelfTest() -> Bool {
             do { secure = true
                 let (_, io, t) = make(.text("ghbdsn")); var out: Outcome?; t.isSecure = { true }; t.run(.fixLayout, viaMenu: true) { out = $0 }
                 check("виправити виділене: поле пароля / Secure Input — нічого не робимо", out == .blocked("поле пароля") && io.reads == 0 && io.writes.isEmpty && switched.isEmpty); secure = false }
+                // M6.2: автопауза (fullscreen) блокує інструменти виділеного тим самим механізмом, що й виключення
+                for tool in [TextTool.fixLayout, .translit] {
+                    let (m, io, t) = make(.text("ghbdsn")); m.setGameActive(true); t.isSecure = { false }; var o: Outcome?; t.run(tool, viaMenu: true) { o = $0 }
+                    check("PauseInGames: автопауза блокує «\(tool.title)», нічого не читаємо й не пишемо", { if case .blocked = o { return true }; return false }() && io.reads == 0 && io.writes.isEmpty && switched.isEmpty)
+                }
                 // M6.1: захист справжніх полів паролів не залежить від SkipPasswords
                 for tool in [TextTool.fixLayout, .translit, .amount, .cycleCase] {
                     let (m, io, t) = make(.text("ghbdsn")); m.skipPasswords = false; t.isSecure = { true }; var o: Outcome?; t.run(tool, viaMenu: true) { o = $0 }

@@ -120,7 +120,7 @@ func runMenuBar(_ monitor: Monitor) {
     let refresh = {
         let c = layouts.current()
         let base = c?.isUa == true ? "UA" : (c?.id == layouts.en?.id ? "EN" : "··")
-        item.button?.title = monitor.paused ? "⏸" : (monitor.isExcludedNow() ? base + "×" : base) // × — активна програма з виключень
+        item.button?.title = monitor.paused ? "⏸" : (monitor.isExcludedAppNow() ? base + "×" : (monitor.autoPaused ? base + "⏸" : base)) // × — активна програма з виключень
     }
     let menu = NSMenu()
     let t = Target(monitor)
@@ -136,7 +136,7 @@ func runMenuBar(_ monitor: Monitor) {
     }
     menu.addItem(.separator())
     let flags: [(String, ReferenceWritableKeyPath<Monitor, Bool>)] = [
-        ("Не виправляти слова, схожі на паролі", \.skipPasswords), ("Коми перед сполучниками", \.autoComma), ("Пробіл після розділових знаків", \.spaceAfterPunct),
+        ("Не виправляти слова, схожі на паролі", \.skipPasswords), ("Пауза у повноекранних програмах", \.pauseInGames), ("Коми перед сполучниками", \.autoComma), ("Пробіл після розділових знаків", \.spaceAfterPunct),
         ("Backspace скасовує автовиправлення", \.backspaceUndo), ("Не перекладати перше слово після ручної зміни мови", \.respectManual), ("Запам'ятовувати скасовані слова (виняток)", \.undoAddsException), ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
         ("Велика літера на початку речення", \.sentenceCaps), ("Автозаміна скорочень текстом", \.autoReplace), ("Подвійний Shift виправляє слово чи виділене", \.doubleShift), ("Подвійний Ctrl виправляє слово чи виділене", \.doubleCtrl)]
     for (title, kp) in flags {
@@ -170,6 +170,8 @@ func runMenuBar(_ monitor: Monitor) {
     t.noteActivated(NSWorkspace.shared.frontmostApplication)
     refresh()
     onPauseChanged = refresh
+    monitor.onAutoPauseChanged = refresh
+    monitor.startFullScreenWatch()
     DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { _ in
         layouts.refresh(); refresh()
     }

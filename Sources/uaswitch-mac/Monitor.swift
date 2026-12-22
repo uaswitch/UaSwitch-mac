@@ -41,7 +41,31 @@ final class Monitor {
     /// Bundle id активної програми. У тестах підміняється (E2E не вводить у сторонні застосунки).
     var frontBundleID: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
     /// Чи активна зараз програма з виключень. Перевіряється на кожній клавіші, перед кожним записом і перед виконанням відкладеної дії.
-    func isExcludedNow() -> Bool { excluded.contains(frontBundleID()) }
+    func isExcludedNow() -> Bool { autoPaused || excluded.contains(frontBundleID()) }
+    /// Лише програма зі списку виключень (без автопаузи): для позначки в меню.
+    func isExcludedAppNow() -> Bool { excluded.contains(frontBundleID()) }
+
+    // M6.2: `PauseInGames` — автоматична пауза у повноекранних програмах. Окрема від ручної `paused`: вихід з fullscreen
+    // ручну паузу не знімає, а ручна не заважає автопаузі. Зливається з виключеннями в `isExcludedNow` (як `IsExcludedWindow` у Windows),
+    // тож усі наявні перевірки (слухач, подвійні тапи, відкладені дії, `canWrite`, `SelectionTools`) діють без дублювання.
+    var pauseInGames = true { didSet { if pauseInGames != oldValue { generation &+= 1; if !pauseInGames { fullScreenGate.clear() } } } }
+    private(set) var gameActive = false
+    var autoPaused: Bool { pauseInGames && gameActive }
+    var onAutoPauseChanged: (() -> Void)?
+    lazy var fullScreenGate: FullScreenGate = { let g = FullScreenGate(); g.onChange = { [unowned self] on in self.setGameActive(on) }; return g }()
+    private var fullScreenTimer: Timer?
+    /// Стан змінився: слово й усі відкладені дії скидаються (після виходу з fullscreen старий текст не виправляється).
+    func setGameActive(_ on: Bool) {
+        guard on != gameActive else { return }
+        gameActive = on; resetAll(); onAutoPauseChanged?()
+    }
+    /// Таймер на головному потоці (не в слухачі подій): 150 мс, див. `FullScreenGate`.
+    func startFullScreenWatch() {
+        fullScreenGate.probe = { FullScreen.systemProbe(frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier) }
+        fullScreenTimer?.invalidate()
+        let t = Timer(timeInterval: FullScreenGate.interval, repeats: true) { [unowned self] _ in self.fullScreenGate.tick(enabled: self.pauseInGames) }
+        RunLoop.main.add(t, forMode: .common); fullScreenTimer = t
+    }
     /// Змінилась активна програма (сповіщення системи): слово, відкладені дії й історія мов скидаються.
     func frontAppChanged() { resetAll() }
     var onCorrected: ((_ auto: Bool) -> Void)?
@@ -162,6 +186,7 @@ final class Monitor {
     /// (tap тримає на нього вказівник без утримування, тому звільняти не зупинивши не можна).
     func stop() {
         paused = true
+        fullScreenTimer?.invalidate(); fullScreenTimer = nil
         earlyTimer?.invalidate(); tailTimer?.invalidate()
         if let t = tap { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
         if let s = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }

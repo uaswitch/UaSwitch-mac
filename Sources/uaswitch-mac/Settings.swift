@@ -26,6 +26,7 @@ final class SettingsStore {
         Item(key: "FixTwoCaps", path: \.fixTwoCaps, standard: true, inverted: false),
         Item(key: "SentenceCaps", path: \.sentenceCaps, standard: true, inverted: false),
         Item(key: "SkipPasswords", path: \.skipPasswords, standard: true, inverted: false),
+        Item(key: "PauseInGames", path: \.pauseInGames, standard: true, inverted: false),
         Item(key: "AutoReplace", path: \.autoReplace, standard: true, inverted: false),
         Item(key: "RespectManual", path: \.respectManual, standard: true, inverted: false),
         Item(key: "HotkeyTranslit", path: \.hotkeyTranslit, standard: true, inverted: false),
