@@ -67,3 +67,8 @@
 - Підписи: `.git/info/allowed_signers` (ключ id_ed25519.pub) і `gpg.ssh.allowedSignersFile` лише в локальному конфігу репозиторію; `git log` показує `G` для 7215943 і попередніх комітів.
 - Підсумок M5.1–M5.7, таблиця звірки з Windows і єдиний список M10 — docs/development.md. Повний E2E на M5.5–M5.6 НЕ PASS (відкрито до M10); у M5.8 тести не запускались, production-код не змінювався.
 - Next actions: M6 не починати без прохання; M10 — список із 7 пунктів. Коміт M5.8 і push — лише за прохання.
+
+## Update: M6.1 SkipPasswords (selftest 556/556 після прибирання порожньої перевірки; E2E не запускався)
+- Варіант Б: ключ `SkipPasswords` (`Monitor.skipPasswords`, стандартно true, пункт меню «Не виправляти слова, схожі на паролі», `SettingsStore`) керує лише евристикою `looksLikeSecret` в автоматиці (`wordEnded` через `Monitor.looksSecret`). Secure Input і AXSecureTextField блокують завжди. Ручне виправлення й інструменти виділеного евристики не застосовують (як `ConvertSmart` у Windows). Звірку й відмінності див. docs/development.md, «SkipPasswords (M6.1)».
+- Реальний Secure Input і справжнє поле пароля не відтворено (selftest підміняє `isSecure`) — на M10.
+- Не закомічено; push не робити; M6.2 не починати.

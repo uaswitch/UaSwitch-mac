@@ -11,6 +11,8 @@ final class Monitor {
     var autoMode = true, earlySwitch = true
     var paused = false { didSet { generation &+= 1 } } // пауза скасовує всі відкладені дії
     // Окремі перемикачі, як у Windows (Settings.cs): ком, пробілів після пунктуації, Caps Lock, двох великих, великої літери на початку речення
+    /// `SkipPasswords` у Windows, лише евристика: слова, схожі на пароль («Qwe12rty», «p@ss»), автоматика не чіпає. Поля паролів, Secure Input і AXSecureTextField блокуються завжди, незалежно від цього перемикача.
+    var skipPasswords = true
     var autoComma = true, spaceAfterPunct = true, fixCaps = true, fixTwoCaps = true, sentenceCaps = true
     /// Backspace одразу після автовиправлення скасовує його (`BackspaceUndo` у Windows, за замовчуванням увімкнено)
     var backspaceUndo = true
@@ -387,7 +389,7 @@ final class Monitor {
             return
         }
         let excepted = exceptions.blocks(ct) // слово-виняток: розкладку й регістр не чіпаємо, але велику літеру, апостроф і кому — так
-        if Rules.looksLikeSecret(ct) { return } // «Qwe12rty», «p@ss»
+        if looksSecret(ct) { return } // «Qwe12rty», «p@ss»
         let (cu, ce) = context()
         let isUa = cur.isUa
         // «D;t» — це «Вже» в іншій розкладці, а не два слова через крапку з комою
@@ -514,6 +516,9 @@ final class Monitor {
             IOHIDSetModifierLockState(conn, Int32(kIOHIDCapsLockState), false)
         }
     }
+
+    /// Евристика «схоже на пароль» (лише автоматика, як `AutoCheckCore` у Windows); ручне виправлення її не застосовує, як `ConvertSmart`.
+    func looksSecret(_ s: String) -> Bool { skipPasswords && Rules.looksLikeSecret(s) }
 
     /// Захист перед будь-яким записом у чуже поле: Secure Input, поле пароля, той самий застосунок і елемент.
     private func canWrite() -> Bool {

@@ -264,14 +264,14 @@ func runSelfTest() -> Bool {
     let store = SettingsStore(defaults: ud)
     let m0 = fresh()
     check("налаштування: стандартні значення Monitor збігаються зі стандартними в сховищі", SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
-    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 18 && Set(SettingsStore.items.map { $0.key }).count == 18)
+    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 19 && Set(SettingsStore.items.map { $0.key }).count == 19)
     check("налаштування: без запису лишаються стандартні, нічого не застосовано", store.load(into: m0) == 0 && SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
     check("налаштування: завантаження нічого не пише у сховище", SettingsStore.items.allSatisfy { ud.object(forKey: $0.key) == nil })
     // усе вимкнено (і пауза увімкнена) → «перезапуск» → відновлено
     for i in SettingsStore.items { m0[keyPath: i.path] = i.inverted ? true : false }
     store.save(from: m0)
     let m1 = fresh()
-    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 23 /* 18 перемикачів + список виключень + 4 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl)
+    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 24 /* 19 перемикачів + список виключень + 4 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl)
     check("налаштування: «Enabled» у сховищі — протилежне до паузи (як у Windows)", ud.object(forKey: "Enabled") as? Bool == false && ud.object(forKey: "AutoMode") as? Bool == false)
     // один перемикач
     m1.autoReplace = true; store.save(from: m1)
@@ -299,7 +299,7 @@ func runSelfTest() -> Bool {
     check("налаштування: текст true/false приймається, число 0 — ні (не булеве)", store.load(into: m6) == 2 && !m6.autoMode && m6.fixCaps && m6.fixTwoCaps)
     ud.set(true, forKey: "НевідомийКлюч"); ud.set(false, forKey: "FixApostrophe")
     let m7 = fresh()
-    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 18)
+    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 19)
     // M5.3: DoubleShift / DoubleCtrl (стандартно true, як у Windows) — збереження, відновлення, пошкоджені значення
     do {
         store.reset()
@@ -327,6 +327,47 @@ func runSelfTest() -> Bool {
         check("DoubleShift/DoubleCtrl: reset прибирає записи", ud.object(forKey: "DoubleShift") == nil && ud.object(forKey: "DoubleCtrl") == nil)
     }
     // ізоляція: справжній домен не змінено
+    // M6.1: SkipPasswords — лише евристика «слово схоже на пароль»; справжні поля паролів блокуються завжди
+    do {
+        let udp = UserDefaults(suiteName: "ua.uaswitch.mac.selftest.m61")!; udp.removePersistentDomain(forName: "ua.uaswitch.mac.selftest.m61")
+        let sp = SettingsStore(defaults: udp)
+        let p0 = fresh()
+        check("SkipPasswords: стандартно увімкнено (як у Windows), ключ у сховищі", p0.skipPasswords && SettingsStore.items.contains { $0.key == "SkipPasswords" && $0.standard && !$0.inverted })
+        check("SkipPasswords: евристика за замовчуванням діє на «Qwe12rty», «p@ss», «a1b2»", ["Qwe12rty", "p@ss", "a1b2"].allSatisfy { p0.looksSecret($0) } && !p0.looksSecret("привіт") && !p0.looksSecret("hello,"))
+        p0.skipPasswords = false; sp.save(from: p0)
+        check("SkipPasswords: вимкнене зберігається під ключем SkipPasswords", udp.object(forKey: "SkipPasswords") as? Bool == false)
+        let p1 = fresh(); _ = sp.load(into: p1)
+        check("SkipPasswords: вимкнене відновлюється після перезапуску, інше стандартне", !p1.skipPasswords && p1.autoMode && p1.autoComma)
+        check("SkipPasswords: вимкнена евристика не вважає слово схожим на пароль", !p1.looksSecret("Qwe12rty") && !p1.looksSecret("p@ss") && !p1.looksSecret("a1b2"))
+        p1.skipPasswords = true; sp.save(from: p1)
+        let p2 = fresh(); _ = sp.load(into: p2)
+        check("SkipPasswords: повторне вмикання зберігається", p2.skipPasswords && p2.looksSecret("Qwe12rty"))
+        sp.reset()
+        check("SkipPasswords: reset прибирає запис і повертає стандартне значення", udp.object(forKey: "SkipPasswords") == nil && { let r = fresh(); r.skipPasswords = false; _ = sp.load(into: r); return r.skipPasswords }())
+        udp.removePersistentDomain(forName: "ua.uaswitch.mac.selftest.m61")
+        // Автоматичне й ручне виправлення, як у Windows: евристика лише в AutoCheckCore (wordEnded), не в ConvertSmart (manualConvert)
+        if let en = layouts.en {
+            func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+            func space() -> CGEvent { CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)! }
+            func make(_ skip: Bool) -> (Monitor, () -> [(Int, String)]) {
+                let m = fresh(); m.skipPasswords = skip; m.hidIdle = { 1.0 }; m.frontBundleID = { "com.example.allowed" }
+                var got: [(Int, String)] = []; m.dryRun = { got.append(($0, $1)) }
+                return (m, { got })
+            }
+            let word: [UInt16] = [5, 4, 11, 2, 1, 45, 18] // «ghbdsn1» у US: літери з цифрою — схоже на пароль
+            let (a, ga) = make(true); a.primeWord(codes: word, layout: en); a.handle(.keyDown, space()); spin(0.05)
+            check("SkipPasswords: увімкнено — автоматика не чіпає слово з літер і цифри", ga().isEmpty)
+            let (c, gc) = make(false); c.primeWord(codes: [5, 4, 11, 2, 1, 45], layout: en); c.handle(.keyDown, space()); spin(0.05)
+            check("SkipPasswords: вимкнено — звичайне слово без цифр виправляється як і раніше (регресія)", gc().count == 1)
+            let (d, gd) = make(true); d.primeWord(codes: [5, 4, 11, 2, 1, 45], layout: en); d.handle(.keyDown, space()); spin(0.05)
+            check("SkipPasswords: увімкнено — звичайне слово виправляється (регресія)", gd().count == 1)
+            _ = c
+            // ручне виправлення (подвійний Shift → manualConvert) від перемикача не залежить
+            let (e, ge) = make(true); e.primeWord(codes: word, layout: en); e.manualConvert()
+            let (f, gf) = make(false); f.primeWord(codes: word, layout: en); f.manualConvert()
+            check("SkipPasswords: ручне виправлення однакове при вимкненому й увімкненому (як ConvertSmart у Windows)", ge().count == 1 && gf().count == 1 && ge()[0] == gf()[0])
+        }
+    }
     check("налаштування: тести не чіпали справжній домен", SettingsStore.items.map { UserDefaults(suiteName: SettingsStore.suiteName)!.object(forKey: $0.key) as? Bool } == realBefore)
     // 13. Відкладені дії afterQuiet: покоління стану, пауза, stop, перевищення очікування (без жодного вводу, без tap)
     do {
@@ -1174,6 +1215,14 @@ func runSelfTest() -> Bool {
             do { secure = true
                 let (_, io, t) = make(.text("ghbdsn")); var out: Outcome?; t.isSecure = { true }; t.run(.fixLayout, viaMenu: true) { out = $0 }
                 check("виправити виділене: поле пароля / Secure Input — нічого не робимо", out == .blocked("поле пароля") && io.reads == 0 && io.writes.isEmpty && switched.isEmpty); secure = false }
+                // M6.1: захист справжніх полів паролів не залежить від SkipPasswords
+                for tool in [TextTool.fixLayout, .translit, .amount, .cycleCase] {
+                    let (m, io, t) = make(.text("ghbdsn")); m.skipPasswords = false; t.isSecure = { true }; var o: Outcome?; t.run(tool, viaMenu: true) { o = $0 }
+                    check("SkipPasswords вимкнено: поле пароля / Secure Input блокує «\(tool.title)»", o == .blocked("поле пароля") && io.reads == 0 && io.writes.isEmpty && switched.isEmpty)
+                }
+                do { let (m, io, t) = make(.text("Qwe12rty")); m.skipPasswords = true; t.isSecure = { false }; var o: Outcome?; t.run(.fixLayout, viaMenu: true) { o = $0 }
+                    var o2: Outcome?; let (m2, io2, t2) = make(.text("Qwe12rty")); m2.skipPasswords = false; t2.isSecure = { false }; t2.run(.fixLayout, viaMenu: true) { o2 = $0 }
+                    check("SkipPasswords: виправлення виділеного не застосовує евристику (як ConvertSmart): однаковий результат", o == o2 && io.writes.count == io2.writes.count) }
             r = run(.fixLayout, .text("ghbdsn")) { _, io in io.duringRead = { io.pid = 200 } }
             check("виправити виділене: фокус змінився між читанням і записом — запису й перемикання немає", r.0 == .blocked("умови змінились") && r.1.writes.isEmpty && r.1.aborts == 1 && switched.isEmpty)
             r = run(.fixLayout, .text("ghbdsn")) { m, io in io.duringRead = { m.paused = true } }
