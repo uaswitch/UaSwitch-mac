@@ -264,14 +264,14 @@ func runSelfTest() -> Bool {
     let store = SettingsStore(defaults: ud)
     let m0 = fresh()
     check("налаштування: стандартні значення Monitor збігаються зі стандартними в сховищі", SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
-    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 20 && Set(SettingsStore.items.map { $0.key }).count == 20)
+    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 22 && Set(SettingsStore.items.map { $0.key }).count == 22)
     check("налаштування: без запису лишаються стандартні, нічого не застосовано", store.load(into: m0) == 0 && SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
     check("налаштування: завантаження нічого не пише у сховище", SettingsStore.items.allSatisfy { ud.object(forKey: $0.key) == nil })
     // усе вимкнено (і пауза увімкнена) → «перезапуск» → відновлено
     for i in SettingsStore.items { m0[keyPath: i.path] = i.inverted ? true : false }
     store.save(from: m0)
     let m1 = fresh()
-    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 26 /* 20 перемикачів + список виключень + 4 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl)
+    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 28 /* 22 перемикачі + список виключень + 4 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl && !m1.fixOtherCyrillic && !m1.fixUaInRu)
     check("налаштування: «Enabled» у сховищі — протилежне до паузи (як у Windows)", ud.object(forKey: "Enabled") as? Bool == false && ud.object(forKey: "AutoMode") as? Bool == false)
     // один перемикач
     m1.autoReplace = true; store.save(from: m1)
@@ -281,7 +281,7 @@ func runSelfTest() -> Bool {
     for i in SettingsStore.items { m2[keyPath: i.path] = i.inverted ? false : true }
     store.save(from: m2)
     let m3 = fresh(); store.load(into: m3)
-    check("налаштування: повторне ввімкнення зберігається", flags(m3) == flags(fresh()) && !m3.paused)
+    check("налаштування: повторне ввімкнення зберігається", flags(m3) == SettingsStore.items.map { !$0.inverted } && !m3.paused)
     // частково відсутні: лише один запис, решта стандартні
     store.reset()
     check("налаштування: reset прибирає всі записи", SettingsStore.items.allSatisfy { ud.object(forKey: $0.key) == nil })
@@ -299,7 +299,7 @@ func runSelfTest() -> Bool {
     check("налаштування: текст true/false приймається, число 0 — ні (не булеве)", store.load(into: m6) == 2 && !m6.autoMode && m6.fixCaps && m6.fixTwoCaps)
     ud.set(true, forKey: "НевідомийКлюч"); ud.set(false, forKey: "FixApostrophe")
     let m7 = fresh()
-    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 20)
+    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 22)
     // M5.3: DoubleShift / DoubleCtrl (стандартно true, як у Windows) — збереження, відновлення, пошкоджені значення
     do {
         store.reset()
@@ -1681,6 +1681,141 @@ func runSelfTest() -> Bool {
             m.onManualSelection = { sel += 1; t.run(.fixLayout, viaMenu: false) }
             m.paused = true; m.manualConvert()
             check("M5.6: пауза — manualConvert нічого не запускає", sel == 0 && t.extend == nil) }
+    }
+    // M6.4: FixOtherCyrillic і FixUaInRu (TryOtherCyrillic). Розкладки RU/BE — справжні встановлені в системі (навіть вимкнені);
+    // нічого не вмикається й не перемикається: поточну розкладку й перемикання підмінено, друк — через dryRun.
+    do {
+        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        let realLayout = layouts.current()?.id
+        let data = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-selftest-m64-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: data) }
+        func src(_ n: String) -> Layouts.Source? { Layouts.installed("com.apple.keylayout." + n) }
+        let ua = layouts.ua!, us = layouts.en!
+        /// Коди клавіш за тим, що вони дають у розкладці `l` (для «набору» конкретного тексту саме в ній).
+        func codes(_ text: String, _ l: Layouts.Source) -> [UInt16]? {
+            var out: [UInt16] = []
+            for ch in text { guard let k = Layouts.charKeys.first(where: { layouts.char(key: $0, shift: false, caps: false, in: l) == ch }) else { return nil }; out.append(k) }
+            return out
+        }
+        func read(_ ks: [UInt16], _ l: Layouts.Source) -> String { String(ks.compactMap { layouts.char(key: $0, shift: false, caps: false, in: l) }) }
+        check("M6.4: російський список завантажено (ru.txt.gz)", detector.hasRussianList && detector.isRussianWord("стороны") && detector.isRussianWord("Этот") && !detector.isRussianWord("привыт"))
+
+        func decide(_ ru: String, _ u: String, _ e: String, other: Bool = true, uaInRu: Bool = true, excepted: Bool = false) -> OtherCyrillic.Target? {
+            OtherCyrillic.decide(ru: ru, ua: u, en: e, fixOther: other, fixUaInRu: uaInRu, detector: detector, excepted: { _ in excepted })
+        }
+        check("M6.4: руддщ → англійська", decide("руддщ", "руддщ", "hello") == .en)
+        check("M6.4: привыт → українська", decide("привыт", "привіт", "ghbdsn") == .ua)
+        check("M6.4: хвостовий розділовий знак не заважає", decide("привыт,", "привіт,", "ghbdsn,") == .ua)
+        check("M6.4: FixUaInRu вимкнено — привыт не чіпаємо", decide("привыт", "привіт", "ghbdsn", uaInRu: false) == nil)
+        check("M6.4: FixOtherCyrillic вимкнено — руддщ не чіпаємо, привыт працює", decide("руддщ", "руддщ", "hello", other: false) == nil && decide("привыт", "привіт", "ghbdsn", other: false) == .ua)
+        check("M6.4: обидва вимкнені", decide("руддщ", "руддщ", "hello", other: false, uaInRu: false) == nil)
+        check("M6.4: коротше 3 символів", decide("шы", "ші", "is") == nil)
+        check("M6.4: слово-виняток", decide("привыт", "привіт", "ghbdsn", excepted: true) == nil && decide("руддщ", "руддщ", "hello", excepted: true) == nil)
+        check("M6.4: схоже на пароль", decide("руддщ1", "руддщ1", "hello1") == nil && decide("ру@дщ", "ру@дщ", "he@lo") == nil)
+        check("M6.4: без ы/э/ъ/ё українське не вгадуємо", decide("привт", "привіт", "ghbdn") != .ua)
+
+        for name in ["Russian", "RussianWin", "Russian-Phonetic", "Byelorussian"] {
+            guard let l = src(name) else { check("M6.4: розкладка \(name) є в системі", false); continue }
+            check("M6.4: \(name) визначається як російська/білоруська (TIS)", l.isOtherCyrillic && !l.isUa, l.language)
+            // англійське й українське слова набрані саме в цій розкладці: читання — з її справжньої карти
+            if let k = codes("hello", us) {
+                let r = read(k, l)
+                check("M6.4: \(name): «\(r)» → hello", decide(r, read(k, ua), "hello") == .en)
+            }
+            if let k = codes("привіт", ua) {
+                let r = read(k, l), want: OtherCyrillic.Target? = r.contains(where: { "ыэъё".contains($0) }) && !detector.isRussianWord(r) ? .ua : nil
+                check("M6.4: \(name): «\(r)» (клавіші слова «привіт»)", decide(r, "привіт", read(k, us)) == want && (name == "Russian-Phonetic" || want == .ua), "\(String(describing: want))")
+            }
+        }
+        // Справжні російські слова на ЙЦУКЕН не виправляються
+        if let l = src("Russian") {
+            var bad: [String] = []
+            let words = ["привет", "спасибо", "сегодня", "стороны", "этот", "объект", "выход", "был", "мышь", "ещё", "пожалуйста", "работа", "хорошо", "который", "человек", "время", "рыба", "сын", "цветы", "этаж", "экран", "подъезд", "столы", "годы"]
+            var checked = 0
+            for w in words {
+                guard let k = codes(w, l) else { continue }
+                checked += 1
+                if decide(w, read(k, ua), read(k, us)) != nil { bad.append(w) }
+            }
+            check("M6.4: справжні російські слова не чіпаємо", checked >= 20 && bad.isEmpty, "перевірено \(checked), змінено: \(bad)")
+        }
+        check("M6.4: Polish Pro, UA й US не є російською чи білоруською", [src("PolishPro"), ua, us].allSatisfy { $0 != nil && !$0!.isOtherCyrillic })
+
+        // Поведінка Monitor на справжній російській карті: події клавіш → пробіл → dryRun
+        guard let ru = src("Russian") else { return false }
+        final class Box { var cur: Layouts.Source?; var got: [(Int, String)] = []; var selected: [String] = []; var front = "com.example.allowed" }
+        var n = 0
+        func make(other: Bool = true, uaInRu: Bool = false) -> (Monitor, Box) {
+            n += 1
+            let m = Monitor(detector: detector, layouts: layouts, dataDir: data.appendingPathComponent("\(n)", isDirectory: true)), b = Box()
+            b.cur = ru
+            m.fixOtherCyrillic = other; m.fixUaInRu = uaInRu; m.sentenceCaps = false
+            m.currentSource = { b.cur }; m.selectSource = { b.selected.append($0.id); b.cur = $0 }
+            m.frontBundleID = { b.front }; m.excluded = ExcludedApps(["com.example.excluded"])
+            m.hidIdle = { 1.0 }; m.dryRun = { b.got.append(($0, $1)) }
+            return (m, b)
+        }
+        func key(_ m: Monitor, _ c: UInt16) { let e = CGEvent(keyboardEventSource: nil, virtualKey: c, keyDown: true)!; e.flags = []; m.handle(.keyDown, e) }
+        func type(_ m: Monitor, _ text: String, _ l: Layouts.Source, space: Bool = true) { for c in codes(text, l) ?? [] { key(m, c) }; if space { key(m, 49) } }
+        func done(_ b: Box, _ erase: Int, _ text: String) -> Bool { b.got.count == 1 && b.got[0] == (erase, text) }
+
+        do { let (m, b) = make(); type(m, "руддщ", ru); spin(0.05)
+            check("M6.4: Monitor: руддщ␠ → «hello », перемкнуто на EN", done(b, 6, "hello ") && b.selected == [us.id], "\(b.got)")
+            key(m, 51); spin(0.05)
+            check("M6.4: Backspace повертає «руддщ » і російську розкладку", b.got.count == 2 && b.got[1] == (5, "руддщ ") && b.selected == [us.id, ru.id], "\(b.got)")
+            check("M6.4: скасоване слово потрапляє у винятки", m.exceptions.contains("руддщ"))
+            key(m, 49); b.got = []; type(m, "руддщ", ru); spin(0.05)
+            check("M6.4: слово-виняток більше не виправляється", b.got.isEmpty) }
+        do { let (m, b) = make(); type(m, "руддщ", ru); spin(0.05); m.manualConvert()
+            check("M6.4: подвійний Shift після виправлення повертає «руддщ » і RU", b.got.count == 2 && b.got[1] == (6, "руддщ ") && b.selected == [us.id, ru.id], "\(b.got)") }
+        do { let (m, b) = make(); m.undoAddsException = false; type(m, "руддщ", ru); spin(0.05); key(m, 51); spin(0.05)
+            check("M6.4: «Запам'ятовувати скасовані» вимкнено — без винятку", b.got.count == 2 && !m.exceptions.contains("руддщ")) }
+        do { let (m, b) = make(); type(m, "привыт", ru); spin(0.05)
+            check("M6.4: стандартно (FixUaInRu вимкнено) привыт не чіпаємо", b.got.isEmpty && b.selected.isEmpty) }
+        do { let (m, b) = make(uaInRu: true); type(m, "привыт", ru); spin(0.05)
+            check("M6.4: FixUaInRu: привыт␠ → «привіт », перемкнуто на UA", done(b, 7, "привіт ") && b.selected == [ua.id], "\(b.got)") }
+        do { let (m, b) = make(uaInRu: true); type(m, "привет", ru); type(m, "спасибо", ru); spin(0.05)
+            check("M6.4: Monitor: справжні російські слова лишаються", b.got.isEmpty && b.selected.isEmpty) }
+        do { let (m, b) = make(); if let p = src("PolishPro") { b.cur = p; type(m, "hello", p); for c in codes("hello", us) ?? [] { key(m, c) }; key(m, 49); spin(0.05) }
+            check("M6.4: Polish Pro не чіпаємо", b.got.isEmpty && b.selected.isEmpty) }
+        do { let (m, b) = make(); b.cur = us; type(m, "hello", us); b.cur = ua; type(m, "привіт", ua); spin(0.05)
+            check("M6.4: правильні слова в UA/EN лишаються", b.got.isEmpty && b.selected.isEmpty) }
+        // RespectManual: людина сама перемкнула на російську між словами
+        do { let (m, b) = make(); b.cur = us; type(m, "hello", us); b.cur = ru; type(m, "руддщ", ru); spin(0.05)
+            check("M6.4: перше слово після ручної зміни не чіпаємо (RespectManual)", b.got.isEmpty)
+            type(m, "руддщ", ru); spin(0.05)
+            check("M6.4: друге слово вже виправляється", done(b, 6, "hello ")) }
+        do { let (m, b) = make(); m.respectManual = false; b.cur = us; type(m, "hello", us); b.cur = ru; type(m, "руддщ", ru); spin(0.05)
+            check("M6.4: RespectManual вимкнено — виправляється одразу", done(b, 6, "hello ")) }
+        // захисти й відкладені дії
+        for (label, set) in [("ручна пауза", { (m: Monitor, _: Box) in m.paused = true }), ("програма-виняток", { _, b in b.front = "com.example.excluded" }),
+                             ("автопауза", { m, _ in m.setGameActive(true) }), ("автовиправлення вимкнено", { m, _ in m.autoMode = false })] as [(String, (Monitor, Box) -> Void)] {
+            let (m, b) = make(uaInRu: true); set(m, b); type(m, "руддщ", ru); type(m, "привыт", ru); spin(0.05)
+            check("M6.4: \(label) — нічого не чіпаємо", b.got.isEmpty && b.selected.isEmpty)
+        }
+        for (label, set) in [("пауза", { (m: Monitor, _: Box) in m.paused = true }), ("програма стала винятком", { _, b in b.front = "com.example.excluded" }),
+                             ("змінилась активна програма", { m, _ in m.frontAppChanged() }), ("нова клавіша", { m, _ in key(m, 0) }),
+                             ("клік мишею", { m, _ in m.handle(.leftMouseDown, CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left)!) }),
+                             ("правило вимкнено", { m, _ in m.fixOtherCyrillic = false })] as [(String, (Monitor, Box) -> Void)] {
+            let (m, b) = make(); var idle = 0.0; m.hidIdle = { idle }; type(m, "руддщ", ru)
+            set(m, b); idle = 1.0; spin(0.1)
+            check("M6.4: відкладене виправлення скасовано: \(label)", b.got.isEmpty && b.selected.isEmpty)
+        }
+        do { let (m, b) = make(); m.hidIdle = { 0 }; type(m, "руддщ", ru); spin(0.45)
+            check("M6.4: клавіатура не мовчить довше межі — дію відкинуто", b.got.isEmpty && m.droppedQuiet == 1) }
+        check("M6.4: розкладка машини не змінювалась", layouts.current()?.id == realLayout)
+        // налаштування
+        let suite = "ua.uaswitch.mac.selftest-m64-\(ProcessInfo.processInfo.processIdentifier)"
+        let ud = UserDefaults(suiteName: suite)!
+        defer { ud.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist")) }
+        let store = SettingsStore(defaults: ud)
+        let (a, _) = make(); a.fixOtherCyrillic = false; a.fixUaInRu = true
+        let d = Monitor(detector: detector, layouts: layouts, dataDir: data.appendingPathComponent("defaults", isDirectory: true))
+        check("M6.4: стандартні значення — FixOtherCyrillic увімкнено, FixUaInRu вимкнено", d.fixOtherCyrillic && !d.fixUaInRu)
+        store.save(from: a); store.load(into: d)
+        check("M6.4: налаштування зберігаються й відновлюються", !d.fixOtherCyrillic && d.fixUaInRu && ud.object(forKey: "FixOtherCyrillic") != nil && ud.object(forKey: "FixUaInRu") != nil)
+        store.reset(); store.load(into: d)
+        check("M6.4: reset повертає стандартні значення", d.fixOtherCyrillic && !d.fixUaInRu && ud.object(forKey: "FixOtherCyrillic") == nil && ud.object(forKey: "FixUaInRu") == nil)
     }
     print("\(total - fail)/\(total) пройдено")
     return fail == 0

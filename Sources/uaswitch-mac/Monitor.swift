@@ -18,6 +18,10 @@ final class Monitor {
     var backspaceUndo = true
     /// Автозаміна скорочень текстом після пробілу (`Settings.AutoReplace` у Windows, за замовчуванням увімкнено)
     var autoReplace = true
+    /// M6.4: англійське слово з російської чи білоруської розкладки («руддщ» → «hello»; `FixOtherCyrillic`, стандартно увімкнено)
+    var fixOtherCyrillic = true
+    /// M6.4, бета: українське слово з російської чи білоруської розкладки («привыт» → «привіт»; `FixUaInRu`, стандартно вимкнено)
+    var fixUaInRu = false
     /// Перше слово після ручної зміни розкладки не перекладається автоматично (`RespectManual` у Windows, за замовчуванням увімкнено)
     var respectManual = true
     /// Гарячі клавіші ⌃⌥+літера для виділеного тексту (`HotkeyTranslit`, `HotkeyAmount`, `HotkeyCase` у Windows, за замовчуванням увімкнено)
@@ -45,6 +49,9 @@ final class Monitor {
     /// Тільки для тестів: ідентифікатор поточної розкладки та перемикання (щоб не чіпати справжню розкладку машини).
     var currentLayoutID: (() -> String?)?
     var appLangSwitch: ((_ toUa: Bool) -> Bool)?
+    /// Тільки для тестів: поточна розкладка й перемикання, щоб подавати клавіші «в російській» без зміни розкладки машини.
+    lazy var currentSource: () -> Layouts.Source? = { [unowned self] in lay.current() }
+    var selectSource: ((Layouts.Source) -> Void)?
     /// Bundle id активної програми. У тестах підміняється (E2E не вводить у сторонні застосунки).
     var frontBundleID: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
     /// Чи активна зараз програма з виключень. Перевіряється на кожній клавіші, перед кожним записом і перед виконанням відкладеної дії.
@@ -147,6 +154,7 @@ final class Monitor {
     /// Це єдине місце, де програма пише набране слово на диск (локально, у exceptions.txt); вимикається в меню.
     var undoAddsException = true
     private var autoOriginal: String?        // що було набрано до автовиправлення (для винятку при скасуванні)
+    private var autoFrom: Layouts.Source?    // M6.4: російська/білоруська розкладка, з якої виправили слово (`AutoFrom`): скасування повертає в неї
 
     /// Стан слова до автодії: за ним Backspace повертає все як було (аналог `ArmedVersion`/`UndoAuto` у Windows).
     private struct Snap { let keys: [Key], shown: Layouts.Source?, wordLayout: Layouts.Source?, shownCount: Int, screenText: String?
@@ -168,13 +176,16 @@ final class Monitor {
         later { [self] in
             guard seen == mark, canWrite() else { reset(); return } // людина вже друкує далі або перейшла в інше поле
             earlyTimer?.invalidate(); tailTimer?.invalidate()
-            let src = CGEventSource(stateID: .privateState)
-            for _ in 0..<max(0, u.erase - 1) { post(src, key: 51) }
-            typeString(src, u.text)
+            if let d = dryRun { d(max(0, u.erase - 1), u.text) }
+            else {
+                let src = CGEventSource(stateID: .privateState)
+                for _ in 0..<max(0, u.erase - 1) { post(src, key: 51) }
+                typeString(src, u.text)
+            }
             let s = u.snap
             keys = s.keys; shown = s.shown; wordLayout = s.wordLayout; shownCount = s.shownCount; screenText = s.screenText
             autoFix = s.autoFix; autoLayout = s.autoLayout; earlyDone = s.earlyDone; commaDone = s.commaDone; recentWords = s.recentWords
-            autoOriginal = s.autoOriginal; lagFrom = s.lagFrom
+            autoOriginal = s.autoOriginal; lagFrom = s.lagFrom; autoFrom = nil
             if u.layout != nil, let p = s.shown { selectOwn(p) } // розкладка, в якій слово набирали
             noAuto = true // слово вже скасовано людиною: авто його більше не чіпає
             if undoAddsException, let w = u.exception { exceptions.add(w) }
@@ -225,7 +236,7 @@ final class Monitor {
     }
     deinit { stop() }
 
-    func reset() { generation &+= 1; manualLayout = false; undo = nil; autoOriginal = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
+    func reset() { generation &+= 1; manualLayout = false; undo = nil; autoOriginal = nil; autoFrom = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
     func resetAll() { reset(); recent.removeAll(); lastLayout = nil; lastFocus = nil; ownTarget = nil }
 
     func handle(_ type: CGEventType, _ ev: CGEvent) { // internal: тести подають події напряму, без tap і без HID
@@ -266,7 +277,7 @@ final class Monitor {
             if trailing == 1 { wordEnded() }
             if trailing > 1 { flushTail(); reset() }
         case _ where Layouts.charKeys.contains(code):
-            guard let cur = lay.current() else { reset(); return }
+            guard let cur = currentSource() else { reset(); return }
             var late = false
             if trailing > 0 {
                 flushTail(); pushHistory()
@@ -429,7 +440,11 @@ final class Monitor {
     private func wordEnded() {
         // Автозаміна — перше правило (як у `AutoCheckCore` у Windows): працює й коли автовиправлення вимкнено, сильніша за винятки й решту правил
         if autoReplace, !noAuto, lay.ready, tryAutoReplace() { return }
-        guard autoMode, !noAuto, lay.ready, let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return }
+        guard autoMode, !noAuto, lay.ready, let cur = shown, let ua = lay.ua, let en = lay.en else { return }
+        if cur.id != ua.id, cur.id != en.id { // інші розкладки: лише російська й білоруська, решту (Polish Pro тощо) не чіпаємо
+            if cur.isOtherCyrillic { tryOtherCyrillic(cur, ua: ua, en: en) }
+            return
+        }
         let alt = cur.id == ua.id ? en : ua
         guard let ct = reading(cur), let at = reading(alt) else { return }
         let n = keys.count // до виконання блоку користувач міг уже друкувати далі — тоді нічого не чіпаємо
@@ -476,6 +491,24 @@ final class Monitor {
             return
         }
         schedule { self.applyAuto(fix, layout ? alt : nil) }
+    }
+
+    /// `TryOtherCyrillic` у Windows: слово набрано з російською чи білоруською розкладкою, а призначалось для української чи англійської.
+    /// Перше слово після ручної зміни розкладки (`RespectManual`) не чіпаємо. Усі захисти запису — ті самі, що й в інших правил
+    /// (`afterQuiet`, `canWrite`: пауза, виключення, Secure Input, поле пароля, фокус, нові клавіші).
+    private func tryOtherCyrillic(_ cur: Layouts.Source, ua: Layouts.Source, en: Layouts.Source) {
+        guard fixOtherCyrillic || fixUaInRu, !(manualLayout && respectManual), let ru = reading(cur), let u = reading(ua), let e = reading(en),
+              let target = OtherCyrillic.decide(ru: ru, ua: u, en: e, fixOther: fixOtherCyrillic, fixUaInRu: fixUaInRu,
+                                                detector: det, excepted: exceptions.blocks) else { return }
+        let n = keys.count, to = target == .ua ? ua : en, text = target == .ua ? u : e
+        afterQuiet(Self.wordQuiet) { [self] in
+            guard target == .ua ? fixUaInRu : fixOtherCyrillic, autoMode, trailing == 1, keys.count == n, !noAuto else { return }
+            let s = snap()
+            guard replace(with: text, layout: to, auto: true) else { return }
+            armUndo(s, exception: ru.lowercased(), layout: to) // Backspace повертає російське прочитання й розкладку
+            autoOriginal = ru.lowercased(); autoFrom = cur; autoLayout = true; autoFix = .none
+            if verbose { log(target == .ua ? "Українське слово з російської чи білоруської розкладки" : "Англійське слово з російської чи білоруської розкладки") }
+        }
     }
 
     /// Скорочення → текст. Слово має бути набране однією розкладкою; скорочення, набране в іншій розкладці, теж спрацьовує.
@@ -602,7 +635,7 @@ final class Monitor {
         }
         guard replace(with: next, layout: nil, auto: false) else { return false }
         if allFound { keys = nk; screenText = nil } else { screenText = next }
-        noAuto = true; earlyDone = false; autoLayout = false; autoFix = .none; undo = nil // регістр людина обрала сама: далі слово автоматика не чіпає
+        noAuto = true; earlyDone = false; autoLayout = false; autoFix = .none; autoFrom = nil; undo = nil // регістр людина обрала сама: далі слово автоматика не чіпає
         return true
     }
 
@@ -614,6 +647,10 @@ final class Monitor {
         // Слово, яке щойно набрали, має пріоритет; без нього — виділений текст (ConvertSmart у Windows)
         if keys.isEmpty, !paused { onManualSelection?(); return }
         guard lay.ready, !keys.isEmpty, !blocked, !paused, let cur = shown, let ua = lay.ua, let en = lay.en else { return }
+        if let from = autoFrom { // M6.4: скасувати виправлення з російської/білоруської — назад у той самий текст і розкладку
+            if let t = reading(from), replace(with: t, layout: from, auto: false) { autoFrom = nil; noAuto = true; autoLayout = false; learnException() }
+            return
+        }
         if autoFix != .none { // як RevertAuto у Windows: спершу повертаємо регістр, який виправила автоматика
             keys = Self.flipped(keys, autoFix); autoFix = .none
             if !autoLayout { // автоматика змінила лише регістр — подвійний Shift скасовує саме його
@@ -725,7 +762,7 @@ final class Monitor {
         guard lay.select(t) else { ownTarget = nil; return false }
         return true
     }
-    private func selectOwn(_ l: Layouts.Source) { if l.id != lay.current()?.id { ownTarget = l.id }; lay.select(l) }
+    private func selectOwn(_ l: Layouts.Source) { if l.id != currentSource()?.id { ownTarget = l.id }; if let s = selectSource { s(l) } else { lay.select(l) } }
 
     /// Поле пароля за Accessibility (AXSecureTextField) — додатково до Secure Input.
     func secureFieldFocused() -> Bool {

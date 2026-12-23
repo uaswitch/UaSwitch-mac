@@ -84,3 +84,11 @@
 - Відмінності від Windows (глобальна розкладка macOS) і ручний QA — docs/development.md, «AppLanguages (M6.3)»; M10: пункт 12.
 - Ручний QA M6.3 (користувач): PASS — ChatGPT EN, TextEdit UA, перемикання при активації, ручна зміна не перезаписується, відновлення при повторній активації. Кроки 4–10 не перевірені — M10, пункт 12.
 - M6.3 прийнято й закомічено локально; push не робити; M6.4 не починати.
+
+## Update: M6.4 FixOtherCyrillic + FixUaInRu (selftest 673/673; E2E m64 29/29; ручний QA користувача не проводився)
+- `OtherCyrillic.swift` (чисте рішення), `Detector.ruSig`, `Layouts.Source.language`, `Monitor.tryOtherCyrillic`, ключі `FixOtherCyrillic` (true) і `FixUaInRu` (false), два пункти меню; `tools/othercyrillic-parity/` (0 розбіжностей).
+- Рішення: скасування (Backspace, подвійний Shift) повертає RU/BE, хоча у Windows воно через відсутній `AutoConverted` не працює; евристика пароля тут незалежна від `SkipPasswords`, як у Windows.
+- Відмінності, обмеження, ручний QA — docs/development.md, «FixOtherCyrillic і FixUaInRu (M6.4)»; M10: пункт 13.
+- `tools/e2e-m64/run.sh` + `UASWITCH_E2E_ONLY=m64`: 29 PASS; розкладки відновлено. Процес restore бачив у списку японські методи й Ainu, яких не було ні в знімку, ні в наступному процесі (причину не встановлено) — звіряти окремим процесом.
+- Порівняння з C#: 111 066, 0 розбіжностей. Остаточну версію обгортки повністю не проганяли.
+- M6.4 прийнято й закомічено локально; push не робити; M6.5 не починати.

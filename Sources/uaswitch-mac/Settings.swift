@@ -29,6 +29,8 @@ final class SettingsStore {
         Item(key: "PauseInGames", path: \.pauseInGames, standard: true, inverted: false),
         Item(key: "AutoReplace", path: \.autoReplace, standard: true, inverted: false),
         Item(key: "RespectManual", path: \.respectManual, standard: true, inverted: false),
+        Item(key: "FixOtherCyrillic", path: \.fixOtherCyrillic, standard: true, inverted: false),
+        Item(key: "FixUaInRu", path: \.fixUaInRu, standard: false, inverted: false),
         Item(key: "HotkeyTranslit", path: \.hotkeyTranslit, standard: true, inverted: false),
         Item(key: "HotkeyAmount", path: \.hotkeyAmount, standard: true, inverted: false),
         Item(key: "HotkeyCase", path: \.hotkeyCase, standard: true, inverted: false),

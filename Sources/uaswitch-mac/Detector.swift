@@ -77,6 +77,10 @@ final class Detector {
 
     private(set) var ua: Lang!, en: Lang!
     private var apoKeys = Set<String>(), apoFirst = Set<Character>(), gKeys = Set<String>()
+    /// Російські слова з ы/э/ъ/ё (`_ruSig` у Windows): щоб «стороны» не стало «стороні».
+    private var ruSig = Set<String>()
+    var hasRussianList: Bool { !ruSig.isEmpty }
+    func isRussianWord(_ w: String) -> Bool { ruSig.contains(Self.normalize(w).lowercased()) }
     private(set) var ready = false
 
     /// Повертає false, якщо словників не знайдено.
@@ -89,6 +93,7 @@ final class Detector {
             if let q = k.firstIndex(of: "'") { apoFirst.insert(k[k.index(after: q)]) }
         }
         for k in Dictionaries.words("g.txt.gz", in: dir) { gKeys.insert(k) }
+        for k in Dictionaries.words("ru.txt.gz", in: dir) where !k.isEmpty { ruSig.insert(k) }
         ready = !ua.rank.isEmpty && !en.rank.isEmpty
         if ready { ua.buildPrefixIndex(); en.buildPrefixIndex() } // заздалегідь: у tap-колбеку будувати не можна
         return ready

@@ -3,7 +3,11 @@ import Foundation
 
 /// Розкладки через Text Input Sources (TIS) і UCKeyTranslate — штатні API, без прав понад Accessibility/Input Monitoring.
 final class Layouts {
-    struct Source { let ref: TISInputSource; let id: String; let isUa: Bool }
+    struct Source {
+        let ref: TISInputSource; let id: String; let isUa: Bool; let language: String
+        /// Російська чи білоруська (основна мова розкладки за TIS): для них діє `TryOtherCyrillic`.
+        var isOtherCyrillic: Bool { language == "ru" || language == "be" }
+    }
     private(set) var ua: Source?, en: Source?
     var ready: Bool { ua != nil && en != nil }
     /// Ключі, що дають літери/розділові знаки (ANSI-кодові клавіші + ISO «§/`»); решту (Enter, Tab…) ігноруємо.
@@ -17,7 +21,13 @@ final class Layouts {
     private static func make(_ s: TISInputSource) -> Source {
         let id = prop(s, kTISPropertyInputSourceID) as? String ?? ""
         let langs = prop(s, kTISPropertyInputSourceLanguages) as? [String] ?? []
-        return Source(ref: s, id: id, isUa: langs.first == "uk")
+        return Source(ref: s, id: id, isUa: langs.first == "uk", language: langs.first ?? "")
+    }
+
+    /// Встановлена в системі розкладка за ідентифікатором, навіть вимкнена (нічого не вмикає й не перемикає). Для selftest.
+    static func installed(_ id: String) -> Source? {
+        let filter = [kTISPropertyInputSourceID: id as CFString] as CFDictionary
+        return (TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource])?.first.map(make)
     }
 
     /// Шукає УВІМКНЕНІ розкладки: українську й англійську (віддаємо перевагу US/ABC).

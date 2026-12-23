@@ -236,11 +236,107 @@ func runE2E(_ m: Monitor) {
         exit(failed == 0 ? 0 : 1)
     }
 
+    /// M6.4 (`UASWITCH_E2E_ONLY=m64`): лише сценарії російської й білоруської розкладок у власному вікні. Розкладки RU/BE й Polish Pro
+    /// вмикає та потім вимикає `tools/e2e-m64/run.sh`; сам тест їх тільки вибирає. Буфер обміну, справжні налаштування й списки не використовуються.
+    func runM64() {
+        var skips = 0, passes = 0
+        func skip(_ name: String, _ why: String) { skips += 1; print("SKIP \(name): \(why)") }
+        func check(_ name: String, _ got: String, _ want: String, _ l: Layouts.Source? = nil) {
+            let before = fails; expect(name, got, want, layout: l); if fails == before { passes += 1 }
+        }
+        func src(_ n: String) -> Layouts.Source? {
+            guard let s = Layouts.installed("com.apple.keylayout." + n) else { return nil }
+            layouts.select(s); pump(0.3)
+            return layouts.current()?.id == s.id ? s : nil
+        }
+        /// Набір тексту клавішами конкретної розкладки (який символ дає клавіша — з її карти).
+        func typeIn(_ l: Layouts.Source, _ text: String) {
+            for ch in text {
+                if ch == " " { key(49); continue }
+                guard let k = Layouts.charKeys.first(where: { layouts.char(key: $0, shift: false, caps: false, in: l) == ch }) else { fails += 1; print("FAIL немає клавіші для «\(ch)»"); continue }
+                key(CGKeyCode(k))
+            }
+        }
+        func begin(_ l: Layouts.Source, other: Bool = true, uaInRu: Bool = false) {
+            fresh(l); m.fixOtherCyrillic = other; m.fixUaInRu = uaInRu; m.paused = false; m.autoMode = true; m.skipPasswords = true
+        }
+        let ru = src("Russian"), ruWin = src("RussianWin"), phonetic = src("Russian-Phonetic"), be = src("Byelorussian")
+        for (name, l) in [("Russian", ru), ("RussianWin", ruWin), ("Russian-Phonetic", phonetic), ("Byelorussian", be)] {
+            guard let l else { skip("\(name): усі сценарії", "розкладку не вдалося вибрати"); continue }
+            begin(l); type("hello "); pump(0.7)
+            check("\(name): клавіші hello → EN", tv.string, "hello ", us)
+            begin(l, uaInRu: true); type("ghbdsn "); pump(0.7)
+            if name == "Russian-Phonetic" { check("\(name): клавіші ghbdsn (без ы/э/ъ/ё) не чіпаємо", tv.string, "гчбдсн ", l) }
+            else { check("\(name): клавіші ghbdsn, FixUaInRu → UA", tv.string, "привіт ", ua) }
+        }
+        if let ru {
+            begin(ru); type("ghbdsn "); pump(0.7)
+            check("RU: FixUaInRu вимкнено (стандарт) — «привыт» лишається", tv.string, "привыт ", ru)
+            begin(ru, uaInRu: true)
+            for w in ["привет", "спасибо", "стороны", "этот", "сегодня", "объект", "был"] { typeIn(ru, w + " "); pump(0.35) }
+            pump(0.4)
+            check("RU: справжні російські слова без змін", tv.string, "привет спасибо стороны этот сегодня объект был ", ru)
+            begin(ru, other: false, uaInRu: false); type("hello "); pump(0.7)
+            check("RU: обидва вимкнені — hello не чіпаємо", tv.string, "руддщ ", ru)
+            begin(ru, other: false, uaInRu: false); type("ghbdsn "); pump(0.7)
+            check("RU: обидва вимкнені — ghbdsn не чіпаємо", tv.string, "привыт ", ru)
+
+            begin(ru); type("hello "); pump(0.7); check("Backspace: передумова", tv.string, "hello ", us)
+            key(51); pump(0.7)
+            check("Backspace повертає «руддщ » і RU", tv.string, "руддщ ", ru)
+            check("Backspace: слово у винятках (тимчасовий список)", String(m.exceptions.contains("руддщ")), "true")
+            tv.string = ""; m.resetAll(); setLayout(ru); typeIn(ru, "руддщ "); pump(0.7)
+            check("після скасування слово-виняток не виправляється", tv.string, "руддщ ", ru)
+
+            begin(ru, uaInRu: true); type("ghbdsn "); pump(0.7); check("Backspace UA: передумова", tv.string, "привіт ", ua)
+            key(51); pump(0.7)
+            check("Backspace повертає «привыт » і RU", tv.string, "привыт ", ru)
+
+            begin(ru); type("hello "); pump(0.7); shiftTap(); shiftTap(); pump(0.7)
+            check("подвійний Shift повертає «руддщ » і RU", tv.string, "руддщ ", ru)
+            begin(ru, uaInRu: true); type("ghbdsn "); pump(0.7); shiftTap(); shiftTap(); pump(0.7)
+            check("подвійний Shift повертає «привыт » і RU", tv.string, "привыт ", ru)
+
+            begin(us); type("hello "); pump(0.5); setLayout(ru); type("hello "); pump(0.7)
+            check("RespectManual: перше слово після ручного перемикання не чіпаємо", tv.string, "hello руддщ ", ru)
+            type("hello "); pump(0.7)
+            check("RespectManual: друге слово виправляється", tv.string, "hello руддщ hello ", us)
+
+            begin(ru); m.paused = true; type("hello "); pump(0.7)
+            check("ручна пауза: не чіпаємо", tv.string, "руддщ ", ru)
+            m.paused = false
+
+            m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; layouts.select(ru); pump(0.4)
+            if layouts.current()?.id != ru.id { skip("поле пароля з RU", "macOS не дозволяє російську розкладку в захищеному полі (розкладка після фокуса: \(layouts.current()?.id ?? "?"))") }
+            else {
+                let on = IsSecureEventInputEnabled(); type("hello "); pump(0.7)
+                check("поле пароля (SecureInput=\(on)): не чіпаємо", secure.stringValue, "руддщ ", ru)
+            }
+            secure.stringValue = ""; win.makeFirstResponder(tv); pump(0.2)
+        }
+        // регресія UA/EN
+        begin(us, uaInRu: true); type("ghbdsn "); pump(0.7); check("регресія: EN→UA", tv.string, "привіт ", ua)
+        begin(ua, uaInRu: true); type("hello "); pump(0.7); check("регресія: UA→EN", tv.string, "hello ", us)
+        begin(us, uaInRu: true); type("hello world "); pump(0.7); check("регресія: правильний англійський текст", tv.string, "hello world ", us)
+        begin(ua, uaInRu: true); typeUa("привіт "); pump(0.7); check("регресія: правильний український текст", tv.string, "привіт ", ua)
+        if let pl = src("PolishPro") {
+            begin(pl, uaInRu: true); type("hello ghbdsn "); pump(0.8)
+            check("Polish Pro: нічого не чіпаємо", tv.string, "hello ghbdsn ", pl)
+        } else { skip("Polish Pro", "розкладку не вдалося вибрати") }
+
+        m.paused = true; m.resetAll()
+        if let o = orig { layouts.select(o); pump(0.2) }
+        try? FileManager.default.removeItem(at: e2eData)
+        print("M6.4 E2E: PASS \(passes), FAIL \(fails), SKIP \(skips)")
+        exit(fails == 0 ? 0 : 1)
+    }
+
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
         // Запобіжник: синтетичні клавіші йдуть у фронтальну програму — друкуємо лише коли наше вікно справді активне.
         for _ in 0..<20 where !(NSApp.isActive && win.isKeyWindow) { NSApp.activate(ignoringOtherApps: true); win.makeKeyAndOrderFront(nil); pump(0.1) }
         guard NSApp.isActive, win.isKeyWindow else { log("e2e: вікно не стало активним — нічого не друкую"); exit(4) }
         if ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "fast" { runFast(); return }
+        if ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "m64" { runM64(); return }
         // `UASWITCH_E2E_ONLY=section24`: лише секція 24 (подвійний Ctrl) з тією самою ініціалізацією (ізольований домен налаштувань, restart, підміна активної програми).
         let only25 = ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "section25"
         // `UASWITCH_E2E_ONLY=section26`: лише секція 26 (послідовне виправлення, M5.6); секції 24 і 25 у цьому режимі не виконуються.
