@@ -22,6 +22,8 @@ final class SettingsStore {
         Item(key: "EarlySwitch", path: \.earlySwitch, standard: true, inverted: false),
         Item(key: "AutoComma", path: \.autoComma, standard: true, inverted: false),
         Item(key: "SpaceAfterPunct", path: \.spaceAfterPunct, standard: true, inverted: false),
+        Item(key: "FixApostrophe", path: \.fixApostrophe, standard: true, inverted: false),
+        Item(key: "FixG", path: \.fixG, standard: true, inverted: false),
         Item(key: "FixCaps", path: \.fixCaps, standard: true, inverted: false),
         Item(key: "FixTwoCaps", path: \.fixTwoCaps, standard: true, inverted: false),
         Item(key: "SentenceCaps", path: \.sentenceCaps, standard: true, inverted: false),

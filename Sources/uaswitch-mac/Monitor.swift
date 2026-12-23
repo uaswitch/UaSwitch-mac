@@ -14,6 +14,8 @@ final class Monitor {
     /// `SkipPasswords` у Windows, лише евристика: слова, схожі на пароль («Qwe12rty», «p@ss»), автоматика не чіпає. Поля паролів, Secure Input і AXSecureTextField блокуються завжди, незалежно від цього перемикача.
     var skipPasswords = true
     var autoComma = true, spaceAfterPunct = true, fixCaps = true, fixTwoCaps = true, sentenceCaps = true
+    /// Апостроф і «ґ» за словником (`FixApostrophe`, `FixG` у Windows). Впливають лише на виправлення написання, не на визначення мови.
+    var fixApostrophe = true, fixG = true
     /// Backspace одразу після автовиправлення скасовує його (`BackspaceUndo` у Windows, за замовчуванням увімкнено)
     var backspaceUndo = true
     /// Автозаміна скорочень текстом після пробілу (`Settings.AutoReplace` у Windows, за замовчуванням увімкнено)
@@ -489,7 +491,7 @@ final class Monitor {
         guard let ct = reading(cur), let at = reading(alt) else { return }
         let n = keys.count // до виконання блоку користувач міг уже друкувати далі — тоді нічого не чіпаємо
         func schedule(_ act: @escaping () -> Void) { afterQuiet(Self.wordQuiet) { if self.trailing == 1, self.keys.count == n, !self.noAuto { act() } } }
-        func spelling() -> String? { cur.isUa ? det.fixSpelling(ct, apo: "'", apostrophe: true, g: true) : nil }
+        func spelling() -> String? { cur.isUa ? det.fixSpelling(ct, apo: "'", apostrophe: fixApostrophe, g: fixG) : nil }
         func fixText(_ f: String, comma: Bool = false) { let s = snap(); if replace(with: f, layout: nil, auto: true) { if comma { commaDone = true }; armUndo(s) } }
 
         if earlyDone { // уже виправлено на льоту: лишаються апостроф/ґ, велика літера на початку речення і кома
@@ -588,7 +590,8 @@ final class Monitor {
     private func applyAuto(_ fix: Fix, _ target: Layouts.Source?) {
         guard let l = target ?? shown else { return }
         let fk = Self.flipped(keys, fix)
-        guard let t = reading(l, fk) else { return }
+        guard var t = reading(l, fk) else { return }
+        if target?.isUa == true, let spelled = spelledUa(t) { t = spelled } // переклад на українську — одразу з апострофом і «ґ» (vzcj → м'ясо)
         let orig = shown.flatMap { reading($0) }?.lowercased() // що було набрано: для винятку при скасуванні
         let before = keys, s = snap()
         keys = fk
@@ -598,6 +601,13 @@ final class Monitor {
             autoFix = fix; if target != nil { autoLayout = true } // після раннього виправлення мова вже змінена автоматикою
             if fix == .caps { turnCapsOff() }
         } else if !keys.isEmpty { keys = before }
+    }
+
+    /// `SpellUa` у Windows: апостроф і «ґ» за словником (з урахуванням перемикачів) для слова з можливими розділовими знаками в кінці.
+    private func spelledUa(_ text: String) -> String? {
+        let core = Rules.trimEnd(text, ".,!?;:\")»")
+        guard let f = det.fixSpelling(core, apo: "'", apostrophe: fixApostrophe, g: fixG), f.count >= core.count else { return nil }
+        return f + String(text.dropFirst(core.count))
     }
 
     /// Кома перед підрядним (`CommaRules`): « слово » → «, слово ». Дописуємо через стирання хвоста, як `TryComma` у Windows.
