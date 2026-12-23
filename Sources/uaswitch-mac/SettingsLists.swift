@@ -35,6 +35,7 @@ extension SettingsEnvironment {
         let alert = NSAlert()
         alert.messageText = c.title; alert.informativeText = c.text
         alert.addButton(withTitle: c.action); alert.addButton(withTitle: "Скасувати")
+        alert.buttons[1].keyEquivalent = "\u{1b}"
         alert.beginSheetModal(for: window) { done($0 == .alertFirstButtonReturn) }
     }
 }

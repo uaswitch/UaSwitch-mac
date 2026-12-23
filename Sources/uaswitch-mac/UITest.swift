@@ -34,6 +34,8 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     var screens: [NSRect]? // nil — справжні екрани
     env.runningApps = { running }
     env.screens = { screens ?? NSScreen.screens.map { $0.visibleFrame } }
+    var revealed: [URL] = []
+    env.revealFile = { revealed.append($0) }
     env.chooseApps = { w, done in if let picked { done(picked) } else { SettingsEnvironment.systemChooseApps(w, done) } }
     let t = Target(controller)
     let menu = buildMenu(t)
@@ -118,7 +120,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         let document = pane.scroll.documentView!
         check("«\(section.title)»: вміст уміщається по ширині й прокручується", document.frame.width <= pane.scroll.contentView.bounds.width + 0.5 && document.frame.height > 100, "\(document.frame.size) / \(pane.scroll.contentView.bounds.size)")
     }
-    let allKeys = SettingsStore.items.map { $0.key }.filter { $0 != "AutoReplace" }.sorted() // AutoReplace — сторінка «Автозаміна», M7.5
+    let allKeys = SettingsStore.items.map { $0.key }.filter { $0 != "AutoReplace" }.sorted() // AutoReplace — на сторінці «Автозаміна», перевіряється нижче
     check("усі перемикачі на трьох сторінках, кожен один раз", seen.sorted() == allKeys, "\(seen.count) з \(allKeys.count)")
 
     // довгі назви не обрізаються й не перекривають елементи керування (найменший розмір вікна)
@@ -129,7 +131,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     }
     func layoutProblems() -> [String] {
         window.layoutIfNeeded()
-        guard let pane = settings.pane, let document = pane is ListPaneViewController ? pane.view : pane.scroll.documentView else { return ["немає сторінки"] }
+        guard let pane = settings.pane, let document = pane is ListPaneViewController || pane is WordsPaneViewController ? pane.view : pane.scroll.documentView else { return ["немає сторінки"] }
         var bad: [String] = []
         let controls = leaves(document).filter { !($0 is NSScroller) && $0.identifier?.rawValue != "empty" }
         for c in controls {
@@ -166,6 +168,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     func ids(_ p: ListPaneViewController) -> [String] { p.rows.map { $0.app.id } }
     func select(_ p: ListPaneViewController, _ id: String) { p.table.selectRowIndexes(IndexSet(p.rows.indices.filter { p.rows[$0].app.id == id }), byExtendingSelection: false) }
     func minus(_ p: ListPaneViewController) { p.removeButton.performClick(nil); pump(0.1) }
+    func minus2(_ p: WordsPaneViewController) { p.removeButton.performClick(nil); pump(0.1) }
     func popups(_ v: NSView) -> [NSPopUpButton] { (v as? NSPopUpButton).map { [$0] } ?? v.subviews.flatMap(popups) }
     func choose(_ p: ListPaneViewController, _ id: String, _ title: String) {
         p.table.layoutSubtreeIfNeeded()
@@ -312,6 +315,221 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     q.add([calculator], mode: .ua); q.table.selectAll(nil); minus(q)
     check("видалення кількох правил одразу", q.rows.isEmpty && monitor.appLanguages.isEmpty)
     controller.resetExcluded(); running = SettingsEnvironment.systemRunningApps()
+
+    // M7.5: слова-винятки, примусове виправлення, автозаміна — списки в тимчасовій теці
+    func words(_ section: SettingsSection) -> WordsPaneViewController { settings.sidebar.select(section); pump(0.2); return settings.pane as! WordsPaneViewController }
+    func keys(_ p: WordsPaneViewController) -> [String] { p.rows.map { $0.key } }
+    func pick(_ p: WordsPaneViewController, _ names: [String]) { p.table.selectRowIndexes(IndexSet(p.rows.indices.filter { names.contains(p.rows[$0].key) }), byExtendingSelection: false) }
+    func file(_ u: URL) -> String { (try? String(contentsOf: u, encoding: .utf8)) ?? "" }
+    func find(_ p: WordsPaneViewController, _ text: String) {
+        p.search.stringValue = text
+        p.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: p.search)); pump(0.1)
+    }
+    /// Заповнити відкритий аркуш і натиснути кнопку.
+    func fill(_ p: WordsPaneViewController, _ key: String, _ text: String? = nil, save: Bool = true) {
+        guard let e = p.editor else { return }
+        e.keyField.stringValue = key
+        if let text { e.textView?.string = text }
+        (save ? e.saveButton : e.cancelButton).performClick(nil); pump(0.4)
+    }
+    func open(_ p: WordsPaneViewController) { p.addButton.performClick(nil); pump(0.6) }
+    func error(_ p: WordsPaneViewController) -> String { p.editor.map { $0.errorLabel.isHidden ? "" : $0.errorLabel.stringValue } ?? "закрито" }
+    func keyPress(_ code: UInt16, _ chars: String, in w: NSWindow) {
+        let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                 context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+        NSApp.postEvent(e, atStart: false); pump(0.5)
+    }
+    /// Натиснути кнопку в аркуші підтвердження.
+    func answer(_ title: String) -> Bool {
+        pump(0.6)
+        guard let sheet = window.attachedSheet else { return false }
+        func button(_ v: NSView) -> NSButton? { if let b = v as? NSButton, b.title == title { return b }; return v.subviews.lazy.compactMap(button).first }
+        guard let b = sheet.contentView.flatMap(button) else { return false }
+        b.performClick(nil); pump(0.8)
+        return window.attachedSheet == nil
+    }
+    /// Подвійний клік по рядку подіями всередині процесу.
+    func doubleClick(_ p: WordsPaneViewController, _ row: Int) {
+        p.table.layoutSubtreeIfNeeded()
+        let r = p.table.rect(ofRow: row), at = p.table.convert(NSPoint(x: r.minX + 30, y: r.midY), to: nil)
+        for click in 1...2 {
+            func event(_ type: NSEvent.EventType) -> NSEvent { NSEvent.mouseEvent(with: type, location: at, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, eventNumber: click, clickCount: click, pressure: 1)! }
+            NSApp.postEvent(event(.leftMouseUp), atStart: false)
+            window.sendEvent(event(.leftMouseDown)); pump(0.1)
+        }
+        pump(0.6)
+    }
+    let listFrame = window.frame
+    var moved: [String] = []
+    func still(_ step: String) { if window.frame != listFrame || settings.sidebar.view.frame.width != 220 { moved.append("\(step): \(window.frame)") } }
+    for (section, list) in [(SettingsSection.exceptions, monitor.exceptions), (.force, monitor.force)] {
+        let name = section.title
+        list.setAll([])
+        let p = words(section)
+        check("«\(name)»: порожній список, підказка, «−» і «Змінити…» недоступні", p.rows.isEmpty && !p.emptyLabel.isHidden && p.emptyLabel.stringValue.contains("«+»") && !p.removeButton.isEnabled && !p.editButton.isEnabled)
+        open(p)
+        check("«\(name)»: «+» відкриває аркуш із фокусом у полі", window.attachedSheet != nil && window.attachedSheet === p.editor?.view.window && p.editor?.keyField.currentEditor() != nil)
+        fill(p, "  ")
+        check("«\(name)»: порожнє значення не зберігається, аркуш лишається", error(p) == "Введіть слово." && list.all.isEmpty, error(p))
+        fill(p, "два слова"); check("«\(name)»: два слова відхилено", error(p).contains("без пробілів") && list.all.isEmpty, error(p))
+        fill(p, "Гта,")
+        check("«\(name)»: додано (нормалізовано), вибране, записане, аркуш закрито", p.editor == nil && window.attachedSheet == nil && keys(p) == ["гта"] && p.table.selectedRow == 0 && file(list.url) == (section == .force ? WordList.forceHeader : WordList.exceptionsHeader) + "\nгта\n", file(list.url))
+        open(p); fill(p, "ГТА")
+        check("«\(name)»: дублікат відхилено, введене не втрачено", error(p).contains("вже є") && p.editor?.keyField.stringValue == "ГТА" && list.all == ["гта"], error(p))
+        fill(p, "ГТА", save: false)
+        check("«\(name)»: «Скасувати» нічого не змінює", p.editor == nil && list.all == ["гта"])
+        list.add("ябко"); list.add("абетка"); pump(1.4)
+        check("«\(name)»: нові слова з'являються у відкритому вікні", keys(p) == ["абетка", "гта", "ябко"], "\(keys(p))")
+        find(p, "БК"); check("«\(name)»: пошук без урахування регістру", keys(p) == ["ябко"], "\(keys(p))")
+        find(p, "немає такого"); check("«\(name)»: «Нічого не знайдено»", p.rows.isEmpty && !p.emptyLabel.isHidden && p.emptyLabel.stringValue == "Нічого не знайдено")
+        find(p, "")
+        pick(p, ["гта"]); p.editButton.performClick(nil); pump(0.6)
+        check("«\(name)»: «Змінити…» показує поточне слово", p.editor?.keyField.stringValue == "гта")
+        fill(p, "gta")
+        check("«\(name)»: редагування замінює запис", list.all == ["gta", "абетка", "ябко"] && p.table.selectedRowIndexes.map { p.rows[$0].key } == ["gta"], "\(list.all)")
+        pick(p, ["gta"]); minus2(p); pump(0.6)
+        check("«\(name)»: «−» видаляє одразу, без підтвердження", list.all == ["абетка", "ябко"] && window.attachedSheet == nil)
+        doubleClick(p, 1)
+        check("«\(name)»: подвійний клік по рядку відкриває редактор", p.editor?.keyField.stringValue == "ябко", p.editor?.keyField.stringValue ?? "немає")
+        still("редактор")
+        // слово видалили поза вікном, поки редактор відкритий
+        try? "# мій коментар\nабетка\n".write(to: list.url, atomically: true, encoding: .utf8); pump(1.4)
+        fill(p, "яблуко")
+        check("«\(name)»: запис змінили поза вікном — спершу попередження", error(p).contains("видалили поза вікном") && list.all == ["абетка"], error(p))
+        fill(p, "яблуко")
+        check("«\(name)»: повторне «Зберегти» додає; зовнішні зміни й коментар на місці", p.editor == nil && file(list.url) == "# мій коментар\nабетка\nяблуко\n", file(list.url).debugDescription)
+        list.replace("яблуко", with: "ябко"); pump(1.4)
+        pick(p, ["ябко"]); window.makeFirstResponder(p.table); keyPress(51, "\u{7f}", in: window)
+        check("«\(name)»: клавіша Delete видаляє", list.all == ["абетка"], "\(list.all)")
+        // зовнішні зміни
+        try? "\u{FEFF}# з Windows\r\nодин\r\nдва\r\n".write(to: list.url, atomically: true, encoding: .utf8); pump(1.4)
+        check("«\(name)»: зовнішня зміна файлу (BOM, CRLF) видна без дій", keys(p) == ["два", "один"], "\(keys(p))")
+        p.buttons["reveal"]!.performClick(nil); pump(0.1)
+        check("«\(name)»: «Показати файл» показує саме цей файл", revealed.last == list.url)
+        // помилка запису
+        try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dataDir.path)
+        open(p); fill(p, "три")
+        check("«\(name)»: помилка запису — пояснення в аркуші, введене збережене", error(p) == WordsPaneViewController.saveFailed && p.editor?.keyField.stringValue == "три" && list.all == ["два", "один"], error(p))
+        fill(p, "три", save: false)
+        pick(p, ["два"]); minus2(p)
+        check("«\(name)»: невдале видалення — запис на місці, є повідомлення", list.all == ["два", "один"] && keys(p) == ["два", "один"] && p.message.stringValue == WordsPaneViewController.saveFailed, p.message.stringValue)
+        check("«\(name)»: повідомлення про помилку не обрізане", layoutProblems().isEmpty, "\(layoutProblems())")
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dataDir.path)
+        try? Data([0xF1, 0xEB, 0x0A]).write(to: list.url); pump(1.4)
+        check("«\(name)»: нечитабельний файл — зміни вимкнено з поясненням", !p.addButton.isEnabled && !p.removeButton.isEnabled && p.message.stringValue == WordsPaneViewController.readFailed, p.message.stringValue)
+        try? FileManager.default.removeItem(at: list.url); pump(1.4)
+        check("«\(name)»: видалений файл — порожній список, зміни знову доступні", p.rows.isEmpty && p.addButton.isEnabled && p.message.stringValue.isEmpty)
+    }
+
+    // слово, додане скасуванням виправлення (справжній шлях Backspace, друк — лише фіксується)
+    if let en = monitor.layoutsForUITest.en {
+        monitor.exceptions.setAll([])
+        let p = words(.exceptions)
+        let gate = monitor.ownUIActive, front = monitor.frontBundleID, early = monitor.earlySwitch
+        monitor.ownUIActive = { false }; monitor.frontBundleID = { "com.example.other" }
+        monitor.dryRun = { _, _ in }; monitor.hidIdle = { 1 }; monitor.currentSource = { en }; monitor.selectSource = { _ in }; monitor.earlySwitch = false
+        for code: CGKeyCode in [5, 4, 11, 2, 1, 45, 49, 51] { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = []; monitor.handle(.keyDown, e); pump(0.1) }
+        pump(1.4)
+        check("скасоване Backspace слово з'являється у «Слова-винятки»", keys(p) == ["ghbdsn"], "\(keys(p))")
+        monitor.ownUIActive = gate; monitor.frontBundleID = front; monitor.dryRun = nil; monitor.earlySwitch = early; monitor.resetAll()
+        monitor.exceptions.setAll([]) // далі це слово знову має виправлятися
+    } else { check("скасування: немає англійської розкладки", false) }
+
+    // автозаміна
+    monitor.replacements.setAll([])
+    var ar = words(.autoReplace)
+    check("«Автозаміна»: порожній список і колонки", ar.rows.isEmpty && !ar.emptyLabel.isHidden && ar.table.tableColumns.map { $0.title } == ["Скорочення", "Текст заміни"])
+    let auto = ar.switches["AutoReplace"]!
+    auto.performClick(nil); pump(0.1)
+    check("перемикач автозаміни: Monitor, сховище, меню", !monitor.autoReplace && ud.object(forKey: "AutoReplace") as? Bool == false && t.flagItems.first { $0.1 == \Monitor.autoReplace }?.0.state == .off)
+    if let mi = t.flagItems.first(where: { $0.1 == \Monitor.autoReplace })?.0 { perform(mi); pump(0.1) }
+    check("перемикач автозаміни: зміна з меню видна у вікні", monitor.autoReplace && auto.state == .on)
+    open(ar)
+    fill(ar, "", "текст"); check("скорочення: порожнє відхилено", error(ar) == "Введіть скорочення.", error(ar))
+    fill(ar, "а б", "текст"); check("скорочення: з пробілом відхилено", error(ar).contains("пробілів"), error(ar))
+    fill(ar, "зп", "  "); check("порожній текст відхилено", error(ar) == "Введіть текст заміни.", error(ar))
+    ar.editor?.textView?.string = ""
+    let area = ar.editor!.textView!
+    ar.editor?.view.window?.makeFirstResponder(area)
+    area.insertText("З повагою,", replacementRange: area.selectedRange())
+    keyPress(36, "\r", in: ar.editor!.view.window!)
+    check("Return у тексті — новий рядок, а не «Зберегти»", ar.editor != nil && ar.editor?.textView?.string == "З повагою,\n", ar.editor?.textView?.string.debugDescription ?? "аркуш закрито")
+    for (i, m) in EntryEditorController.macros.enumerated() {
+        ar.editor?.macroButton.selectItem(at: i + 1)
+        _ = ar.editor?.macroButton.target?.perform(ar.editor?.macroButton.action, with: ar.editor?.macroButton); pump(0.1)
+        check("вставка змінної \(m.code) у позицію курсора", ar.editor?.textView?.string.hasSuffix(m.code) == true)
+    }
+    check("текст заміни: системні «розумні» заміни вимкнені", !area.isAutomaticQuoteSubstitutionEnabled && !area.isAutomaticDashSubstitutionEnabled && !area.isAutomaticTextReplacementEnabled && !area.isAutomaticSpellingCorrectionEnabled)
+    fill(ar, ".зп")
+    let multi = "З повагою,\n{дата}{час}{буфер}"
+    check("запис додано й записано у форматі Windows", ar.editor == nil && keys(ar) == [".зп"] && ar.rows.first?.text == multi && file(monitor.replacements.url) == AutoReplace.header + "\n.зп\tЗ повагою,\\n{дата}{час}{буфер}\n", file(monitor.replacements.url).debugDescription)
+    open(ar); fill(ar, ".ЗП", "інше")
+    check("дублікат скорочення відхилено, текст не втрачено", error(ar).contains("вже є") && ar.editor?.textView?.string == "інше" && ar.rows.first?.text == multi, error(ar))
+    keyPress(53, "\u{1b}", in: ar.editor!.view.window!)
+    check("Esc закриває аркуш без змін", ar.editor == nil && window.attachedSheet == nil && ar.rows.count == 1)
+    // меню «Вставити змінну» — через саме меню кнопки
+    pick(ar, [".зп"]); doubleClick(ar, 0)
+    check("подвійний клік відкриває редактор скорочення", ar.editor?.keyField.stringValue == ".зп")
+    if let e = ar.editor, let view = e.textView {
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        e.macroButton.menu!.performActionForItem(at: 2); pump(0.1)
+        check("вибір пункту меню вставляє {час} на початок", view.string.hasPrefix("{час}"))
+    }
+    fill(ar, ".зп", save: false)
+    check("«Скасувати» відкидає вставлене", ar.rows.first?.text == multi)
+    // зовнішня зміна того самого запису під час редагування
+    pick(ar, [".зп"]); ar.editSelected(); pump(0.6)
+    try? "# коментар користувача\n.зп\tзовнішній текст\n".write(to: monitor.replacements.url, atomically: true, encoding: .utf8); pump(1.4)
+    check("поки редактор відкритий, введене в ньому не змінюється", ar.editor?.textView?.string == multi)
+    fill(ar, ".зп", "мій текст")
+    check("конфлікт: пояснення з поточним значенням, файл не затерто", error(ar).contains("змінили поза вікном") && error(ar).contains("зовнішній текст") && file(monitor.replacements.url).contains("зовнішній текст") && ar.editor?.textView?.string == "мій текст", error(ar))
+    check("конфлікт: повідомлення не обрізане", ar.editor.map { e in e.view.layoutSubtreeIfNeeded(); return e.errorLabel.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: e.errorLabel.bounds.width, height: 1000)).height <= e.errorLabel.bounds.height + 0.5 } == true)
+    still("конфлікт")
+    fill(ar, ".зп", save: false)
+    check("конфлікт → «Скасувати»: лишається зовнішній текст", ar.rows.map { $0.text } == ["зовнішній текст"])
+    pick(ar, [".зп"]); ar.editSelected(); pump(0.6)
+    try? "# коментар користувача\n.зп\tще новіший\n".write(to: monitor.replacements.url, atomically: true, encoding: .utf8)
+    fill(ar, ".зп", "мій текст"); fill(ar, ".зп", "мій текст")
+    check("конфлікт → повторне «Зберегти»: замінено, коментар на місці", ar.editor == nil && file(monitor.replacements.url) == "# коментар користувача\n.зп\tмій текст\n", file(monitor.replacements.url).debugDescription)
+    // підтвердження видалення
+    pick(ar, [".зп"]); minus2(ar); pump(0.6)
+    check("видалення автозаміни питає підтвердження", window.attachedSheet != nil && monitor.replacements.count == 1)
+    still("підтвердження")
+    check("«Скасувати» нічого не видаляє", answer("Скасувати") && monitor.replacements.count == 1)
+    minus2(ar); pump(0.6); keyPress(53, "\u{1b}", in: window.attachedSheet ?? window)
+    check("Esc у підтвердженні нічого не видаляє", window.attachedSheet == nil && monitor.replacements.count == 1)
+    window.makeFirstResponder(ar.table); keyPress(51, "\u{7f}", in: window)
+    check("клавіша Delete теж питає", window.attachedSheet != nil)
+    check("«Видалити» видаляє, коментар лишається", answer("Видалити") && monitor.replacements.count == 0 && file(monitor.replacements.url) == "# коментар користувача\n", file(monitor.replacements.url).debugDescription)
+    monitor.replacements.set("зм", "було"); pump(1.4); pick(ar, ["зм"]); minus2(ar); pump(0.6)
+    try? "зм\tстало\n".write(to: monitor.replacements.url, atomically: true, encoding: .utf8)
+    check("запис змінили під час підтвердження — не видаляється", answer("Видалити") && monitor.replacements.all().map { $0.text } == ["стало"] && ar.message.stringValue.contains("змінене поза вікном"), ar.message.stringValue)
+    monitor.replacements.setAll([(".зп", multi)]); pump(1.4)
+    monitor.replacements.set("дд", "добрий день"); pump(1.4)
+    find(ar, "добрий"); check("пошук за текстом заміни", keys(ar) == ["дд"], "\(keys(ar))")
+    find(ar, ".З"); check("пошук за скороченням", keys(ar) == [".зп"], "\(keys(ar))")
+    find(ar, "")
+    pick(ar, ["дд"]); ar.editSelected(); pump(0.6)
+    check("редагування показує скорочення й текст", ar.editor?.keyField.stringValue == "дд" && ar.editor?.textView?.string == "добрий день")
+    fill(ar, "дбд", "Добрий день!\tтаб \\ скіс")
+    check("редагування: нове скорочення замість старого, табуляція й «\\» зберігаються", keys(ar) == [".зп", "дбд"] && AutoReplace(dir: dataDir).all().map { $0.text } == [multi, "Добрий день!\tтаб \\ скіс"], "\(keys(ar))")
+    try? FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dataDir.path)
+    pick(ar, ["дбд"]); ar.editSelected(); pump(0.6); fill(ar, "дбд", "новий довгий текст")
+    check("помилка запису автозаміни: аркуш із текстом лишається, запис старий", error(ar) == WordsPaneViewController.saveFailed && ar.editor?.textView?.string == "новий довгий текст" && ar.rows.last?.text.hasPrefix("Добрий") == true, error(ar))
+    fill(ar, "дбд", save: false)
+    try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dataDir.path)
+    try? "# вручну\nзовні\tзмінено\n".write(to: monitor.replacements.url, atomically: true, encoding: .utf8); pump(1.4)
+    check("зовнішня зміна autoreplace.txt видна без дій", keys(ar) == ["зовні"], "\(keys(ar))")
+    ar.buttons["reveal"]!.performClick(nil); pump(0.1)
+    check("«Показати файл» автозаміни", revealed.last == monitor.replacements.url)
+    ar = words(.autoReplace); pick(ar, ["зовні"]); minus2(ar)
+    check("видалення скорочення", answer("Видалити") && monitor.replacements.count == 0 && ar.rows.isEmpty && !ar.emptyLabel.isHidden)
+    still("кінець")
+    check("списки, редактор і підтвердження не змінюють геометрію вікна", moved.isEmpty, "\(moved)")
+    let messages: [NSTextField] = [words(.autoReplace).message, words(.exceptions).message]
+    check("повідомлення про помилки — системний червоний", messages.allSatisfy { $0.textColor == .systemRed })
+    check("таблиці списків без чергування фону, як у списках програм", [SettingsSection.exceptions, .force, .autoReplace].allSatisfy { !words($0).table.usesAlternatingRowBackgroundColors })
+    revealed = []
 
     // дозволи й переходи в системні налаштування
     settings.sidebar.select(.general); pump(0.2)
@@ -517,6 +735,34 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 try? p.run(); while p.isRunning { pump(0.05) }
                 check("знімок \(file)-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
             }
+            // M7.5: списки слів, автозаміна та її редактор
+            monitor.exceptions.setAll(["ghbdsn", "гта", "тестслово", "фрілансер"])
+            monitor.force.setAll(["gta", "iphone", "macos"])
+            monitor.replacements.setAll([(".дата", "{дата}"), (".час", "{час}"), (".зп", "З повагою,\nОлена Приклад\n{дата}"), ("адр", "м. Київ, вул. Прикладна, 1"), ("дд", "Добрий день!")])
+            func capture(_ target: NSWindow, _ file: String) {
+                pump(1.2)
+                let path = dir.appendingPathComponent("\(file)-\(name).png").path
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(target.windowNumber)", path]
+                try? p.run(); while p.isRunning { pump(0.05) }
+                check("знімок \(file)-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
+            }
+            for (section, file) in [(SettingsSection.exceptions, "exceptions-words"), (.force, "force"), (.autoReplace, "autoreplace")] {
+                let p = words(section)
+                NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline); pump(0.3)
+                capture(window, file)
+                if section == .autoReplace {
+                    pick(p, [".зп"]); p.editSelected(); pump(0.8)
+                    if let sheet = window.attachedSheet { capture(sheet, "autoreplace-editor"); capture(window, "autoreplace-editor-window") }
+                    p.editor?.cancelButton.performClick(nil); pump(0.5)
+                    // повідомлення про помилки (systemRed): у редакторі та під списком
+                    open(p); fill(p, "а б", "текст")
+                    capture(window, "error-editor")
+                    p.editor?.cancelButton.performClick(nil); pump(0.5)
+                    try? Data([0xF1, 0xEB, 0x0A]).write(to: monitor.replacements.url); pump(1.4)
+                    capture(window, "error-list")
+                    try? FileManager.default.removeItem(at: monitor.replacements.url); pump(1.4)
+                }
+            }
         }
         NSApp.appearance = nil
     }
@@ -651,6 +897,42 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
     (window.attachedSheet as? NSOpenPanel)?.cancel(nil); pump(0.5)
     check("справжня панель: правило створено для вибраної програми", monitor.appLanguages.mode(for: textEdit) == .ua && q.rows.map { $0.app.id } == [textEdit], "\(monitor.appLanguages.joined)")
     NotificationCenter.default.removeObserver(begin); NotificationCenter.default.removeObserver(end)
+
+    // M7.5: меню «Вставити змінну» клавіатурою та «Показати файл» у справжньому Finder (тимчасовий файл)
+    settings.sidebar.select(.autoReplace); pump()
+    let words = settings.pane as! WordsPaneViewController
+    words.addButton.performClick(nil); pump(1)
+    if let editor = words.editor, let view = editor.textView {
+        var opened = false
+        let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { _ in opened = true }
+        for (i, code) in [down, enter].enumerated() {
+            RunLoop.main.add(Timer(timeInterval: 0.8 + 0.4 * Double(i), repeats: false) { _ in if opened && NSApp.isActive { key(code) } }, forMode: .common)
+        }
+        RunLoop.main.add(Timer(timeInterval: 3, repeats: false) { _ in editor.macroButton.menu?.cancelTracking() }, forMode: .common)
+        editor.macroButton.performClick(nil); pump(2)
+        NotificationCenter.default.removeObserver(token)
+        check("справжнє меню «Вставити змінну»: вибрана клавіатурою змінна вставлена", opened && EntryEditorController.macros.contains { view.string == $0.code }, view.string.debugDescription)
+        editor.cancelButton.performClick(nil); pump(0.6)
+    } else { check("редактор автозаміни відкрився", false) }
+
+    let finderID = "com.apple.finder", folder = dataDir.lastPathComponent
+    func finderWindows() -> [AXUIElement] {
+        guard let a = NSRunningApplication.runningApplications(withBundleIdentifier: finderID).first else { return [] }
+        var w: CFTypeRef?
+        AXUIElementCopyAttributeValue(AXUIElementCreateApplication(a.processIdentifier), kAXWindowsAttribute as CFString, &w)
+        return w as? [AXUIElement] ?? []
+    }
+    func name(_ w: AXUIElement) -> String { var s: CFTypeRef?; AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &s); return s as? String ?? "" }
+    let before = finderWindows().count
+    words.buttons["reveal"]!.performClick(nil)
+    let shown = wait(10) { NSWorkspace.shared.frontmostApplication?.bundleIdentifier == finderID && finderWindows().contains { name($0) == folder } }
+    check("«Показати файл»: Finder відкрив тимчасову теку зі списком", shown, "\(finderWindows().map(name))")
+    // закриваємо лише вікно, яке відкрили ми (не вкладку в чужому вікні)
+    if shown, finderWindows().count == before + 1, let w = finderWindows().first(where: { name($0) == folder }) {
+        var close: CFTypeRef?
+        if AXUIElementCopyAttributeValue(w, kAXCloseButtonAttribute as CFString, &close) == .success { AXUIElementPerformAction(close as! AXUIElement, kAXPressAction as CFString) }
+    }
+    NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); _ = wait(8) { window.isKeyWindow }
 
     // «Системні параметри»: справжнє відкриття, назва вікна через Accessibility, оновлення стану після повернення
     let settingsID = "com.apple.systempreferences"

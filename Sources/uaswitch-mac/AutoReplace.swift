@@ -16,15 +16,16 @@ final class AutoReplace {
     private let marker: URL
     /// Ключ — скорочення малими літерами; `key` зберігає написання, з яким його вперше додали (як словник з OrdinalIgnoreCase у Windows).
     private var map: [String: (key: String, text: String)] = [:]
-    private var loadedAt: Date?
+    private var stamp: FileStamp?
+    private var revision = 0
+    /// Файл є, але не читається (права, не UTF-8): запис заборонено, щоб не затерти вміст.
+    private(set) var unreadable = false
 
     init(dir: URL, file: String = "autoreplace.txt") {
         url = dir.appendingPathComponent(file)
         marker = dir.appendingPathComponent(".autoreplace-defaults")
         load()
     }
-
-    private var modified: Date? { (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date }
 
     // MARK: формат файлу
 
@@ -47,35 +48,42 @@ final class AutoReplace {
         var text = content
         if text.hasPrefix("\u{FEFF}") { text.removeFirst() } // BOM із Windows
         var out: [(String, String)] = []
-        for line in normalize(text).components(separatedBy: "\n") {
-            if line.hasPrefix("#") { continue }
-            guard let tab = line.firstIndex(of: "\t"), tab != line.startIndex else { continue }
-            let key = line[line.startIndex..<tab].trimmingCharacters(in: .whitespaces)
-            let value = unescape(String(line[line.index(after: tab)...]))
-            if !key.isEmpty, !value.isEmpty { out.append((key, value)) }
-        }
+        for line in normalize(text).components(separatedBy: "\n") { if let e = entry(line) { out.append(e) } }
         return out
+    }
+
+    /// Запис у рядку файлу; `nil` — коментар чи рядок, який записом не є.
+    private static func entry(_ line: String) -> (String, String)? {
+        if line.hasPrefix("#") { return nil }
+        guard let tab = line.firstIndex(of: "\t"), tab != line.startIndex else { return nil }
+        let key = line[line.startIndex..<tab].trimmingCharacters(in: .whitespaces)
+        let value = unescape(String(line[line.index(after: tab)...]))
+        return key.isEmpty || value.isEmpty ? nil : (key, value)
     }
 
     // MARK: список
 
-    private func put(_ key: String, _ text: String) {
+    private static func put(_ key: String, _ text: String, into map: inout [String: (key: String, text: String)]) {
         let k = key.lowercased()
         map[k] = (map[k]?.key ?? key, text) // повторний запис міняє текст, написання скорочення лишається першим
     }
 
     func load() {
-        map.removeAll()
-        loadedAt = nil
-        guard let content = try? String(contentsOf: url, encoding: .utf8) else { return }
-        for (k, t) in Self.parse(content) { put(k, t) }
-        loadedAt = modified
+        let old = (map.mapValues { [$0.key, $0.text] }, unreadable)
+        defer { if old != (map.mapValues { [$0.key, $0.text] }, unreadable) { revision &+= 1 } }
+        stamp = FileStamp(url)
+        unreadable = false
+        guard stamp != nil else { map = [:]; return } // файл видалили вручну
+        guard let content = try? String(contentsOf: url, encoding: .utf8) else { unreadable = true; return }
+        var new: [String: (key: String, text: String)] = [:]
+        for (k, t) in Self.parse(content) { Self.put(k, t, into: &new) }
+        map = new
     }
 
-    private func reloadIfChanged() {
-        if FileManager.default.fileExists(atPath: url.path) { if modified != loadedAt { load() } }
-        else if !map.isEmpty || loadedAt != nil { map.removeAll(); loadedAt = nil } // файл видалили вручну
-    }
+    private func reloadIfChanged() { if unreadable || FileStamp(url) != stamp { load() } }
+
+    /// Номер стану списку: змінюється після запису чи зовнішньої зміни файлу.
+    var version: Int { reloadIfChanged(); return revision }
 
     /// Усі пари, за скороченням (без урахування регістру).
     func all() -> [(key: String, text: String)] {
@@ -86,22 +94,56 @@ final class AutoReplace {
     var count: Int { reloadIfChanged(); return map.count }
 
     /// Замінює список цілком і зберігає файл (`SetAll` у Windows): порожні скорочення й тексти відкидаються, перенесення рядка нормалізується.
-    func setAll(_ items: [(key: String, text: String)]) {
-        map.removeAll()
+    /// Усі зміни повертають `false`, якщо записати не вдалося: тоді список лишається таким, як був.
+    @discardableResult
+    func setAll(_ items: [(key: String, text: String)]) -> Bool {
+        reloadIfChanged()
+        var new: [String: (key: String, text: String)] = [:]
         for (k, t) in items {
             let key = k.trimmingCharacters(in: .whitespaces)
-            if !key.isEmpty, !t.isEmpty { put(key, Self.normalize(t)) }
+            if !key.isEmpty, !t.isEmpty { Self.put(key, Self.normalize(t), into: &new) }
         }
-        write()
+        return commit(new)
     }
 
-    private func write() {
-        let lines = [Self.header] + map.values.sorted { $0.key.lowercased() < $1.key.lowercased() }.map { $0.key + "\t" + Self.escape($0.text) }
-        do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try (lines.joined(separator: "\n") + "\n").write(to: url, atomically: true, encoding: .utf8)
-            loadedAt = modified
-        } catch { log("не вдалося зберегти \(url.lastPathComponent): \(error.localizedDescription)") }
+    /// Додати чи змінити один запис; `old` — скорочення, яке редагували (може змінитись і на інше).
+    @discardableResult
+    func set(_ key: String, _ text: String, replacing old: String? = nil) -> Bool {
+        reloadIfChanged()
+        let key = key.trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, !text.isEmpty else { return false }
+        var new = map
+        if let old { new[old.lowercased()] = nil }
+        new[key.lowercased()] = (key, Self.normalize(text))
+        return commit(new)
+    }
+
+    @discardableResult
+    func remove(_ keys: [String]) -> Bool {
+        reloadIfChanged()
+        var new = map
+        for k in keys { new[k.lowercased()] = nil }
+        return new.count == map.count || commit(new)
+    }
+
+    private func commit(_ new: [String: (key: String, text: String)]) -> Bool {
+        guard !unreadable, write(new) else { return false }
+        map = new; revision &+= 1
+        return true
+    }
+
+    private func write(_ map: [String: (key: String, text: String)]) -> Bool {
+        let lines = map.sorted { $0.key < $1.key }.map { (key: $0.key, line: $0.value.key + "\t" + Self.escape($0.value.text)) }
+        guard FileStamp.save(lines, to: url, header: Self.header, key: { Self.entry($0)?.0.lowercased() }) else { return false }
+        stamp = FileStamp(url)
+        return true
+    }
+
+    /// Створити файл із заголовком і готовими скороченнями, якщо його ще немає.
+    @discardableResult
+    func ensureFile() -> Bool {
+        if !FileManager.default.fileExists(atPath: url.path) { addDefaultsOnce() }
+        return FileManager.default.fileExists(atPath: url.path) || write([:])
     }
 
     /// Готові `.дата` і `.час`: додаються один раз за весь час (мітка в теці даних); видалені людиною більше не повертаються.
@@ -112,7 +154,7 @@ final class AutoReplace {
         var items = all()
         var changed = !FileManager.default.fileExists(atPath: url.path)
         for d in Self.defaults where !items.contains(where: { $0.key.lowercased() == d.key.lowercased() }) { items.append(d); changed = true }
-        if changed { setAll(items) }
+        if unreadable || (changed && !setAll(items)) { return } // без мітки: спробуємо наступного разу
         try? FileManager.default.createDirectory(at: marker.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? Data().write(to: marker)
     }
@@ -182,7 +224,7 @@ final class AutoReplace {
 
     /// Відкрити файл у редакторі за замовчуванням (створює зі заголовком і готовими скороченнями, якщо його ще немає).
     func openInEditor() {
-        if !FileManager.default.fileExists(atPath: url.path) { addDefaultsOnce(); if !FileManager.default.fileExists(atPath: url.path) { write() } }
+        ensureFile()
         NSWorkspace.shared.open(url)
     }
 }

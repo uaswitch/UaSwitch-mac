@@ -13,6 +13,8 @@ struct SettingsEnvironment {
     var chooseLayout: (NSWindow, [String], @escaping (AppLanguages.Mode?) -> Void) -> Void = SettingsEnvironment.systemChooseLayout
     /// Видимі області екранів; перший — головний.
     var screens: () -> [NSRect] = { NSScreen.screens.map { $0.visibleFrame } }
+    /// «Показати файл» у Finder.
+    var revealFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
     static let inputMonitoringURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
     static let accessibilityURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
@@ -42,7 +44,8 @@ private final class ActionSwitch: NSSwitch {
 }
 
 /// Сторінка налаштувань. Власних значень не зберігає: елементи читають `Monitor` у `sync()` і пишуть через `SettingsController`.
-/// «Загальні», «Виправлення», «Гарячі клавіші» — тут; списки програм — `ListPaneViewController`; решта — з M7.5.
+/// «Загальні», «Виправлення», «Гарячі клавіші» — тут; списки програм — `ListPaneViewController`,
+/// списки слів і автозаміна — `WordsPaneViewController`; «Перевірка слова» — M7.6, «Імпорт і експорт» — M7.7.
 class PaneViewController: NSViewController {
     let section: SettingsSection
     let controller: SettingsController
@@ -213,7 +216,7 @@ class PaneViewController: NSViewController {
     }
 
     /// Перемикач налаштування з `SettingsStore.items`: шлях і інверсія — звідти ж.
-    private func makeSwitch(_ key: String, _ title: String) -> NSSwitch {
+    func makeSwitch(_ key: String, _ title: String) -> NSSwitch {
         guard let item = SettingsStore.items.first(where: { $0.key == key }) else { fatalError("невідомий ключ \(key)") }
         let s = ActionSwitch()
         s.target = s; s.action = #selector(ActionSwitch.fire)

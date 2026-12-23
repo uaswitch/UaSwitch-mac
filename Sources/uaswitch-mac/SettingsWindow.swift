@@ -41,9 +41,9 @@ enum SettingsSection: CaseIterable {
         case .general, .correction, .hotkeys: return nil
         case .exclusions: return "Програми, у яких UaSwitch нічого не виправляє."
         case .appLayouts: return "Розкладка, яка вмикається при переході в програму."
-        case .exceptions: return "Слова, які не виправляються автоматично."
-        case .force: return "Слова, розкладка яких виправляється завжди."
-        case .autoReplace: return "Скорочення, що замінюються текстом."
+        case .exceptions: return "Слова, розкладку яких UaSwitch не виправляє автоматично. Скасовані виправлення потрапляють сюди, лише якщо увімкнено «Запам'ятовувати скасовані слова» у «Виправленні». Запис із 4 і більше літер діє й на слова, що з нього починаються."
+        case .force: return "Слова, розкладка яких виправляється після пробілу, навіть якщо UaSwitch їх не знає. Вписуйте слово таким, яким воно має стати, наприклад gta. Не діє, коли UaSwitch вимкнено чи на паузі, виправлення після пробілу вимкнене, у полях паролів, програмах-винятках і для слів-винятків."
+        case .autoReplace: return "Набране скорочення замінюється текстом після пробілу. Backspace одразу після заміни скасовує її."
         case .wordCheck: return "Що UaSwitch зробить зі словом і чому."
         case .data: return "Експорт, імпорт і скидання налаштувань."
         }
@@ -237,8 +237,13 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     private func showPane(_ section: SettingsSection) {
         pane?.stopRecording()
-        let isList = section == .exclusions || section == .appLayouts
-        let p = (isList ? ListPaneViewController.self : PaneViewController.self).init(section, controller: controller, env: env)
+        let kind: PaneViewController.Type
+        switch section {
+        case .exclusions, .appLayouts: kind = ListPaneViewController.self
+        case .exceptions, .force, .autoReplace: kind = WordsPaneViewController.self
+        default: kind = PaneViewController.self
+        }
+        let p = kind.init(section, controller: controller, env: env)
         pane = p
         detail.show(p)
         window?.title = section.title
