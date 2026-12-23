@@ -29,6 +29,12 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     var granted = true, opened: [URL] = []
     var env = SettingsEnvironment()
     env.inputMonitoring = { granted }; env.accessibility = { granted }; env.open = { opened.append($0) }
+    var running = ["com.apple.TextEdit", "com.apple.calculator", "com.apple.finder", "com.apple.textedit"]
+    var picked: [URL]? // nil — справжній NSOpenPanel
+    var screens: [NSRect]? // nil — справжні екрани
+    env.runningApps = { running }
+    env.screens = { screens ?? NSScreen.screens.map { $0.visibleFrame } }
+    env.chooseApps = { w, done in if let picked { done(picked) } else { SettingsEnvironment.systemChooseApps(w, done) } }
     let t = Target(controller)
     let menu = buildMenu(t)
     let settings = attachSettingsWindow(t, env: env)
@@ -118,25 +124,25 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     // довгі назви не обрізаються й не перекривають елементи керування (найменший розмір вікна)
     func leaves(_ v: NSView) -> [NSView] {
         if v.isHidden { return [] }
-        if v is NSControl { return [v] }
+        if v is NSControl || v is NSScrollView { return [v] } // таблиця прокручується: міряємо її видиму область
         return v.subviews.flatMap(leaves)
     }
     func layoutProblems() -> [String] {
         window.layoutIfNeeded()
-        guard let pane = settings.pane, let document = pane.scroll.documentView else { return ["немає сторінки"] }
+        guard let pane = settings.pane, let document = pane is ListPaneViewController ? pane.view : pane.scroll.documentView else { return ["немає сторінки"] }
         var bad: [String] = []
-        let controls = leaves(document).filter { !($0 is NSScroller) }
+        let controls = leaves(document).filter { !($0 is NSScroller) && $0.identifier?.rawValue != "empty" }
         for c in controls {
             let text = (c as? NSTextField)?.stringValue ?? (c as? NSButton)?.title ?? ""
             if let f = c as? NSTextField, let cell = f.cell, cell.wraps {
                 if cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: f.bounds.width, height: 10_000)).height > f.bounds.height + 0.5 { bad.append("обрізано: \(text)") }
             } else if (c is NSTextField || c is NSButton), c.intrinsicContentSize.width > c.bounds.width + 0.5 { bad.append("обрізано: \(text)") }
-            if !document.bounds.insetBy(dx: -0.5, dy: -0.5).contains(c.convert(c.bounds, to: document)) { bad.append("за межами: \(text)") }
+            if !document.bounds.insetBy(dx: -0.5, dy: -0.5).contains(c.convert(c.bounds, to: document)) { bad.append("\(pane.section) за межами: \(type(of: c)) \(text) \(c.convert(c.bounds, to: document)) у \(document.bounds)") }
         }
         let rects = controls.map { $0.alignmentRect(forFrame: $0.frame) }
         for i in controls.indices { for j in controls.indices where j > i {
             let a = controls[i].superview!.convert(rects[i], to: document), b = controls[j].superview!.convert(rects[j], to: document)
-            if a.insetBy(dx: 0.5, dy: 0.5).intersects(b.insetBy(dx: 0.5, dy: 0.5)) { bad.append("перекриття: \((controls[i] as? NSTextField)?.stringValue ?? "?") / \((controls[j] as? NSTextField)?.stringValue ?? "?")") }
+            if a.insetBy(dx: 0.5, dy: 0.5).intersects(b.insetBy(dx: 0.5, dy: 0.5)) { bad.append("\(pane.section) перекриття: \(type(of: controls[i])) \(a) / \(type(of: controls[j])) \(b)") }
         } }
         return bad
     }
@@ -154,6 +160,158 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         }
     }
     check("бічна панель: назви не обрізані", cut.isEmpty, "\(cut)")
+
+    // M7.4: програми-винятки та розкладки програм
+    func list(_ section: SettingsSection) -> ListPaneViewController { settings.sidebar.select(section); pump(0.2); return settings.pane as! ListPaneViewController }
+    func ids(_ p: ListPaneViewController) -> [String] { p.rows.map { $0.app.id } }
+    func select(_ p: ListPaneViewController, _ id: String) { p.table.selectRowIndexes(IndexSet(p.rows.indices.filter { p.rows[$0].app.id == id }), byExtendingSelection: false) }
+    func minus(_ p: ListPaneViewController) { p.removeButton.performClick(nil); pump(0.1) }
+    func popups(_ v: NSView) -> [NSPopUpButton] { (v as? NSPopUpButton).map { [$0] } ?? v.subviews.flatMap(popups) }
+    func choose(_ p: ListPaneViewController, _ id: String, _ title: String) {
+        p.table.layoutSubtreeIfNeeded()
+        guard let popup = popups(p.table).first(where: { $0.identifier?.rawValue == id }) else { return }
+        popup.menu!.performActionForItem(at: popup.indexOfItem(withTitle: title)); pump(0.2)
+    }
+    func addItem(_ p: ListPaneViewController, _ menu: NSMenu, _ appID: String) -> NSMenuItem? { menu.items.first { $0.representedObject as? String == appID } }
+    func excludedInMenu() -> [String] { t.menuWillOpen(menu); return t.excludedListItem.submenu!.items.compactMap { $0.representedObject as? String } }
+    func reloaded() -> Monitor {
+        let m = Monitor(detector: detector, layouts: layouts, dataDir: dataDir.appendingPathComponent("reload", isDirectory: true))
+        SettingsController(monitor: m, store: SettingsStore(defaults: ud), applyHotkeys: { _ in [] }, unregisterHotkeys: {}).load()
+        return m
+    }
+    let textEdit = "com.apple.TextEdit", calculator = "com.apple.calculator", missing = "com.example.not-installed"
+
+    var p = list(.exclusions)
+    check("винятки: увесь стандартний список, встановлені вгорі", Set(ids(p)) == Set(ExcludedApps.standardList) && !p.rows.drop(while: { $0.app.installed }).contains { $0.app.installed }, "\(p.rows.count)")
+    let terminal = p.rows.first { $0.app.id == "com.apple.Terminal" }
+    check("винятки: назва й значок із системи, не bundle ID", terminal?.app.installed == true && terminal?.app.name != "com.apple.Terminal" && terminal?.app.icon.isValid == true, terminal?.app.name ?? "")
+    check("«−» без вибору недоступна", !p.removeButton.isEnabled)
+    var addMenu = p.makeAddMenu()
+    check("меню «+»: запущені програми без повторів і вибір файлу", addMenu.items.compactMap { $0.representedObject as? String }.count == 3 && addMenu.items.last?.title == "Вибрати програму…")
+    let count = p.rows.count
+    if let mi = addItem(p, addMenu, textEdit) { addMenu.performActionForItem(at: addMenu.index(of: mi)) }
+    pump(0.1)
+    check("додавання із запущених: у списку, вибране, збережене", monitor.excluded.contains(textEdit) && p.rows.count == count + 1 && p.table.selectedRowIndexes.count == 1 && (ud.string(forKey: "ExcludedApps") ?? "").contains(textEdit))
+    check("зміна з вікна видна в меню", excludedInMenu().contains(textEdit))
+    addMenu = p.makeAddMenu()
+    check("додана програма в меню «+» позначена й недоступна", addItem(p, addMenu, textEdit).map { $0.state == .on && !$0.isEnabled } == true)
+    p.add([textEdit.uppercased()]); pump(0.1)
+    check("дубліката з іншим регістром не створено", p.rows.count == count + 1 && monitor.excluded.list.count == count + 1)
+    select(p, textEdit); check("«−» доступна, коли є вибір", p.removeButton.isEnabled)
+    minus(p)
+    check("видалення: зі списку, сховища й меню", !monitor.excluded.contains(textEdit) && p.rows.count == count && !(ud.string(forKey: "ExcludedApps") ?? "").contains(textEdit) && !excludedInMenu().contains(textEdit))
+    p.add([textEdit]); select(p, textEdit); window.makeFirstResponder(p.table); pump(0.1)
+    let backspace = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                     characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51)!
+    NSApp.postEvent(backspace, atStart: false); pump(0.3)
+    check("клавіша Delete прибирає вибране", !monitor.excluded.contains(textEdit))
+
+    // вибір файлу: справжня панель і підставний результат
+    addMenu = p.makeAddMenu(); addMenu.performActionForItem(at: addMenu.items.count - 1); pump(1.0)
+    let panel = window.attachedSheet as? NSOpenPanel
+    check("«Вибрати програму…» відкриває системну панель", panel != nil)
+    panel?.cancel(nil); pump(1.0)
+    check("скасування панелі нічого не додає", window.attachedSheet == nil && p.rows.count == count)
+    let fake = dataDir.appendingPathComponent("NoID.app", isDirectory: true)
+    try? FileManager.default.createDirectory(at: fake, withIntermediateDirectories: true)
+    picked = [URL(fileURLWithPath: "/System/Applications/TextEdit.app"), fake]
+    addMenu = p.makeAddMenu(); addMenu.performActionForItem(at: addMenu.items.count - 1); pump(0.3)
+    check("вибраний .app додається за bundle ID; без ідентифікатора — повідомлення", monitor.excluded.contains(textEdit) && p.rows.count == count + 1 && p.message.stringValue.contains("NoID"), p.message.stringValue)
+    picked = nil
+    p.add([missing]); pump(0.1)
+    let gone = p.rows.first { $0.app.id == missing }
+    check("невстановлена програма: показано bundle ID із поясненням", gone?.app.name == missing && gone?.note == "Не встановлена")
+
+    // відновлення зі справжнім підтвердженням
+    func answerSheet(_ title: String) -> Bool {
+        p.buttons["restoreExcluded"]!.performClick(nil); pump(1.0)
+        guard let sheet = window.attachedSheet else { return false }
+        func find(_ v: NSView) -> NSButton? { if let b = v as? NSButton, b.title == title { return b }; return v.subviews.lazy.compactMap(find).first }
+        guard let b = sheet.contentView.flatMap(find) else { return false }
+        b.performClick(nil); pump(1.0)
+        return window.attachedSheet == nil
+    }
+    let edited = monitor.excluded
+    check("відновлення: «Скасувати» нічого не змінює", answerSheet("Скасувати") && monitor.excluded == edited)
+    check("відновлення: «Відновити» повертає стандартний список", answerSheet("Відновити") && monitor.excluded == ExcludedApps() && Set(ids(p)) == Set(ExcludedApps.standardList))
+    for id in ids(p) { select(p, id); minus(p) }
+    check("порожній список: підказка про «+» не обрізана", p.emptyLabel.stringValue.contains("«+»") && p.emptyLabel.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: p.emptyLabel.bounds.width, height: 1000)).height <= p.emptyLabel.bounds.height + 0.5)
+    check("порожній список: напис і збережений порожній рядок", p.rows.isEmpty && !p.emptyLabel.isHidden && ud.string(forKey: "ExcludedApps") == "" && reloaded().excluded.list.isEmpty)
+
+    var q = list(.appLayouts)
+    check("розкладки: спершу правил немає", q.rows.isEmpty && !q.emptyLabel.isHidden && q.table.tableColumns.map { $0.title } == ["Програма", "Розкладка"])
+    addMenu = q.makeAddMenu()
+    let sub = addItem(q, addMenu, textEdit)?.submenu
+    check("«+»: одразу вибір української чи англійської", sub?.items.map { $0.title } == ["Українська", "Англійська"])
+    // справжнє спливне меню: відкрили кнопкою й закрили без вибору
+    var tracked: NSMenu?
+    let token = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { n in
+        guard let m = n.object as? NSMenu, m.items.first?.title == "Запущені програми" else { return }
+        tracked = m
+        RunLoop.main.add(Timer(timeInterval: 0.6, repeats: false) { _ in m.cancelTracking() }, forMode: .common)
+    }
+    q.addButton.performClick(nil); pump(0.3)
+    NotificationCenter.default.removeObserver(token)
+    check("кнопка «+» справді показує меню; закриття без вибору правила не створює", tracked != nil && monitor.appLanguages.isEmpty && q.rows.isEmpty)
+    sub?.performActionForItem(at: 0); pump(0.2)
+    check("додавання правила: «Українська», збережено", monitor.appLanguages.mode(for: textEdit) == .ua && q.rows.count == 1 && q.emptyLabel.isHidden && ud.string(forKey: "AppLanguages") == "\(textEdit)=UA")
+    choose(q, textEdit, "Англійська")
+    check("редагування: «Англійська»", monitor.appLanguages.mode(for: textEdit) == .en && ud.string(forKey: "AppLanguages") == "\(textEdit)=EN" && popups(q.table).first?.titleOfSelectedItem == "Англійська")
+    q.add([textEdit.lowercased()], mode: .ua); pump(0.1)
+    check("дубліката немає, наявна розкладка не скинута", q.rows.count == 1 && monitor.appLanguages.mode(for: textEdit) == .en)
+    t.noteActivated(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first); t.menuWillOpen(menu)
+    let finder = "com.apple.finder"
+    func pickInMenu(_ title: String) { t.appLangMenu.performActionForItem(at: t.appLangMenu.indexOfItem(withTitle: title)); pump(0.2) }
+    if t.lastApp?.bundleIdentifier == finder {
+        pickInMenu("Українська")
+        check("правило з меню з'являється у вікні", monitor.appLanguages.mode(for: finder) == .ua && ids(q).contains(finder))
+        choose(q, finder, "Англійська"); t.menuWillOpen(menu)
+        check("зміна у вікні позначається в меню", t.appLangMenu.item(withTitle: "Англійська")?.state == .on)
+        pickInMenu("Автоматично")
+        check("«Автоматично» з меню прибирає рядок", monitor.appLanguages.mode(for: finder) == nil && !ids(q).contains(finder))
+    } else { check("Finder як остання програма", false, t.lastApp?.bundleIdentifier ?? "nil") }
+    check("збереження: новий запуск читає те саме", reloaded().appLanguages == monitor.appLanguages)
+
+    // взаємодія списків: виняток має перевагу над правилом розкладки
+    let front = monitor.frontBundleID
+    var switched: [Bool] = []
+    monitor.frontBundleID = { textEdit }; monitor.secureNow = { false }; monitor.currentLayoutID = { "інша" }; monitor.appLangSwitch = { switched.append($0); return true }
+    p = list(.exclusions); p.add([textEdit]); pump(0.1)
+    let blockedByException = !monitor.applyAppLanguage(expecting: textEdit)
+    q = list(.appLayouts)
+    check("програма в обох списках: правило є, але не застосовується й це видно", blockedByException && switched.isEmpty && q.rows.first?.note == "Правило не діє: програма-виняток", q.rows.first?.note ?? "")
+    func cutInRows(_ p: ListPaneViewController) -> [String] {
+        window.layoutIfNeeded(); p.table.layoutSubtreeIfNeeded()
+        func fields(_ v: NSView) -> [NSTextField] { (v as? NSTextField).map { [$0] } ?? v.subviews.flatMap(fields) }
+        return p.rows.indices.flatMap { r -> [String] in
+            guard let cell = p.table.view(atColumn: 0, row: r, makeIfNecessary: true) else { return [] }
+            cell.layoutSubtreeIfNeeded()
+            return fields(cell).filter { $0.intrinsicContentSize.width > $0.bounds.width + 0.5 }.map { $0.stringValue }
+        }
+    }
+    check("довгий підпис у рядку не обрізаний", q.rows.first?.note != nil && cutInRows(q).isEmpty, "\(cutInRows(q))")
+    p = list(.exclusions); select(p, textEdit); minus(p)
+    q = list(.appLayouts)
+    check("після видалення з винятків правило діє", monitor.applyAppLanguage(expecting: textEdit) && switched == [false] && q.rows.first?.note == nil)
+    monitor.frontBundleID = front; monitor.currentLayoutID = nil; monitor.appLangSwitch = nil
+    choose(q, textEdit, "Автоматично")
+    check("«Автоматично» у вікні прибирає правило", q.rows.isEmpty && monitor.appLanguages.isEmpty && ud.string(forKey: "AppLanguages") == "")
+    // вибір через панель: справжній запит розкладки зі справжніми кнопками
+    func alertAnswer(_ title: String) -> Bool {
+        picked = [URL(fileURLWithPath: "/System/Applications/TextEdit.app")]
+        let m = q.makeAddMenu(); m.performActionForItem(at: m.items.count - 1); pump(1.0)
+        picked = nil
+        guard let sheet = window.attachedSheet else { return false }
+        func find(_ v: NSView) -> NSButton? { if let b = v as? NSButton, b.title == title { return b }; return v.subviews.lazy.compactMap(find).first }
+        guard let b = sheet.contentView.flatMap(find) else { return false }
+        b.performClick(nil); pump(1.0)
+        return window.attachedSheet == nil
+    }
+    check("після вибору програми «Скасувати» не створює правила", alertAnswer("Скасувати") && monitor.appLanguages.isEmpty && q.rows.isEmpty)
+    check("після вибору програми «Англійська» створює правило", alertAnswer("Англійська") && monitor.appLanguages.mode(for: textEdit) == .en && q.rows.count == 1)
+    q.add([calculator], mode: .ua); q.table.selectAll(nil); minus(q)
+    check("видалення кількох правил одразу", q.rows.isEmpty && monitor.appLanguages.isEmpty)
+    controller.resetExcluded(); running = SettingsEnvironment.systemRunningApps()
 
     // дозволи й переходи в системні налаштування
     settings.sidebar.select(.general); pump(0.2)
@@ -279,13 +437,73 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     pump(0.8)
     check("повторне відкриття після закриття — те саме вікно, знову активне", settings.window === window && window.isVisible && NSApp.isActive && NSApp.activationPolicy() == .regular && windows().count == 1)
 
+    // геометрія вікна
+    func geometry() -> String { "\(window.frame) бічна=\(settings.sidebar.view.frame.width)" }
+    func walk() -> [String] {
+        var changed: [String] = []
+        let start = geometry()
+        for section in SettingsSection.allCases + [.general] {
+            settings.sidebar.select(section); pump(0.25); window.layoutIfNeeded()
+            if geometry() != start { changed.append("\(section): \(geometry())") }
+        }
+        return changed
+    }
+    window.setFrame(NSRect(origin: window.frame.origin, size: SettingsWindowController.size), display: true); pump()
+    var changed = walk()
+    check("10 розділів: вікно й бічна панель незмінні (780×560)", changed.isEmpty && window.frame.size == SettingsWindowController.size && settings.sidebar.view.frame.width == 220 && window.contentMinSize == SettingsWindowController.size, "\(changed) \(geometry())")
+    settings.sidebar.select(.correction); pump(0.2)
+    check("довга сторінка прокручується, а не збільшує вікно", settings.pane!.scroll.documentView!.frame.height > settings.pane!.scroll.contentView.bounds.height && window.frame.size == SettingsWindowController.size)
+    let visible = window.screen!.visibleFrame
+    let manual = NSRect(x: visible.minX + 40, y: visible.minY + 30, width: 940, height: min(680, visible.height - 40))
+    window.setFrame(manual, display: true); pump()
+    changed = walk()
+    check("після ручної зміни розміру всі розділи тримають нову геометрію", changed.isEmpty && window.frame == manual && settings.sidebar.view.frame.width == 220, "\(changed) \(geometry())")
+    var bad: [String] = []
+    for section in SettingsSection.allCases { settings.sidebar.select(section); pump(0.2); bad += layoutProblems() }
+    check("у збільшеному вікні нічого не обрізано", bad.isEmpty, "\(bad)")
+    check("геометрія зберігається в ізольованому домені", ud.string(forKey: "SettingsWindowFrame") == NSStringFromRect(manual), ud.string(forKey: "SettingsWindowFrame") ?? "nil")
+    window.performClose(nil); pump(0.6)
+    settings.show(); pump(0.8)
+    check("після закриття й відкриття — той самий розмір і місце", window.frame == manual, geometry())
+    window.performClose(nil); pump(0.6)
+    let restarted = SettingsWindowController(controller: controller, env: env) // як після перезапуску: нове вікно з тим самим сховищем
+    restarted.show(); pump(0.8)
+    check("нове вікно відновлює збережену геометрію", restarted.window?.frame == manual, "\(restarted.window?.frame ?? .zero)")
+    restarted.window?.performClose(nil); pump(0.6)
+    ud.set(NSStringFromRect(NSRect(x: 9000, y: 9000, width: 2500, height: 1900)), forKey: "SettingsWindowFrame")
+    let lost = SettingsWindowController(controller: controller, env: env)
+    lost.show(); pump(0.8)
+    let restored = lost.window?.frame ?? .zero
+    check("збережене поза екраном повертається в доступну область", visible.contains(restored), "\(restored) у \(visible)")
+    screens = [NSRect(x: visible.minX, y: visible.minY, width: 800, height: 600)]
+    NotificationCenter.default.post(name: NSApplication.didChangeScreenParametersNotification, object: nil); pump(0.5)
+    check("зміна монітора: відкрите вікно вміщується в нову область", screens![0].contains(lost.window?.frame ?? .zero), "\(lost.window?.frame ?? .zero)")
+    screens = nil
+    lost.window?.performClose(nil); pump(0.6)
+    let a = NSRect(x: 0, y: 0, width: 1440, height: 875), b = NSRect(x: 1440, y: 0, width: 1920, height: 1055), fit = SettingsWindowController.fit
+    check("межі: вікно на другому моніторі лишається на ньому", fit(NSRect(x: 1600, y: 100, width: 900, height: 600), [a, b]) == NSRect(x: 1600, y: 100, width: 900, height: 600))
+    check("межі: монітор від'єднано — по центру головного", fit(NSRect(x: 4000, y: 100, width: 900, height: 600), [a]) == NSRect(x: 270, y: 137.5, width: 900, height: 600))
+    check("межі: частково за краєм — посувається всередину", fit(NSRect(x: 1200, y: -200, width: 780, height: 560), [a]) == NSRect(x: 660, y: 0, width: 780, height: 560))
+    check("межі: екран менший за мінімум — 780×560, заголовок видно", fit(NSRect(x: 0, y: 0, width: 900, height: 700), [NSRect(x: 0, y: 0, width: 700, height: 500)]) == NSRect(x: 0, y: -60, width: 780, height: 560))
+    ud.set(NSStringFromRect(NSRect(origin: visible.origin, size: SettingsWindowController.size).offsetBy(dx: 200, dy: 100)), forKey: "SettingsWindowFrame")
+    window.setFrame(NSRect(origin: NSPoint(x: visible.minX + 200, y: visible.minY + 100), size: SettingsWindowController.size), display: true)
+    if let item { perform(item) }
+    pump(0.8)
+
     // знімки лише цього вікна (потрібен дозвіл «Запис екрана» для програми, що запустила тест)
     if let shots {
         let dir = URL(fileURLWithPath: shots, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for (theme, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
             NSApp.appearance = NSAppearance(named: theme)
-            for (section, file, bottom) in [(SettingsSection.general, "general", false), (.correction, "correction", false), (.correction, "correction-bottom", true), (.hotkeys, "hotkeys", false), (.hotkeys, "hotkeys-bottom", true)] {
+            for (section, file, bottom, data) in [(SettingsSection.exclusions, "exclusions", false, true), (.appLayouts, "layouts", false, true), (.exclusions, "exclusions-empty", false, false), (.appLayouts, "layouts-empty", false, false)] {
+                // тестові дані в ізольованому домені
+                for id in monitor.excluded.list { controller.setExcluded(id, false) }
+                for key in monitor.appLanguages.map.keys { controller.setAppLanguage(key, nil) }
+                if data {
+                    for id in ["com.apple.Terminal", "com.apple.calculator", "com.apple.Safari", "com.example.not-installed"] { controller.setExcluded(id, true) }
+                    for (id, mode) in [("com.apple.TextEdit", AppLanguages.Mode.ua), ("com.apple.Safari", .en), ("com.apple.Terminal", .en), ("com.apple.Notes", .ua)] { controller.setAppLanguage(id, mode) }
+                }
                 settings.sidebar.select(section)
                 NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline); pump(0.5)
                 if bottom, let scroll = settings.pane?.scroll, let document = scroll.documentView {
@@ -342,6 +560,7 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
     var granted = true
     var env = SettingsEnvironment()
     env.inputMonitoring = { granted }; env.accessibility = { granted } // відкриття — справжнє
+    env.runningApps = { ["com.apple.TextEdit"] } // одна відома програма, щоб вибір у меню був передбачуваним
     let t = Target(controller)
     let settings = attachSettingsWindow(t, env: env)
     var fired: [TextTool] = []
@@ -387,6 +606,51 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
     check("UaSwitch вимкнено: жодне не зареєстроване", registered() == [nil, nil, nil, nil] && press(T).isEmpty)
     controller.set(\.paused, false); pump()
     check("увімкнено: усі повернулись", registered() == [84, 83, 82, 76], "\(registered())")
+
+    // справжнє меню «+» і справжня панель вибору програми, керовані клавіатурними подіями системи
+    func key(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String? = nil) {
+        for down in [true, false] {
+            let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+            e.flags = flags
+            if let text { let u = Array(text.utf16); e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }
+            e.post(tap: .cghidEventTap)
+        }
+    }
+    settings.sidebar.select(.appLayouts); pump()
+    let q = settings.pane as! ListPaneViewController
+    var tracking = false
+    let begin = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { _ in tracking = true }
+    let end = NotificationCenter.default.addObserver(forName: NSMenu.didEndTrackingNotification, object: nil, queue: nil) { _ in tracking = false }
+    /// Клацнути «+» і, поки меню відкрите, по черзі натиснути клавіші; наприкінці меню в будь-якому разі закривається.
+    func drive(_ codes: [CGKeyCode]) -> Bool {
+        var seen = false
+        guard NSApp.isActive, window.isKeyWindow else { return false }
+        for (i, code) in codes.enumerated() {
+            RunLoop.main.add(Timer(timeInterval: 0.8 + 0.4 * Double(i), repeats: false) { _ in if tracking { seen = true; key(code) } }, forMode: .common)
+        }
+        RunLoop.main.add(Timer(timeInterval: 2.0 + 0.4 * Double(codes.count), repeats: false) { _ in if tracking { q.addButton.menu?.cancelTracking(); key(53) } }, forMode: .common)
+        q.addButton.performClick(nil)
+        pump(3)
+        return seen
+    }
+    let down: CGKeyCode = 125, right: CGKeyCode = 124, enter: CGKeyCode = 36, esc: CGKeyCode = 53, textEdit = "com.apple.TextEdit"
+    check("справжнє меню: Esc нічого не додає", drive([down, esc]) && monitor.appLanguages.isEmpty)
+    check("справжнє меню з клавіатури: програма → «Англійська»", drive([down, right, down, enter]) && monitor.appLanguages.mode(for: textEdit) == .en, "\(monitor.appLanguages.joined)")
+    controller.setAppLanguage(textEdit, nil)
+    // справжній NSOpenPanel: «Перейти до теки» (⌘⇧G) → шлях → вибір
+    let menuForPanel = q.makeAddMenu()
+    menuForPanel.performActionForItem(at: menuForPanel.items.count - 1)
+    if wait(5, { window.attachedSheet is NSOpenPanel }) {
+        pump(1.5)
+        if NSApp.isActive { key(5, [.maskCommand, .maskShift]); pump(1.2); key(0, text: "/System/Applications/TextEdit.app"); pump(1.2); key(enter); pump(1.5); key(enter); pump(1.5) }
+    }
+    let asked = wait(5) { window.attachedSheet != nil && !(window.attachedSheet is NSOpenPanel) }
+    check("справжня панель: вибраний TextEdit і запит розкладки", asked)
+    func find(_ v: NSView, _ title: String) -> NSButton? { if let b = v as? NSButton, b.title == title { return b }; return v.subviews.lazy.compactMap { find($0, title) }.first }
+    if asked, let b = window.attachedSheet?.contentView.flatMap({ find($0, "Українська") }) { b.performClick(nil); pump(1) }
+    (window.attachedSheet as? NSOpenPanel)?.cancel(nil); pump(0.5)
+    check("справжня панель: правило створено для вибраної програми", monitor.appLanguages.mode(for: textEdit) == .ua && q.rows.map { $0.app.id } == [textEdit], "\(monitor.appLanguages.joined)")
+    NotificationCenter.default.removeObserver(begin); NotificationCenter.default.removeObserver(end)
 
     // «Системні параметри»: справжнє відкриття, назва вікна через Accessibility, оновлення стану після повернення
     let settingsID = "com.apple.systempreferences"

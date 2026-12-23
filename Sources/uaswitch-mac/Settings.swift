@@ -119,6 +119,13 @@ final class SettingsStore {
         for (tool, name) in Self.toolKeyNames { defaults.set(m.toolKeys.key(tool), forKey: name) }
     }
 
+    /// Положення й розмір вікна налаштувань (не налаштування: `reset` його не чіпає).
+    static let windowFrameKey = "SettingsWindowFrame"
+    var windowFrame: NSRect? {
+        get { defaults.string(forKey: Self.windowFrameKey).map(NSRectFromString).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } }
+        set { if let newValue { defaults.set(NSStringFromRect(newValue), forKey: Self.windowFrameKey) } }
+    }
+
     /// Прибрати всі записи (повернення до стандартних значень).
     func reset() { for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey); defaults.removeObject(forKey: Self.appLanguagesKey); for (_, n) in Self.toolKeyNames { defaults.removeObject(forKey: n) } }
 }

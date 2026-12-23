@@ -22,6 +22,11 @@ final class SettingsController {
         self.monitor = monitor; self.store = store; self.applyHotkeys = applyHotkeys; self.unregisterHotkeys = unregisterHotkeys
     }
 
+    var windowFrame: NSRect? {
+        get { store.windowFrame }
+        set { store.windowFrame = newValue }
+    }
+
     /// Викликається після кожної зміни (позначки меню, значок у меню-барі).
     func addObserver(_ f: @escaping () -> Void) { observers.append(f) }
     private func notify() { observers.forEach { $0() } }

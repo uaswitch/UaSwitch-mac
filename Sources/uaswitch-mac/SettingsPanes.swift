@@ -5,6 +5,14 @@ struct SettingsEnvironment {
     var inputMonitoring: () -> Bool = { CGPreflightListenEventAccess() }
     var accessibility: () -> Bool = { AXIsProcessTrusted() }
     var open: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
+    var appInfo: (String) -> AppInfo = AppInfo.system
+    var runningApps: () -> [String] = SettingsEnvironment.systemRunningApps
+    var chooseApps: (NSWindow, @escaping ([URL]) -> Void) -> Void = SettingsEnvironment.systemChooseApps
+    var confirm: (NSWindow, Confirmation, @escaping (Bool) -> Void) -> Void = SettingsEnvironment.systemConfirm
+    /// Вибір розкладки для програм, доданих через панель; `nil` — скасовано.
+    var chooseLayout: (NSWindow, [String], @escaping (AppLanguages.Mode?) -> Void) -> Void = SettingsEnvironment.systemChooseLayout
+    /// Видимі області екранів; перший — головний.
+    var screens: () -> [NSRect] = { NSScreen.screens.map { $0.visibleFrame } }
 
     static let inputMonitoringURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
     static let accessibilityURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
@@ -34,25 +42,25 @@ private final class ActionSwitch: NSSwitch {
 }
 
 /// Сторінка налаштувань. Власних значень не зберігає: елементи читають `Monitor` у `sync()` і пишуть через `SettingsController`.
-/// Наповнені «Загальні», «Виправлення», «Гарячі клавіші»; решта — з M7.4.
-final class PaneViewController: NSViewController {
+/// «Загальні», «Виправлення», «Гарячі клавіші» — тут; списки програм — `ListPaneViewController`; решта — з M7.5.
+class PaneViewController: NSViewController {
     let section: SettingsSection
-    private let controller: SettingsController
-    private let env: SettingsEnvironment
-    private var monitor: Monitor { controller.monitor }
-    private var syncers: [() -> Void] = []
+    let controller: SettingsController
+    let env: SettingsEnvironment
+    var monitor: Monitor { controller.monitor }
+    var syncers: [() -> Void] = []
     private let stack = NSStackView()
     private(set) var scroll = NSScrollView()
 
     /// Перемикачі за ключем `SettingsStore`.
     private(set) var switches: [String: NSSwitch] = [:]
-    private(set) var buttons: [String: ActionButton] = [:]
+    var buttons: [String: ActionButton] = [:]
     private(set) var labels: [String: NSTextField] = [:]
     private(set) var recording: TextTool?
     private var keyMonitor: Any?
     private var keyError: (tool: TextTool, text: String)?
 
-    init(_ section: SettingsSection, controller: SettingsController, env: SettingsEnvironment) {
+    required init(_ section: SettingsSection, controller: SettingsController, env: SettingsEnvironment) {
         self.section = section; self.controller = controller; self.env = env
         super.init(nibName: nil, bundle: nil)
     }
@@ -159,7 +167,7 @@ final class PaneViewController: NSViewController {
 
     private func fill(_ v: NSView) { stack.addArrangedSubview(v); v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
 
-    private func secondary(_ text: String) -> NSTextField {
+    func secondary(_ text: String) -> NSTextField {
         let l = NSTextField(wrappingLabelWithString: text)
         l.textColor = .secondaryLabelColor; l.isSelectable = false
         l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)

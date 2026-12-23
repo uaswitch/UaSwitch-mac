@@ -152,6 +152,23 @@ private final class DetailViewController: NSViewController {
 /// Єдине вікно налаштувань. Поки воно відкрите, UaSwitch має значок у Dock і є в ⌘Tab.
 final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
     static let size = NSSize(width: 780, height: 560)
+    static let sidebarWidth: CGFloat = 220
+
+    /// Вмістити збережене положення в доступну область екрана (без рядка меню й Dock). Береться екран, з яким вікно
+    /// перетинається найбільше; якщо жоден (монітор від'єднано) — вікно центрується на головному. Менше за мінімальний
+    /// розмір не стає; якщо екран менший, видимими лишаються лівий верхній кут і заголовок.
+    static func fit(_ frame: NSRect, into screens: [NSRect]) -> NSRect {
+        func area(_ s: NSRect) -> CGFloat { let i = s.intersection(frame); return i.isNull ? 0 : i.width * i.height }
+        guard let main = screens.first else { return frame }
+        let best = screens.max { area($0) < area($1) }!
+        let screen = area(best) > 0 ? best : main
+        let w = max(size.width, min(frame.width, screen.width)), h = max(size.height, min(frame.height, screen.height))
+        var x = area(best) > 0 ? frame.minX : screen.midX - w / 2
+        var y = area(best) > 0 ? frame.minY : screen.midY - h / 2
+        x = w > screen.width ? screen.minX : min(max(x, screen.minX), screen.maxX - w)
+        y = h > screen.height ? screen.maxY - h : min(max(y, screen.minY), screen.maxY - h)
+        return NSRect(x: x, y: y, width: w, height: h)
+    }
 
     private let controller: SettingsController
     private let env: SettingsEnvironment
@@ -164,10 +181,25 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         self.controller = controller; self.env = env
         super.init()
         controller.addObserver { [weak self] in self?.pane?.sync() }
+        NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
     }
+    deinit { NotificationCenter.default.removeObserver(self) }
+
+    @objc private func screensChanged() { keepOnScreen() }
+    private func keepOnScreen() {
+        guard let w = window else { return }
+        let fitted = Self.fit(w.frame, into: env.screens())
+        if fitted != w.frame { w.setFrame(fitted, display: true) }
+    }
+    private func saveFrame() {
+        guard let w = window, w.isVisible, !w.isMiniaturized else { return }
+        controller.windowFrame = w.frame
+    }
+    func windowDidMove(_ notification: Notification) { saveFrame() }
+    func windowDidResize(_ notification: Notification) { saveFrame() }
 
     @objc func show() {
-        if window == nil { build() }
+        if window == nil { build() } else if !window!.isVisible { keepOnScreen() } // монітор могли змінити, поки вікно було закрите
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         if window!.isMiniaturized { window!.deminiaturize(nil) }
@@ -179,7 +211,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         NSApp.mainMenu = buildMainMenu(settingsTarget: self, settingsAction: #selector(show))
         let split = NSSplitViewController()
         let side = NSSplitViewItem(sidebarWithViewController: sidebar)
-        side.minimumThickness = 220; side.maximumThickness = 280; side.canCollapse = false
+        side.minimumThickness = Self.sidebarWidth; side.maximumThickness = Self.sidebarWidth; side.canCollapse = false
         let main = NSSplitViewItem(viewController: detail)
         main.minimumThickness = 460
         main.titlebarSeparatorStyle = .none
@@ -195,7 +227,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         w.toolbarStyle = .unified
         w.contentMinSize = Self.size
         w.setContentSize(Self.size)
-        w.center()
+        if let saved = controller.windowFrame { w.setFrame(Self.fit(saved, into: env.screens()), display: false) } else { w.center() }
         window = w
         sidebar.onSelect = { [weak self] in self?.showPane($0) }
         _ = sidebar.view
@@ -205,7 +237,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     private func showPane(_ section: SettingsSection) {
         pane?.stopRecording()
-        let p = PaneViewController(section, controller: controller, env: env)
+        let isList = section == .exclusions || section == .appLayouts
+        let p = (isList ? ListPaneViewController.self : PaneViewController.self).init(section, controller: controller, env: env)
         pane = p
         detail.show(p)
         window?.title = section.title
@@ -217,6 +250,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     func windowWillClose(_ notification: Notification) {
         pane?.stopRecording()
+        saveFrame()
         NSApp.setActivationPolicy(.accessory)
         // Повертаємо фокус попередній програмі: інакше UaSwitch лишився б «активним» без вікна й не виправляв би набране (`ownUIActive`).
         NSApp.hide(nil)
