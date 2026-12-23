@@ -216,4 +216,18 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
         ok("M7.2: власне вікно активне — ручне виправлення не діє", manual == 0 && o.got.isEmpty)
     }
     do { let (mm, o) = convert("привіт"); ok("M7.2: за замовчуванням власне вікно не впливає", !mm.ownUIActive() && texts(o) == ["привіт "]) }
+
+    // M7.3: відновлення стандартних гарячих клавіш чіпає лише їхню сторінку
+    do {
+        let ud = UserDefaults(suiteName: "ua.uaswitch.mac.selftest-m73-\(ProcessInfo.processInfo.processIdentifier)")!
+        defer { ud.removePersistentDomain(forName: "ua.uaswitch.mac.selftest-m73-\(ProcessInfo.processInfo.processIdentifier)") }
+        var calls: [String] = []
+        let m = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("m73", isDirectory: true))
+        let c = SettingsController(monitor: m, store: SettingsStore(defaults: ud), applyHotkeys: { _ in calls.append("apply"); return [] }, unregisterHotkeys: { calls.append("off") })
+        c.set(\.doubleShift, false); c.set(\.hotkeyAmount, false); c.set(\.fixCaps, false); _ = c.setToolKey(.translit, 75)
+        calls = []; c.resetHotkeys()
+        ok("M7.3: відновлення гарячих клавіш: стандартні літери й перемикачі", m.toolKeys == TextToolKeys() && m.doubleShift && m.hotkeyAmount && ud.object(forKey: "DoubleShift") as? Bool == true)
+        ok("M7.3: інші налаштування не чіпаються", !m.fixCaps && ud.object(forKey: "FixCaps") as? Bool == false)
+        ok("M7.3: спершу зняти, потім зареєструвати", calls == ["off", "apply"], "\(calls)")
+    }
 }

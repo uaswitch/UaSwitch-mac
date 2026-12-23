@@ -10,11 +10,16 @@ final class SettingsController {
     private let store: SettingsStore
     /// Привести реєстрації гарячих клавіш до стану `Monitor`; повертає інструменти, чию клавішу зареєструвати не вдалось. У тестах підміняється.
     private let applyHotkeys: (Monitor) -> [TextTool]
+    /// Зняти всі реєстрації (запис нової клавіші). У тестах підміняється.
+    private let unregisterHotkeys: () -> Void
     private var observers: [() -> Void] = []
+    /// Інструменти, чию клавішу під час останньої реєстрації не вдалось зайняти.
+    private(set) var hotkeyFailures: [TextTool] = []
 
     init(monitor: Monitor, store: SettingsStore = SettingsStore(),
-         applyHotkeys: @escaping (Monitor) -> [TextTool] = { HotkeyCenter.shared.apply(to: $0) }) {
-        self.monitor = monitor; self.store = store; self.applyHotkeys = applyHotkeys
+         applyHotkeys: @escaping (Monitor) -> [TextTool] = { HotkeyCenter.shared.apply(to: $0) },
+         unregisterHotkeys: @escaping () -> Void = { HotkeyCenter.shared.unregisterAll() }) {
+        self.monitor = monitor; self.store = store; self.applyHotkeys = applyHotkeys; self.unregisterHotkeys = unregisterHotkeys
     }
 
     /// Викликається після кожної зміни (позначки меню, значок у меню-барі).
@@ -30,8 +35,13 @@ final class SettingsController {
     private func updatingHotkeys(_ mutate: () -> Void) {
         let before = wantedHotkeys
         mutate()
-        if wantedHotkeys != before { _ = applyHotkeys(monitor) }
+        if wantedHotkeys != before { hotkeyFailures = applyHotkeys(monitor) }
     }
+
+    /// Реєстрацію під час запуску робить меню-бар; сюди передає, що не вдалось.
+    func noteHotkeyFailures(_ failed: [TextTool]) { hotkeyFailures = failed; notify() }
+    func suspendHotkeys() { unregisterHotkeys() }
+    func resumeHotkeys() { hotkeyFailures = applyHotkeys(monitor) }
 
     private func change(_ mutate: () -> Void) {
         updatingHotkeys(mutate)
@@ -80,6 +90,19 @@ final class SettingsController {
         }
         store.save(from: monitor); notify()
         return true
+    }
+
+    /// Ключі сторінки «Гарячі клавіші» (як «Повернути гарячі клавіші як були» у Windows, разом із перемикачами).
+    static let hotkeyKeys = ["DoubleShift", "DoubleCtrl", "HotkeyConvert", "HotkeyTranslit", "HotkeyAmount", "HotkeyCase"]
+
+    /// Стандартні сполучення й увімкнені подвійні натискання; решту налаштувань не чіпає.
+    func resetHotkeys() {
+        suspendHotkeys() // інакше обмін літерами між інструментами наштовхнувся б на власну стару реєстрацію
+        for item in SettingsStore.items where Self.hotkeyKeys.contains(item.key) { monitor[keyPath: item.path] = item.inverted ? !item.standard : item.standard }
+        monitor.toolKeys = TextToolKeys()
+        resumeHotkeys()
+        store.save(from: monitor)
+        notify()
     }
 
     /// Стандартні значення: записи прибираються, `Monitor` перечитує стандартні. Списки слів і автозаміну не чіпає.

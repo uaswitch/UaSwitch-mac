@@ -5,7 +5,7 @@ import Cocoa
 /// і не залежать від запусків; ручні зміни файлу підхоплюються без перезапуску. Лише локально, нікуди не передається.
 final class WordList {
     static let exceptionsHeader = "# Слова, які UaSwitch не виправляє автоматично (по одному в рядку)"
-    static let forceHeader = "# Слова, які UaSwitch завжди перекладає примусово (по одному в рядку)"
+    static let forceHeader = "# Слова, розкладку яких UaSwitch виправляє завжди (по одному в рядку)"
 
     static var defaultDir: URL {
         if let d = ProcessInfo.processInfo.environment["UASWITCH_DATA"] { return URL(fileURLWithPath: d, isDirectory: true) }

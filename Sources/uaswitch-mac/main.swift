@@ -1,7 +1,7 @@
 import Cocoa
 import Carbon
 
-// uaswitch-mac — прототип. Режими: (без аргументів) меню-бар | --selftest | --e2e | --uitest [тека скриншотів] | --status
+// uaswitch-mac — прототип. Режими: (без аргументів) меню-бар | --selftest | --e2e | --uitest [тека скриншотів] | --uitest-system | --status
 let args = CommandLine.arguments.dropFirst()
 let detector = Detector(), layouts = Layouts()
 
@@ -26,7 +26,7 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // E2E працює з тимчасовою текою списків: справжні exceptions.txt / force.txt користувача не чіпаємо
 let e2eData = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-e2e-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
-let isTest = args.contains("--e2e") || args.contains("--uitest")
+let isTest = args.contains("--e2e") || args.contains("--uitest") || args.contains("--uitest-system")
 let monitor = Monitor(detector: detector, layouts: layouts, dataDir: isTest ? e2eData : WordList.defaultDir)
 monitor.verbose = true
 // Налаштування зберігаються між запусками (UserDefaults); E2E працює зі стандартними значеннями й справжніх налаштувань не чіпає
@@ -35,6 +35,8 @@ if !isTest { settings.load() }
 
 if args.contains("--e2e") {
     runE2E(monitor)
+} else if args.contains("--uitest-system") {
+    runSystemUITest(monitor, dataDir: e2eData)
 } else if let i = args.firstIndex(of: "--uitest") {
     runUITest(monitor, dataDir: e2eData, shots: args.indices.contains(i + 1) ? args[i + 1] : nil)
 } else {
@@ -65,6 +67,7 @@ func runMenuBar(_ controller: SettingsController) {
     HotkeyCenter.shared.handler = { tool in HotkeyCenter.perform(tool, monitor: monitor, tools: sel) }
     monitor.onManualSelection = { sel.run(.fixLayout, viaMenu: false) } // подвійний Shift без свіжого слова
     let hotkeyFailed = HotkeyCenter.shared.apply(to: monitor)
+    controller.noteHotkeyFailures(hotkeyFailed)
     if !hotkeyFailed.isEmpty { sel.onNotify?("Гаряча клавіша недоступна", hotkeyFailed.map { "⌃⌥\(monitor.toolKeys.label($0)) — \($0.title)" }.joined(separator: "; ")) }
     let menu = buildMenu(t)
     attachSettingsWindow(t)

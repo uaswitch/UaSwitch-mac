@@ -16,8 +16,8 @@ final class Target: NSObject, NSMenuDelegate {
     var lastApp: NSRunningApplication?
     let excludeItem = NSMenuItem(title: "Не виправляти в цій програмі", action: nil, keyEquivalent: "")
     let excludedListItem = NSMenuItem(title: "Програми-винятки", action: nil, keyEquivalent: "")
-    // M6.3: «Мова для [програма]» — Автоматично / Українська / Англійська для останньої активної програми (за bundle id)
-    let appLangItem = NSMenuItem(title: "Мова для програми", action: nil, keyEquivalent: "")
+    // M6.3: «Розкладка для [програма]» — Автоматично / Українська / Англійська для останньої активної програми (за bundle id)
+    let appLangItem = NSMenuItem(title: "Розкладка для програми", action: nil, keyEquivalent: "")
     lazy var appLangMenu: NSMenu = {
         let m = NSMenu(); m.autoenablesItems = false
         for (title, code) in [("Автоматично", ""), ("Українська", "UA"), ("Англійська", "EN")] {
@@ -67,10 +67,10 @@ final class Target: NSObject, NSMenuDelegate {
         excludedListItem.submenu = sub
         excludedListItem.title = "Програми-винятки (\(monitor.excluded.list.count))"
         if let a = lastApp, let id = a.bundleIdentifier {
-            appLangItem.title = "Мова для «\(a.localizedName ?? id)»"; appLangItem.isEnabled = true
+            appLangItem.title = "Розкладка для «\(a.localizedName ?? id)»"; appLangItem.isEnabled = true
             let cur = monitor.appLanguages.mode(for: id)?.rawValue ?? ""
             for mi in appLangMenu.items { mi.state = (mi.representedObject as? String) == cur ? .on : .off }
-        } else { appLangItem.title = "Мова для програми"; appLangItem.isEnabled = false }
+        } else { appLangItem.title = "Розкладка для програми"; appLangItem.isEnabled = false }
         appLangItem.submenu = appLangMenu
     }
     @objc func toggleExcludeApp(_ s: NSMenuItem) {
@@ -96,21 +96,21 @@ final class Target: NSObject, NSMenuDelegate {
 /// Меню статус-рядка (без самого значка: selftest будує те саме меню).
 func buildMenu(_ t: Target) -> NSMenu {
     let menu = NSMenu()
-    for (title, kp) in [("Автоматичне виправлення", \Monitor.autoMode), ("Раннє автовиправлення", \Monitor.earlySwitch), ("Пауза", \Monitor.paused)] {
+    for (title, kp) in [("Автоматичне виправлення", \Monitor.autoMode), ("Виправлення під час введення", \Monitor.earlySwitch), ("Пауза", \Monitor.paused)] {
         menu.addItem(t.flagItem(title, kp))
     }
     menu.addItem(.separator())
     let flags: [(String, ReferenceWritableKeyPath<Monitor, Bool>)] = [
         ("Не виправляти слова, схожі на паролі", \.skipPasswords), ("Пауза у повноекранних програмах", \.pauseInGames), ("Коми перед сполучниками", \.autoComma), ("Пробіл після розділових знаків", \.spaceAfterPunct), ("Апостроф (мясо → м'ясо)", \.fixApostrophe), ("Літера «ґ» (гудзик → ґудзик)", \.fixG),
-        ("Backspace скасовує автовиправлення", \.backspaceUndo), ("Не перекладати перше слово після ручної зміни мови", \.respectManual), ("Запам'ятовувати скасовані слова (виняток)", \.undoAddsException), ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
-        ("Велика літера на початку речення", \.sentenceCaps), ("Автозаміна скорочень текстом", \.autoReplace), ("Англійське слово з російської чи білоруської розкладки (руддщ → hello)", \.fixOtherCyrillic), ("Українське слово з російської чи білоруської розкладки (привыт → привіт), бета", \.fixUaInRu), ("Подвійний Shift виправляє слово чи виділене", \.doubleShift), ("Подвійний Ctrl виправляє слово чи виділене", \.doubleCtrl)]
+        ("Backspace скасовує автовиправлення", \.backspaceUndo), ("Не виправляти перше слово після ручної зміни розкладки", \.respectManual), ("Запам'ятовувати скасовані слова (виняток)", \.undoAddsException), ("Випадковий Caps Lock (пРИВІТ)", \.fixCaps), ("Дві великі літери (ПРивіт)", \.fixTwoCaps),
+        ("Велика літера на початку речення", \.sentenceCaps), ("Автозаміна скорочень текстом", \.autoReplace), ("Англійське слово з російської чи білоруської розкладки (руддщ → hello)", \.fixOtherCyrillic), ("Українське слово з російської чи білоруської розкладки (привыт → привіт), бета", \.fixUaInRu), ("Подвійний Shift (⇧) виправляє слово чи виділений текст", \.doubleShift), ("Подвійний Control (⌃) виправляє слово чи виділений текст", \.doubleCtrl)]
     for (title, kp) in flags { menu.addItem(t.flagItem(title, kp)) }
     let fixSel = NSMenuItem(title: TextTool.fixLayout.title, action: #selector(Target.fixSelection), keyEquivalent: ""); fixSel.target = t; menu.addItem(fixSel); t.toolItems.append((.fixLayout, fixSel)) // у заголовку показується ⌃⌥L
     menu.addItem(.separator())
     t.excludeItem.action = #selector(Target.toggleExcludeApp(_:)); t.excludeItem.target = t
     menu.addItem(t.excludeItem); menu.addItem(t.excludedListItem); menu.addItem(t.appLangItem)
     menu.addItem(.separator())
-    for (title, sel) in [("Слова-винятки…", #selector(Target.openExceptions)), ("Примусовий переклад…", #selector(Target.openForce)), ("Автозаміна…", #selector(Target.openReplacements))] {
+    for (title, sel) in [("Слова-винятки…", #selector(Target.openExceptions)), ("Примусове виправлення розкладки…", #selector(Target.openForce)), ("Автозаміна…", #selector(Target.openReplacements))] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; menu.addItem(mi)
     }
     // Текстові інструменти для виділеного тексту

@@ -1,0 +1,300 @@
+import Cocoa
+
+/// Усе системне, до чого звертаються сторінки; у `--uitest` підміняється.
+struct SettingsEnvironment {
+    var inputMonitoring: () -> Bool = { CGPreflightListenEventAccess() }
+    var accessibility: () -> Bool = { AXIsProcessTrusted() }
+    var open: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
+
+    static let inputMonitoringURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
+    static let accessibilityURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
+    static var keyboardURL: URL {
+        if #available(macOS 13, *) { return URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")! }
+        return URL(string: "x-apple.systempreferences:com.apple.preference.keyboard")!
+    }
+}
+
+/// Початок координат угорі, щоб прокручуваний вміст починався з верху.
+private final class TopView: NSView { override var isFlipped: Bool { true } }
+
+/// Кнопка з дією-замиканням.
+final class ActionButton: NSButton {
+    var run: () -> Void = {}
+    @objc func fire() { run() }
+    static func make(_ title: String, _ run: @escaping () -> Void) -> ActionButton {
+        let b = ActionButton(title: title, target: nil, action: nil)
+        b.target = b; b.action = #selector(fire); b.run = run
+        return b
+    }
+}
+
+private final class ActionSwitch: NSSwitch {
+    var run: (Bool) -> Void = { _ in }
+    @objc func fire() { run(state == .on) }
+}
+
+/// Сторінка налаштувань. Власних значень не зберігає: елементи читають `Monitor` у `sync()` і пишуть через `SettingsController`.
+/// Наповнені «Загальні», «Виправлення», «Гарячі клавіші»; решта — з M7.4.
+final class PaneViewController: NSViewController {
+    let section: SettingsSection
+    private let controller: SettingsController
+    private let env: SettingsEnvironment
+    private var monitor: Monitor { controller.monitor }
+    private var syncers: [() -> Void] = []
+    private let stack = NSStackView()
+    private(set) var scroll = NSScrollView()
+
+    /// Перемикачі за ключем `SettingsStore`.
+    private(set) var switches: [String: NSSwitch] = [:]
+    private(set) var buttons: [String: ActionButton] = [:]
+    private(set) var labels: [String: NSTextField] = [:]
+    private(set) var recording: TextTool?
+    private var keyMonitor: Any?
+    private var keyError: (tool: TextTool, text: String)?
+
+    init(_ section: SettingsSection, controller: SettingsController, env: SettingsEnvironment) {
+        self.section = section; self.controller = controller; self.env = env
+        super.init(nibName: nil, bundle: nil)
+    }
+    required init?(coder: NSCoder) { fatalError("вікно створюється лише кодом") }
+    deinit { if let m = keyMonitor { NSEvent.removeMonitor(m) } }
+
+    override func loadView() {
+        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        let document = TopView()
+        document.translatesAutoresizingMaskIntoConstraints = false
+        document.addSubview(stack)
+        scroll.documentView = document
+        scroll.hasVerticalScroller = true; scroll.autohidesScrollers = true; scroll.drawsBackground = false
+        view = scroll
+        let clip = scroll.contentView
+        NSLayoutConstraint.activate([
+            document.topAnchor.constraint(equalTo: clip.topAnchor), document.leadingAnchor.constraint(equalTo: clip.leadingAnchor), document.widthAnchor.constraint(equalTo: clip.widthAnchor),
+            stack.topAnchor.constraint(equalTo: document.topAnchor, constant: 16), stack.bottomAnchor.constraint(equalTo: document.bottomAnchor, constant: -20),
+            stack.leadingAnchor.constraint(equalTo: document.leadingAnchor, constant: 20), stack.trailingAnchor.constraint(equalTo: document.trailingAnchor, constant: -20)])
+        build()
+        sync()
+    }
+
+    func sync() { syncers.forEach { $0() } }
+
+    private func build() {
+        switch section {
+        case .general: buildGeneral()
+        case .correction: buildCorrection()
+        case .hotkeys: buildHotkeys()
+        default:
+            if let summary = section.summary { fill(secondary(summary)) }
+            fill(secondary("Параметри цього розділу з'являться в наступних версіях. Поки що користуйтеся меню UaSwitch у рядку меню."))
+        }
+    }
+
+    // MARK: сторінки
+
+    private func buildGeneral() {
+        group(nil, [
+            toggle("Enabled", "UaSwitch увімкнено", "Вимкнений UaSwitch нічого не виправляє, а гарячі клавіші не діють."),
+            toggle("PauseInGames", "Пауза у повноекранних програмах"),
+        ])
+        group("Системні дозволи", [
+            permission("inputMonitoring", "Моніторинг введення", env.inputMonitoring, SettingsEnvironment.inputMonitoringURL),
+            permission("accessibility", "Доступність", env.accessibility, SettingsEnvironment.accessibilityURL),
+        ])
+        let keyboard = ActionButton.make("Відкрити…") { [env] in env.open(SettingsEnvironment.keyboardURL) }
+        keyboard.setAccessibilityLabel("Відкрити налаштування клавіатури")
+        buttons["keyboard"] = keyboard
+        group("Клавіатура", [row("Перемикання розкладки через Caps Lock", "Вмикається в macOS: Клавіатура → Джерела введення → Редагувати…", [keyboard])])
+    }
+
+    private func buildCorrection() {
+        group("Автоматичне виправлення", [
+            toggle("AutoMode", "Виправляти слова після пробілу"),
+            toggle("EarlySwitch", "Виправлення під час введення", "Не чекаючи пробілу: з 4-ї літери, якщо такий початок слова не трапляється в поточній мові. Діє разом із виправленням після пробілу."),
+        ])
+        group("Правопис і пунктуація", [
+            toggle("FixApostrophe", "Апостроф", "мясо → м'ясо"),
+            toggle("FixG", "Літера «ґ»", "гудзик → ґудзик"),
+            toggle("AutoComma", "Коми перед сполучниками", "що, щоб, але, який…"),
+            toggle("SpaceAfterPunct", "Пробіл після розділових знаків", "Привіт,як → Привіт, як"),
+        ])
+        group("Регістр літер", [
+            toggle("FixCaps", "Випадковий Caps Lock", "пРИВІТ → Привіт"),
+            toggle("FixTwoCaps", "Дві великі літери на початку", "ПРивіт → Привіт"),
+            toggle("SentenceCaps", "Велика літера на початку речення", "так. добре → так. Добре"),
+        ])
+        group("Захист від небажаних виправлень", [
+            toggle("SkipPasswords", "Не виправляти слова, схожі на паролі"),
+            toggle("RespectManual", "Не виправляти перше слово після ручної зміни розкладки"),
+        ])
+        group("Скасування виправлень", [
+            toggle("BackspaceUndo", "Backspace скасовує автовиправлення"),
+            toggle("UndoAddsException", "Запам'ятовувати скасовані слова", "Додає їх у слова-винятки."),
+        ])
+        group("Російська та білоруська розкладки", [
+            toggle("FixOtherCyrillic", "Виправляти англійські слова", "руддщ → hello"),
+            toggle("FixUaInRu", "Виправляти українські слова (бета)", "привыт → привіт"),
+        ])
+    }
+
+    private func buildHotkeys() {
+        group(nil, [
+            toggle("DoubleShift", "Подвійний Shift (⇧)", "Виправляє слово чи виділений текст."),
+            toggle("DoubleCtrl", "Подвійний Control (⌃)", "Виправляє слово чи виділений текст."),
+        ])
+        group("Сполучення клавіш", [
+            hotkey(.fixLayout, "HotkeyConvert", "Виправити слово чи виділений текст", nil),
+            hotkey(.translit, "HotkeyTranslit", "Транслітерація", "Шевченко → Shevchenko"),
+            hotkey(.amount, "HotkeyAmount", "Сума прописом", "1250,50 → Одна тисяча двісті п'ятдесят…"),
+            hotkey(.cycleCase, "HotkeyCase", "Зміна регістру", "привіт → ПРИВІТ → Привіт"),
+        ])
+        let restore = ActionButton.make("Відновити стандартні") { [weak self] in
+            self?.stopRecording(); self?.keyError = nil; self?.controller.resetHotkeys()
+        }
+        buttons["restoreHotkeys"] = restore
+        stack.addArrangedSubview(restore)
+    }
+
+    // MARK: елементи
+
+    private func fill(_ v: NSView) { stack.addArrangedSubview(v); v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+
+    private func secondary(_ text: String) -> NSTextField {
+        let l = NSTextField(wrappingLabelWithString: text)
+        l.textColor = .secondaryLabelColor; l.isSelectable = false
+        l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return l
+    }
+
+    /// Системна рамка `NSBox` (із системним заголовком, якщо він потрібен), рядки розділені системними розділювачами.
+    private func group(_ title: String?, _ rows: [NSView]) {
+        let box = NSBox()
+        if let title { box.title = title } else { box.titlePosition = .noTitle }
+        box.contentViewMargins = NSSize(width: 12, height: 8)
+        let list = NSStackView()
+        list.orientation = .vertical; list.alignment = .leading; list.spacing = 8
+        for (i, r) in rows.enumerated() {
+            if i > 0 { let line = NSBox(); line.boxType = .separator; list.addArrangedSubview(line); line.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true }
+            list.addArrangedSubview(r); r.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+        }
+        box.contentView = list
+        fill(box)
+    }
+
+    private func row(_ title: String, _ note: String?, _ controls: [NSView], extra: NSView? = nil) -> NSView {
+        let name = NSTextField(wrappingLabelWithString: title); name.isSelectable = false
+        let texts = NSStackView(views: [name])
+        texts.orientation = .vertical; texts.alignment = .leading; texts.spacing = 2
+        if let note {
+            let n = secondary(note); n.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            texts.addArrangedSubview(n)
+        }
+        if let extra { texts.addArrangedSubview(extra) }
+        let right = NSStackView(views: controls)
+        right.orientation = .horizontal; right.spacing = 10
+        right.setHuggingPriority(.required, for: .horizontal)
+        right.setContentCompressionResistancePriority(.required, for: .horizontal)
+        let v = NSView()
+        for s in [texts, right] { s.translatesAutoresizingMaskIntoConstraints = false; v.addSubview(s) }
+        NSLayoutConstraint.activate([
+            texts.leadingAnchor.constraint(equalTo: v.leadingAnchor), texts.topAnchor.constraint(equalTo: v.topAnchor, constant: 2), texts.bottomAnchor.constraint(equalTo: v.bottomAnchor, constant: -2),
+            texts.trailingAnchor.constraint(equalTo: right.leadingAnchor, constant: -16),
+            right.trailingAnchor.constraint(equalTo: v.trailingAnchor), right.centerYAnchor.constraint(equalTo: v.centerYAnchor),
+            v.heightAnchor.constraint(greaterThanOrEqualTo: right.heightAnchor, constant: 4)])
+        return v
+    }
+
+    /// Перемикач налаштування з `SettingsStore.items`: шлях і інверсія — звідти ж.
+    private func makeSwitch(_ key: String, _ title: String) -> NSSwitch {
+        guard let item = SettingsStore.items.first(where: { $0.key == key }) else { fatalError("невідомий ключ \(key)") }
+        let s = ActionSwitch()
+        s.target = s; s.action = #selector(ActionSwitch.fire)
+        s.identifier = NSUserInterfaceItemIdentifier(key)
+        s.setAccessibilityLabel(title)
+        s.run = { [controller] on in controller.set(item.path, item.inverted ? !on : on) }
+        syncers.append { [weak s, weak self] in
+            guard let self else { return }
+            let v = self.monitor[keyPath: item.path]
+            s?.state = (item.inverted ? !v : v) ? .on : .off
+        }
+        switches[key] = s
+        return s
+    }
+
+    private func toggle(_ key: String, _ title: String, _ note: String? = nil) -> NSView { row(title, note, [makeSwitch(key, title)]) }
+
+    private func permission(_ id: String, _ title: String, _ granted: @escaping () -> Bool, _ url: URL) -> NSView {
+        let icon = NSImageView(), status = NSTextField(labelWithString: "")
+        status.textColor = .secondaryLabelColor
+        let button = ActionButton.make("Відкрити…") { [env] in env.open(url) }
+        button.setAccessibilityLabel("Відкрити системні налаштування: \(title)")
+        buttons[id] = button; labels[id] = status
+        syncers.append {
+            let ok = granted()
+            status.stringValue = ok ? "Дозволено" : "Не дозволено"
+            icon.image = NSImage(systemSymbolName: ok ? "checkmark.circle.fill" : "exclamationmark.triangle.fill", accessibilityDescription: status.stringValue)
+            icon.contentTintColor = ok ? .systemGreen : .systemOrange
+        }
+        return row(title, nil, [icon, status, button])
+    }
+
+    // MARK: гарячі клавіші
+
+    private func hotkey(_ tool: TextTool, _ key: String, _ title: String, _ note: String?) -> NSView {
+        let record = ActionButton.make("") { [weak self] in self?.toggleRecording(tool) }
+        record.widthAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
+        buttons[key] = record
+        let message = NSTextField(wrappingLabelWithString: "")
+        message.font = .systemFont(ofSize: NSFont.smallSystemFontSize); message.textColor = .systemRed; message.isSelectable = false
+        labels[key] = message
+        syncers.append { [weak self, weak record] in
+            guard let self, let record else { return }
+            let combo = "⌃⌥" + self.monitor.toolKeys.label(tool)
+            record.title = self.recording == tool ? "Натисніть клавішу…" : combo
+            record.setAccessibilityLabel("\(title): \(combo). Змінити клавішу")
+            var error = self.keyError?.tool == tool ? self.keyError!.text : ""
+            if error.isEmpty && self.controller.hotkeyFailures.contains(tool) { error = "Сполучення \(combo) недоступне: його займає система чи інша програма." }
+            if self.recording == tool { error = "" }
+            message.stringValue = error; message.isHidden = error.isEmpty
+        }
+        return row(title, note, [record, makeSwitch(key, "\(title): гаряча клавіша")], extra: message)
+    }
+
+    private func toggleRecording(_ tool: TextTool) {
+        let again = recording == tool
+        stopRecording()
+        keyError = nil
+        if !again {
+            recording = tool
+            controller.suspendHotkeys() // інакше вже призначені сполучення перехопила б система
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in self?.record(e) ?? e }
+        }
+        sync()
+    }
+
+    /// Припинити запис і повернути реєстрацію гарячих клавіш. Викликається також при зміні розділу, втраті фокуса й закритті вікна.
+    func stopRecording() {
+        guard recording != nil else { return }
+        recording = nil
+        if let m = keyMonitor { NSEvent.removeMonitor(m); keyMonitor = nil }
+        controller.resumeHotkeys()
+        sync()
+    }
+
+    private func record(_ e: NSEvent) -> NSEvent? {
+        guard let tool = recording, e.window === view.window else { return e }
+        if e.modifierFlags.contains(.command) { stopRecording(); return e } // ⌘W, ⌘Q тощо діють як завжди
+        if e.keyCode == 53 { stopRecording(); return nil } // Esc
+        let key = (Array(65...90) + Array(48...57)).first { TextToolKeys.keyCode($0) == e.keyCode }
+        stopRecording()
+        if let key {
+            if !controller.setToolKey(tool, key) {
+                let taken = TextTool.hotkeyTools.contains { $0 != tool && monitor.toolKeys.key($0) == key }
+                let combo = "⌃⌥" + String(UnicodeScalar(UInt8(key)))
+                keyError = (tool, taken ? "\(combo) уже призначено іншій дії. Залишено попереднє." : "\(combo) займає система чи інша програма. Залишено попереднє.")
+            }
+        } else { keyError = (tool, "Підійде лише літера A–Z або цифра. Залишено попереднє.") }
+        sync()
+        return nil
+    }
+}

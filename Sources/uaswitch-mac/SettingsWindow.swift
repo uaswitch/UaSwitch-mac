@@ -12,12 +12,14 @@ enum SettingsSection: CaseIterable {
         case .exclusions: return "Програми-винятки"
         case .appLayouts: return "Розкладки програм"
         case .exceptions: return "Слова-винятки"
-        case .force: return "Примусовий переклад"
+        case .force: return "Примусове виправлення розкладки"
         case .autoReplace: return "Автозаміна"
         case .wordCheck: return "Перевірка слова"
         case .data: return "Імпорт і експорт"
         }
     }
+    /// Назва в бічній панелі: коротша там, де повна не вміщується.
+    var sidebarTitle: String { self == .force ? "Примусове виправлення" : title }
     /// SF Symbols, наявні вже в macOS 12.
     var symbol: String {
         switch self {
@@ -36,13 +38,11 @@ enum SettingsSection: CaseIterable {
     /// Пояснення під заголовком; `nil` — не потрібне.
     var summary: String? {
         switch self {
-        case .general: return nil
-        case .correction: return "Що UaSwitch виправляє під час набору."
-        case .hotkeys: return "Подвійні натискання й сполучення клавіш."
+        case .general, .correction, .hotkeys: return nil
         case .exclusions: return "Програми, у яких UaSwitch нічого не виправляє."
         case .appLayouts: return "Розкладка, яка вмикається при переході в програму."
         case .exceptions: return "Слова, які не виправляються автоматично."
-        case .force: return "Слова, які перекладаються завжди."
+        case .force: return "Слова, розкладка яких виправляється завжди."
         case .autoReplace: return "Скорочення, що замінюються текстом."
         case .wordCheck: return "Що UaSwitch зробить зі словом і чому."
         case .data: return "Експорт, імпорт і скидання налаштувань."
@@ -67,7 +67,7 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     let outline = NSOutlineView()
     var onSelect: ((SettingsSection) -> Void)?
     private let nodes: [SidebarNode] = SettingsSection.groups.map { title, sections in
-        SidebarNode(title, children: sections.map { SidebarNode($0.title, section: $0) })
+        SidebarNode(title, children: sections.map { SidebarNode($0.sidebarTitle, section: $0) })
     }
 
     override func loadView() {
@@ -129,69 +129,6 @@ final class SidebarViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 }
 
-/// Вміст розділу. У M7.2 — опис і, в «Загальних», один справжній перемикач; решта з'явиться в M7.3–M7.7.
-final class PaneViewController: NSViewController {
-    let section: SettingsSection
-    private let controller: SettingsController
-    private(set) var enabledSwitch: NSSwitch?
-
-    init(_ section: SettingsSection, controller: SettingsController) {
-        self.section = section; self.controller = controller
-        super.init(nibName: nil, bundle: nil)
-    }
-    required init?(coder: NSCoder) { fatalError("вікно створюється лише кодом") }
-
-    override func loadView() {
-        view = NSView()
-        let stack = NSStackView()
-        stack.orientation = .vertical; stack.alignment = .leading; stack.spacing = 12
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(stack)
-        NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo: view.topAnchor, constant: 16),
-                                     stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
-                                     stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
-                                     stack.bottomAnchor.constraint(lessThanOrEqualTo: view.bottomAnchor, constant: -20)])
-        func fill(_ v: NSView) { stack.addArrangedSubview(v); v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
-        if let summary = section.summary { fill(secondary(summary)) }
-        if section == .general { fill(enabledBox()) }
-        else { fill(secondary("Параметри цього розділу з'являться в наступних версіях. Поки що користуйтеся меню UaSwitch у рядку меню.")) }
-    }
-
-    private func secondary(_ text: String) -> NSTextField {
-        let l = NSTextField(wrappingLabelWithString: text)
-        l.textColor = .secondaryLabelColor; l.isSelectable = false
-        l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return l
-    }
-
-    private func enabledBox() -> NSBox {
-        let title = NSTextField(labelWithString: "UaSwitch увімкнено")
-        let note = secondary("Вимкнений UaSwitch нічого не виправляє, а гарячі клавіші не діють.")
-        note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        let toggle = NSSwitch()
-        toggle.target = self; toggle.action = #selector(toggleEnabled(_:))
-        toggle.identifier = NSUserInterfaceItemIdentifier("enabled")
-        toggle.setAccessibilityLabel("UaSwitch увімкнено")
-        enabledSwitch = toggle
-        let box = NSBox(), content = NSView()
-        box.titlePosition = .noTitle; box.contentViewMargins = NSSize(width: 12, height: 10)
-        for v in [title, note, toggle] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(v) }
-        NSLayoutConstraint.activate([
-            title.topAnchor.constraint(equalTo: content.topAnchor), title.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            note.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 3), note.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            note.bottomAnchor.constraint(equalTo: content.bottomAnchor), note.trailingAnchor.constraint(equalTo: toggle.leadingAnchor, constant: -16),
-            toggle.trailingAnchor.constraint(equalTo: content.trailingAnchor), toggle.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-            title.trailingAnchor.constraint(lessThanOrEqualTo: toggle.leadingAnchor, constant: -16)])
-        box.contentView = content
-        sync()
-        return box
-    }
-
-    @objc private func toggleEnabled(_ s: NSSwitch) { controller.set(\.paused, s.state == .off) }
-    /// Стан елементів завжди читається з `Monitor`.
-    func sync() { enabledSwitch?.state = controller.monitor.paused ? .off : .on }
-}
-
 private final class DetailViewController: NSViewController {
     private let content = NSView()
     override func loadView() {
@@ -217,13 +154,14 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
     static let size = NSSize(width: 780, height: 560)
 
     private let controller: SettingsController
+    private let env: SettingsEnvironment
     let sidebar = SidebarViewController()
     private let detail = DetailViewController()
     private(set) var pane: PaneViewController?
     private(set) var window: NSWindow?
 
-    init(controller: SettingsController) {
-        self.controller = controller
+    init(controller: SettingsController, env: SettingsEnvironment) {
+        self.controller = controller; self.env = env
         super.init()
         controller.addObserver { [weak self] in self?.pane?.sync() }
     }
@@ -266,13 +204,19 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
     }
 
     private func showPane(_ section: SettingsSection) {
-        let p = PaneViewController(section, controller: controller)
+        pane?.stopRecording()
+        let p = PaneViewController(section, controller: controller, env: env)
         pane = p
         detail.show(p)
         window?.title = section.title
     }
 
+    /// Дозволи могли змінити в системних налаштуваннях, поки вікно було позаду.
+    func windowDidBecomeKey(_ notification: Notification) { pane?.sync() }
+    func windowDidResignKey(_ notification: Notification) { pane?.stopRecording() }
+
     func windowWillClose(_ notification: Notification) {
+        pane?.stopRecording()
         NSApp.setActivationPolicy(.accessory)
         // Повертаємо фокус попередній програмі: інакше UaSwitch лишився б «активним» без вікна й не виправляв би набране (`ownUIActive`).
         NSApp.hide(nil)
@@ -284,8 +228,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
 /// Підключення вікна до меню-бару (те саме в застосунку й у `--uitest`).
 @discardableResult
-func attachSettingsWindow(_ t: Target) -> SettingsWindowController {
-    let w = SettingsWindowController(controller: t.controller)
+func attachSettingsWindow(_ t: Target, env: SettingsEnvironment = SettingsEnvironment()) -> SettingsWindowController {
+    let w = SettingsWindowController(controller: t.controller, env: env)
     t.openSettings = { w.show() }
     t.monitor.ownUIActive = { NSApp.isActive }
     return w
