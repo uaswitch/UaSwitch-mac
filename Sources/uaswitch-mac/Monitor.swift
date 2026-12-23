@@ -57,7 +57,12 @@ final class Monitor {
     /// Bundle id активної програми. У тестах підміняється (E2E не вводить у сторонні застосунки).
     var frontBundleID: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
     /// Чи активна зараз програма з виключень. Перевіряється на кожній клавіші, перед кожним записом і перед виконанням відкладеної дії.
-    func isExcludedNow() -> Bool { autoPaused || excluded.contains(frontBundleID()) }
+    func isExcludedNow() -> Bool { ownUIActive() || autoPaused || excluded.contains(frontBundleID()) }
+    /// M7.2: активне власне вікно UaSwitch — у його полях нічого не збираємо й не виправляємо, гарячі клавіші й подвійні тапи не діють.
+    /// Задає меню-бар (`attachSettingsWindow`); за замовчуванням `false`, бо E2E друкує у власне вікно навмисно.
+    var ownUIActive: () -> Bool = { false }
+    /// Тільки для `--uitest`: ті самі розкладки, що бачить Monitor.
+    var layoutsForUITest: Layouts { lay }
     /// Лише програма зі списку виключень (без автопаузи): для позначки в меню.
     func isExcludedAppNow() -> Bool { excluded.contains(frontBundleID()) }
 

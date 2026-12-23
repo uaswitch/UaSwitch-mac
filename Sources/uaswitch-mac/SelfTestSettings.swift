@@ -206,4 +206,14 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
         mm.manualConvert(); spin()
         ok("повторний подвійний Shift: ручний переклад без апострофа (як Toggle у Windows)", o.got.count == 3 && o.got[2] == (5, "мясо "), "\(o.got)") }
     do { let (mm, o) = convert("мясо") { $0.backspaceUndo = false }; key(mm, 51); spin(); ok("регресія: скасування Backspace вимкнено — нічого не повертає", o.got.count == 1 && !mm.exceptions.contains(enText("мясо")), "\(o.got)") }
+
+    // M7.2: власне вікно (`ownUIActive`) і пункт меню; саме вікно перевіряє `--uitest`
+    ok("M7.2: у меню є «Налаштування…» (⌘,)", menu.items.first { $0.title == "Налаштування…" }?.keyEquivalent == ",")
+    do {
+        let (mm, o) = convert("привіт") { $0.ownUIActive = { true } }
+        ok("M7.2: власне вікно активне — нічого не виправляється", o.got.isEmpty && mm.isExcludedNow() && !mm.isExcludedAppNow(), "\(o.got)")
+        var manual = 0; mm.onManualSelection = { manual += 1 }; mm.manualConvert()
+        ok("M7.2: власне вікно активне — ручне виправлення не діє", manual == 0 && o.got.isEmpty)
+    }
+    do { let (mm, o) = convert("привіт"); ok("M7.2: за замовчуванням власне вікно не впливає", !mm.ownUIActive() && texts(o) == ["привіт "]) }
 }

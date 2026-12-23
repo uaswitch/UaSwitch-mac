@@ -34,6 +34,9 @@ final class Target: NSObject, NSMenuDelegate {
     private func appName(_ id: String) -> String? {
         NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
     }
+    /// Відкрити вікно налаштувань (задає `attachSettingsWindow`).
+    var openSettings: (() -> Void)?
+    @objc func showSettings() { openSettings?() }
     // Текстові інструменти (виділений текст): пункти меню й перемикачі гарячих клавіш
     var tools: SelectionTools?
     var toolItems: [(TextTool, NSMenuItem)] = []
@@ -122,6 +125,7 @@ func buildMenu(_ t: Target) -> NSMenu {
     }
     let toolsItem = NSMenuItem(title: "Текстові інструменти", action: nil, keyEquivalent: ""); toolsItem.submenu = toolsMenu; menu.addItem(toolsItem)
     menu.addItem(.separator())
+    let prefs = NSMenuItem(title: "Налаштування…", action: #selector(Target.showSettings), keyEquivalent: ","); prefs.target = t; menu.addItem(prefs)
     let q = NSMenuItem(title: "Вийти", action: #selector(Target.quit), keyEquivalent: "q"); q.target = t; menu.addItem(q)
     return menu
 }

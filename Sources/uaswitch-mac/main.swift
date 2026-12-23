@@ -1,7 +1,7 @@
 import Cocoa
 import Carbon
 
-// uaswitch-mac — прототип. Режими: (без аргументів) меню-бар | --selftest | --e2e | --status
+// uaswitch-mac — прототип. Режими: (без аргументів) меню-бар | --selftest | --e2e | --uitest [тека скриншотів] | --status
 let args = CommandLine.arguments.dropFirst()
 let detector = Detector(), layouts = Layouts()
 
@@ -26,14 +26,17 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // E2E працює з тимчасовою текою списків: справжні exceptions.txt / force.txt користувача не чіпаємо
 let e2eData = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-e2e-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
-let monitor = Monitor(detector: detector, layouts: layouts, dataDir: args.contains("--e2e") ? e2eData : WordList.defaultDir)
+let isTest = args.contains("--e2e") || args.contains("--uitest")
+let monitor = Monitor(detector: detector, layouts: layouts, dataDir: isTest ? e2eData : WordList.defaultDir)
 monitor.verbose = true
 // Налаштування зберігаються між запусками (UserDefaults); E2E працює зі стандартними значеннями й справжніх налаштувань не чіпає
 let settings = SettingsController(monitor: monitor)
-if !args.contains("--e2e") { settings.load() }
+if !isTest { settings.load() }
 
 if args.contains("--e2e") {
     runE2E(monitor)
+} else if let i = args.firstIndex(of: "--uitest") {
+    runUITest(monitor, dataDir: e2eData, shots: args.indices.contains(i + 1) ? args[i + 1] : nil)
 } else {
     runMenuBar(settings)
 }
@@ -64,6 +67,7 @@ func runMenuBar(_ controller: SettingsController) {
     let hotkeyFailed = HotkeyCenter.shared.apply(to: monitor)
     if !hotkeyFailed.isEmpty { sel.onNotify?("Гаряча клавіша недоступна", hotkeyFailed.map { "⌃⌥\(monitor.toolKeys.label($0)) — \($0.title)" }.joined(separator: "; ")) }
     let menu = buildMenu(t)
+    attachSettingsWindow(t)
     menu.delegate = t
     item.menu = menu
     t.noteActivated(NSWorkspace.shared.frontmostApplication)
