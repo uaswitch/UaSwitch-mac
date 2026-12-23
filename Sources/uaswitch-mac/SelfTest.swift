@@ -362,6 +362,22 @@ func runSelfTest() -> Bool {
             let (d, gd) = make(true); d.primeWord(codes: [5, 4, 11, 2, 1, 45], layout: en); d.handle(.keyDown, space()); spin(0.05)
             check("SkipPasswords: увімкнено — звичайне слово виправляється (регресія)", gd().count == 1)
             _ = c
+            // Реальний вплив перемикача в `wordEnded`: «ghbd__sn» схоже на пароль; його переклад є в списку примусового,
+            // а евристика пароля стоїть перед цим списком
+            if let cs = Layouts.charKeys.first(where: { layouts.char(key: $0, shift: true, caps: false, in: en) == "_" }) {
+                func typed(_ skip: Bool) -> [(Int, String)] {
+                    let (m, got) = make(skip)
+                    for (code, shift) in [(5, false), (4, false), (11, false), (2, false), (Int(cs), true), (Int(cs), true), (1, false), (45, false), (49, false)] {
+                        let ev = CGEvent(keyboardEventSource: nil, virtualKey: CGKeyCode(code), keyDown: true)!; ev.flags = shift ? .maskShift : []
+                        m.currentSource = { en }; m.selectSource = { _ in }; m.earlySwitch = false; m.force.setAll(["прив__іт"])
+                        m.handle(.keyDown, ev)
+                    }
+                    spin(0.05); m.force.setAll([]); return got()
+                }
+                let on = typed(true), off = typed(false)
+                check("SkipPasswords: увімкнено — wordEnded не чіпає «ghbd__sn»", on.isEmpty, "\(on)")
+                check("SkipPasswords: вимкнено — wordEnded виправляє «ghbd__sn»", off.count == 1 && off[0].1 == "прив__іт ", "\(off)")
+            } else { check("SkipPasswords: клавіша «_» є в US", false) }
             // ручне виправлення (подвійний Shift → manualConvert) від перемикача не залежить
             let (e, ge) = make(true); e.primeWord(codes: word, layout: en); e.manualConvert()
             let (f, gf) = make(false); f.primeWord(codes: word, layout: en); f.manualConvert()
@@ -529,6 +545,51 @@ func runSelfTest() -> Bool {
             check("AppLanguages: автопауза до виконання → відкладене скасовано", calls.isEmpty)
             front = "com.example.ua"; m = make(); m.appLanguages = AppLanguages(); m.appActivated(bundleID: "com.example.ua"); spin(0.15)
             check("AppLanguages: порожній список → нічого (регресія попередньої поведінки)", calls.isEmpty)
+            // M6.5: мова програми чекає на вердикт fullscreen саме для неї (гонка з PauseInGames)
+            var full = false
+            func watched(_ id: String = "com.example.ua") -> Monitor {
+                front = id; cur = enL.id; full = false
+                let m = make(); m.fullScreenWatching = true; m.fullScreenGate.probe = { full }; return m
+            }
+            func ticks(_ m: Monitor, _ n: Int) { for _ in 0..<n { m.fullScreenTick() }; spin(0.08) }
+            func press(_ m: Monitor) { let ev = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!; ev.flags = []; m.handle(.keyDown, ev) }
+            m = watched(); m.appActivated(bundleID: "com.example.ua"); spin(0.1)
+            check("M6.5: до першого пробника мову не застосовано", calls.isEmpty)
+            ticks(m, 1); check("M6.5: звичайне вікно — перемикання після першого негативного пробника", calls == [true])
+            ticks(m, 8); check("M6.5: і лише один раз", calls == [true])
+            // вхід у fullscreen
+            m = watched(); full = true; m.appActivated(bundleID: "com.example.ua"); ticks(m, 1)
+            check("M6.5: вхід: позитивний пробник — чекаємо", calls.isEmpty && !m.autoPaused)
+            ticks(m, 7); check("M6.5: вхід: активація fullscreen-програми — мову не застосовано", calls.isEmpty && m.autoPaused)
+            full = false; ticks(m, 4)
+            check("M6.5: вхід: вихід із fullscreen без нової активації мову не вмикає", calls.isEmpty && !m.autoPaused)
+            // вихід із fullscreen
+            m = watched("com.example.auto"); full = true; ticks(m, 4)
+            check("M6.5: вихід: передумова — автопауза активна", m.autoPaused)
+            front = "com.example.ua"; full = false; m.appActivated(bundleID: "com.example.ua"); spin(0.1)
+            check("M6.5: вихід: застарілий стан гейта не губить мову", calls.isEmpty && m.autoPaused)
+            ticks(m, 1); check("M6.5: вихід: перший пробник знімає автопаузу й застосовує мову", !m.autoPaused && calls == [true])
+            m = watched(); full = true; m.appActivated(bundleID: "com.example.ua"); ticks(m, 2); full = false; ticks(m, 1)
+            check("M6.5: короткий fullscreen (2 такти) не активує паузу, мова — після негативного пробника", calls == [true] && !m.autoPaused)
+            m = watched(); m.appActivated(bundleID: "com.example.ua"); press(m); ticks(m, 2)
+            check("M6.5: набір до першого пробника скасовує перемикання", calls.isEmpty)
+            m = watched(); m.appActivated(bundleID: "com.example.ua"); m.fullScreenTick(); press(m); spin(0.08)
+            check("M6.5: набір після пробника, до виконання, скасовує перемикання", calls.isEmpty)
+            m = watched(); m.appActivated(bundleID: "com.example.ua")
+            m.handle(.leftMouseDown, CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left)!); ticks(m, 1)
+            check("M6.5: клік до пробника не скасовує", calls == [true])
+            m = watched(); m.appActivated(bundleID: "com.example.ua"); front = "com.example.auto"; ticks(m, 2); front = "com.example.ua"; ticks(m, 2)
+            check("M6.5: фокус змінився до пробника — не перемикаємо", calls.isEmpty)
+            m = watched(); m.appActivated(bundleID: "com.example.ua"); m.fullScreenTick(); front = "com.example.auto"; spin(0.08)
+            check("M6.5: фокус змінився після пробника, до виконання — не перемикаємо", calls.isEmpty)
+            m = watched(); full = true; m.appActivated(bundleID: "com.example.ua"); ticks(m, 1); cur = "інша.розкладка"; full = false; ticks(m, 2)
+            check("M6.5: людина змінила розкладку, поки чекали на негативний пробник — не перемикаємо", calls.isEmpty)
+            m = watched(); m.appActivated(bundleID: "com.example.ua"); front = "com.example.auto"; m.appActivated(bundleID: "com.example.auto"); front = "com.example.ua"; ticks(m, 2)
+            check("M6.5: нова активація скасовує попереднє очікування", calls.isEmpty)
+            m = watched(); m.appActivated(bundleID: "com.example.ua"); m.paused = true; ticks(m, 1); m.paused = false; ticks(m, 2)
+            check("M6.5: ручна пауза під час очікування скасовує", calls.isEmpty)
+            m = watched(); m.pauseInGames = false; full = true; m.appActivated(bundleID: "com.example.ua"); spin(0.15)
+            check("M6.5: PauseInGames вимкнено — без очікування тактів", calls == [true])
             check("AppLanguages: справжню розкладку машини не змінено", layouts.current()?.id == realBefore)
         }
     }
@@ -1803,6 +1864,12 @@ func runSelfTest() -> Bool {
         }
         do { let (m, b) = make(); m.hidIdle = { 0 }; type(m, "руддщ", ru); spin(0.45)
             check("M6.4: клавіатура не мовчить довше межі — дію відкинуто", b.got.isEmpty && m.droppedQuiet == 1) }
+        // M6.5: слова з RU/BE не рахуються англійським контекстом
+        do { let (m, b) = make(); m.respectManual = false; m.earlySwitch = false
+            type(m, "привет", ru); type(m, "спасибо", ru); b.cur = us; type(m, "herb", us); spin(0.05)
+            check("M6.5: після російських слів «herb» → «руки» (кирилиця — український контекст, як у Windows)", done(b, 5, "руки "), "\(b.got)") }
+        check("M6.5: контекст RU/BE за літерами", Monitor.cyrillicContext("привет,") == 1 && Monitor.cyrillicContext("прывітанне") == 1 && Monitor.cyrillicContext("да.") == 0 && Monitor.cyrillicContext("123") == nil && Monitor.cyrillicContext("челло") == 1 && Monitor.cyrillicContext("ok") == 2)
+        check("M6.5: E2E: неочікуваний SKIP провалює прогін", e2eExitCode(fails: 0, unexpectedSkips: 0) == 0 && e2eExitCode(fails: 0, unexpectedSkips: 1) != 0 && e2eExitCode(fails: 1, unexpectedSkips: 0) != 0)
         check("M6.4: розкладка машини не змінювалась", layouts.current()?.id == realLayout)
         // налаштування
         let suite = "ua.uaswitch.mac.selftest-m64-\(ProcessInfo.processInfo.processIdentifier)"

@@ -77,9 +77,33 @@ final class Monitor {
     func startFullScreenWatch() {
         fullScreenGate.probe = { FullScreen.systemProbe(frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier) }
         fullScreenTimer?.invalidate()
-        let t = Timer(timeInterval: FullScreenGate.interval, repeats: true) { [unowned self] _ in self.fullScreenGate.tick(enabled: self.pauseInGames) }
+        fullScreenWatching = true
+        let t = Timer(timeInterval: FullScreenGate.interval, repeats: true) { [unowned self] _ in self.fullScreenTick() }
         RunLoop.main.add(t, forMode: .common); fullScreenTimer = t
     }
+    /// Чи працює таймер fullscreen: тоді мова програми чекає на вердикт гейта саме для неї. У тестах виставляється вручну.
+    var fullScreenWatching = false
+    /// Мова програми, яка чекає на пробник fullscreen: скільки клавіш було й яка розкладка стояла на першому такті.
+    private var pendingLanguage: (id: String, keys: Int, probed: Bool, layout: String?)?
+    /// Натискання людини (кожне, навіть під паузою чи автопаузою): друк після активації скасовує перемикання мови.
+    private var keyDowns = 0
+    /// Один такт таймера: гейт (гістерезис без змін), потім мова програми, що чекає.
+    func fullScreenTick() {
+        fullScreenGate.tick(enabled: pauseInGames)
+        guard var p = pendingLanguage else { return }
+        let current = currentLayoutID?() ?? lay.current()?.id
+        if !p.probed { p.probed = true; p.layout = current }
+        pendingLanguage = p
+        // Людина друкує, поставила паузу чи сама змінила розкладку, або активна вже інша програма — не чіпаємо.
+        guard !paused, p.keys == keyDowns, p.layout == current, frontBundleID()?.caseInsensitiveCompare(p.id) == .orderedSame,
+              !(pauseInGames && fullScreenGate.active) else { pendingLanguage = nil; return }
+        // Досить першого негативного пробника нової програми. Позитивний — чекаємо: або гейт увімкне автопаузу, або пробник стане негативним.
+        guard fullScreenGate.streak == 0 else { return }
+        pendingLanguage = nil
+        scheduleAppLanguage(p.id)
+    }
+    private func scheduleAppLanguage(_ id: String) { afterQuiet(Self.wordQuiet) { [self] in _ = applyAppLanguage(expecting: id) } }
+
     /// Змінилась активна програма (сповіщення системи): слово, відкладені дії й історія мов скидаються.
     func frontAppChanged() { resetAll() }
 
@@ -87,8 +111,10 @@ final class Monitor {
     /// після тиші HID (наявний `afterQuiet`: покоління, пауза, автопауза, виключення, незмінність стану слова). Не постійне: лише раз при активації.
     func appActivated(bundleID: String?) {
         frontAppChanged()
+        pendingLanguage = nil
         guard !appLanguages.isEmpty, let id = bundleID, appLanguages.mode(for: id) != nil else { return }
-        afterQuiet(Self.wordQuiet) { [self] in _ = applyAppLanguage(expecting: id) }
+        // Поки гейт не перевірив нову програму, його стан стосується попередньої: чекаємо на такти (`fullScreenTick`).
+        if pauseInGames && fullScreenWatching { pendingLanguage = (id, keyDowns, false, nil) } else { scheduleAppLanguage(id) }
     }
 
     /// Застосувати мову програми. Перед перемиканням заново перевіряється, що активна саме ця програма, немає пауз, виключення й захищеного поля,
@@ -227,7 +253,7 @@ final class Monitor {
     /// (tap тримає на нього вказівник без утримування, тому звільняти не зупинивши не можна).
     func stop() {
         paused = true
-        fullScreenTimer?.invalidate(); fullScreenTimer = nil
+        fullScreenTimer?.invalidate(); fullScreenTimer = nil; fullScreenWatching = false; pendingLanguage = nil
         earlyTimer?.invalidate(); tailTimer?.invalidate()
         if let t = tap { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
         if let s = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
@@ -245,6 +271,7 @@ final class Monitor {
         if type == .keyDown || type == .flagsChanged { capsOn = ev.flags.contains(.maskAlphaShift) }
         if type == .leftMouseDown || type == .rightMouseDown { inputs &+= 1; reset(); return }
         if type == .flagsChanged { handleFlags(ev); return }
+        if type == .keyDown { keyDowns &+= 1 }
         guard type == .keyDown, !paused else { return }
         if isExcludedNow() { reset(); stats.skippedExcluded += 1; return } // програма-виняток: слова не збираємо, нічого не чіпаємо
         seen += 1; generation &+= 1 // нова клавіша: усі відкладені дії попереднього стану втрачають чинність
@@ -332,9 +359,22 @@ final class Monitor {
 
     private func pushHistory() {
         guard let w = wordLayout, let t = reading(w) else { return }
+        // Російська/білоруська: мову визначають літери слова, як `AutoDetector.Context` у Windows (кирилиця — українська сторона контексту).
+        if w.isOtherCyrillic { if let v = Self.cyrillicContext(t) { remember(v) }; return }
         let end = t.last.map { ".!?…".contains($0) } ?? false
-        recent.append(end ? 0 : (w.isUa ? 1 : 2))
+        remember(end ? 0 : (w.isUa ? 1 : 2))
+    }
+    private func remember(_ v: Int8) {
+        recent.append(v)
         if recent.count > 12 { recent.removeFirst(recent.count - 12) }
+    }
+    /// 0 — кінець речення, 1 — кирилиця, 2 — латиниця, nil — у слові немає літер (у контекст не входить).
+    static func cyrillicContext(_ word: String) -> Int8? {
+        let w = Rules.trimEnd(word, ",;:)»\"")
+        guard let last = w.last else { return nil }
+        if ".!?…".contains(last) { return 0 }
+        if w.unicodeScalars.contains(where: { ("а"..."я").contains($0) || ("А"..."Я").contains($0) || "іїєґІЇЄҐ".unicodeScalars.contains($0) }) { return 1 }
+        return w.unicodeScalars.contains(where: { ("a"..."z").contains($0) || ("A"..."Z").contains($0) }) ? 2 : nil
     }
 
     private func context() -> (ua: Int, en: Int) {

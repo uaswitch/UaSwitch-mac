@@ -4,6 +4,8 @@ import Carbon
 /// Наскрізний тест на цій машині: власне вікно з текстовим полем і полем пароля; «користувач» — синтетичні натискання
 /// клавіш через CGEventPost (ті самі HID-події, що й від клавіатури). Усе проходить через справжній event tap, TIS і AX.
 /// Тестові рядки — вигадані; реального введення користувача програма не читає.
+/// Код завершення E2E: успіх лише без провалів і без неочікуваних SKIP (пропущена перевірка — не PASS).
+func e2eExitCode(fails: Int, unexpectedSkips: Int) -> Int32 { fails == 0 && unexpectedSkips == 0 ? 0 : 1 }
 /// Одиниці CGEvent.timestamp (mach ticks) → наносекунди.
 let stampScale: Double = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return Double(t.numer) / Double(t.denom) }()
 /// Незалежний пасивний tap тесту: що й коли отримала система (мітка події і момент отримання). Лише числа, без клавіш і тексту.
@@ -239,8 +241,12 @@ func runE2E(_ m: Monitor) {
     /// M6.4 (`UASWITCH_E2E_ONLY=m64`): лише сценарії російської й білоруської розкладок у власному вікні. Розкладки RU/BE й Polish Pro
     /// вмикає та потім вимикає `tools/e2e-m64/run.sh`; сам тест їх тільки вибирає. Буфер обміну, справжні налаштування й списки не використовуються.
     func runM64() {
-        var skips = 0, passes = 0
-        func skip(_ name: String, _ why: String) { skips += 1; print("SKIP \(name): \(why)") }
+        var skips = 0, unexpected = 0, passes = 0
+        /// `expected` — пропуск через відому поведінку macOS; будь-який інший провалює прогін.
+        func skip(_ name: String, _ why: String, expected: Bool = false) {
+            skips += 1; if !expected { unexpected += 1 }
+            print("SKIP \(name): \(why)\(expected ? " (очікуваний)" : " (неочікуваний)")")
+        }
         func check(_ name: String, _ got: String, _ want: String, _ l: Layouts.Source? = nil) {
             let before = fails; expect(name, got, want, layout: l); if fails == before { passes += 1 }
         }
@@ -307,7 +313,7 @@ func runE2E(_ m: Monitor) {
             m.paused = false
 
             m.resetAll(); win.makeFirstResponder(secure); secure.stringValue = ""; layouts.select(ru); pump(0.4)
-            if layouts.current()?.id != ru.id { skip("поле пароля з RU", "macOS не дозволяє російську розкладку в захищеному полі (розкладка після фокуса: \(layouts.current()?.id ?? "?"))") }
+            if layouts.current()?.id != ru.id { skip("поле пароля з RU", "macOS не дозволяє російську розкладку в захищеному полі (розкладка після фокуса: \(layouts.current()?.id ?? "?"))", expected: true) }
             else {
                 let on = IsSecureEventInputEnabled(); type("hello "); pump(0.7)
                 check("поле пароля (SecureInput=\(on)): не чіпаємо", secure.stringValue, "руддщ ", ru)
@@ -327,8 +333,71 @@ func runE2E(_ m: Monitor) {
         m.paused = true; m.resetAll()
         if let o = orig { layouts.select(o); pump(0.2) }
         try? FileManager.default.removeItem(at: e2eData)
-        print("M6.4 E2E: PASS \(passes), FAIL \(fails), SKIP \(skips)")
-        exit(fails == 0 ? 0 : 1)
+        print("M6.4 E2E: PASS \(passes), FAIL \(fails), SKIP \(skips) (неочікуваних \(unexpected))")
+        exit(e2eExitCode(fails: fails, unexpectedSkips: unexpected))
+    }
+
+    /// M6.5 (`UASWITCH_E2E_ONLY=m65`): «Мова для програми» й fullscreen. Без синтетичних клавіш. Справжні: вікно й його перехід
+    /// у fullscreen, список вікон і дисплеїв, таймер гейта, перемикання UA/US через TIS. Підмінено: пробник рахує власне вікно
+    /// (production власний процес пропускає), bundle id і сповіщення про активацію (`appActivated` викликається напряму).
+    func runM65() {
+        var passes = 0
+        func check(_ name: String, _ ok: Bool, _ detail: String = "") {
+            if ok { passes += 1 } else { fails += 1 }
+            print("\(ok ? "OK  " : "FAIL") \(name) \(detail)")
+        }
+        let id = "ua.uaswitch.e2e.window"
+        var probes = 0
+        m.frontBundleID = { id }
+        m.appLanguages = AppLanguages([(id, .ua)])
+        m.startFullScreenWatch()
+        m.fullScreenGate.probe = { probes += 1; return FullScreen.isFullScreen(frontPID: getpid(), windows: FullScreen.systemWindows(), displays: FullScreen.systemDisplays()) }
+        win.styleMask = [.titled, .resizable]; win.collectionBehavior = [.fullScreenPrimary]
+        func lay() -> String { layouts.current()?.id ?? "?" }
+        func short() -> String { lay().replacingOccurrences(of: "com.apple.keylayout.", with: "") }
+        func wait(_ seconds: Double, until: () -> Bool) -> Bool {
+            let end = Date().addingTimeInterval(seconds)
+            while Date() < end { if until() { return true }; pump(0.02) }
+            return until()
+        }
+        func activate() { m.appActivated(bundleID: id) }
+        var entered = 0, exited = 0
+        let o1 = NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: win, queue: nil) { _ in entered += 1 }
+        let o2 = NotificationCenter.default.addObserver(forName: NSWindow.didExitFullScreenNotification, object: win, queue: nil) { _ in exited += 1 }
+        defer { NotificationCenter.default.removeObserver(o1); NotificationCenter.default.removeObserver(o2) }
+
+        setLayout(us); pump(0.8)
+        check("передумова: звичайне вікно, автопаузи немає, розкладка US", !m.autoPaused && lay() == us.id && probes > 0, "пробників \(probes)")
+        let t0 = Date(); activate()
+        let applied = wait(2) { lay() == ua.id }
+        check("звичайне вікно: мову застосовано", applied, "за \(Int(Date().timeIntervalSince(t0) * 1000)) мс")
+
+        setLayout(us); win.toggleFullScreen(nil)
+        if !wait(6, until: { entered == 1 && m.autoPaused }) {
+            print("SKIP fullscreen-сценарії: вікно не увійшло у fullscreen чи гейт його не визначив (entered=\(entered), autoPaused=\(m.autoPaused))")
+        } else {
+            check("fullscreen: гейт увімкнув автопаузу за справжньою геометрією вікна", true)
+            activate(); pump(1.5)
+            check("вхід (вікно вже fullscreen): мову не застосовано", lay() == us.id && m.autoPaused, short())
+            // вихід без активації: мова задається один раз при активації, сам вихід її не перемикає
+            exited = 0; win.toggleFullScreen(nil)
+            let out = wait(6) { exited == 1 && !m.autoPaused }; pump(1.0)
+            check("вихід без нової активації: автопаузу знято, мову не перемкнуто", out && lay() == us.id, short())
+            activate()
+            check("активація після виходу: мову застосовано", wait(2) { lay() == ua.id }, short())
+            // переходи з активацією на самому початку анімації: лише спостереження
+            setLayout(us); entered = 0; win.toggleFullScreen(nil); activate()
+            _ = wait(6) { entered == 1 && m.autoPaused }; pump(0.5)
+            print("INFO вхід з активацією на початку анімації: мову \(lay() == ua.id ? "ЗАСТОСОВАНО (перший пробник ще негативний)" : "не застосовано"); автопауза=\(m.autoPaused)")
+            setLayout(us); exited = 0; win.toggleFullScreen(nil); activate()
+            _ = wait(6) { exited == 1 && !m.autoPaused }; pump(1.0)
+            print("INFO вихід з активацією на початку анімації: мову \(lay() == ua.id ? "застосовано" : "не застосовано (вікно ще визначалось як fullscreen)"); автопауза=\(m.autoPaused)")
+        }
+        m.appLanguages = AppLanguages(); m.paused = true; m.stop()
+        if let o = orig { layouts.select(o); pump(0.3) }
+        try? FileManager.default.removeItem(at: e2eData)
+        print("M6.5 E2E: PASS \(passes), FAIL \(fails)")
+        exit(fails == 0 && passes >= 6 ? 0 : 1)
     }
 
     DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
@@ -337,6 +406,7 @@ func runE2E(_ m: Monitor) {
         guard NSApp.isActive, win.isKeyWindow else { log("e2e: вікно не стало активним — нічого не друкую"); exit(4) }
         if ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "fast" { runFast(); return }
         if ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "m64" { runM64(); return }
+        if ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "m65" { Timer.scheduledTimer(withTimeInterval: 0, repeats: false) { _ in runM65() }; return } // поза блоком головної черги: інакше перехід у fullscreen не завершується
         // `UASWITCH_E2E_ONLY=section24`: лише секція 24 (подвійний Ctrl) з тією самою ініціалізацією (ізольований домен налаштувань, restart, підміна активної програми).
         let only25 = ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] == "section25"
         // `UASWITCH_E2E_ONLY=section26`: лише секція 26 (послідовне виправлення, M5.6); секції 24 і 25 у цьому режимі не виконуються.
