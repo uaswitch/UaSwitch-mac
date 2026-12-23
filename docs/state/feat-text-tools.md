@@ -78,3 +78,9 @@
 - Обмеження й ручний QA: docs/development.md, «PauseInGames (M6.2)»; у список M10 додано пункти 8 (isNumber/IsDigit, UTF-16/Character) і 9 (fullscreen).
 - Закомічено локально як M6.2; push не робити; M6.3 не починати.
 - M6.2: selftest першого прогону 573/588 (15 таймінгових FAIL), повторний 588/588 тієї ж збірки; причину (навантаження чи ні) не встановлено — пункт 10 списку M10. Ручний QA M6.2 (користувач): PASS основних сценаріїв (звичайне вікно, автопауза у fullscreen, відновлення, ручна пауза зберігається, вимкнений PauseInGames); решта не підтверджена (список у docs/development.md). Спостереження: «ghbdsn» не виправляється автоматично, ручне працює; причину не встановлено — пункт 11 списку M10.
+
+## Update: M6.3 AppLanguages (збірка й selftest — див. звіт; E2E не запускався; ручний QA PASS)
+- `AppLanguages.swift`, ключ `AppLanguages` у `SettingsStore`, `Monitor.appActivated/applyAppLanguage` (через `afterQuiet`, `switchLayout(toUa:)`, `secureNow`), підменю «Мова для «програма»», сповіщення `didActivateApplication` викликає `appActivated`.
+- Відмінності від Windows (глобальна розкладка macOS) і ручний QA — docs/development.md, «AppLanguages (M6.3)»; M10: пункт 12.
+- Ручний QA M6.3 (користувач): PASS — ChatGPT EN, TextEdit UA, перемикання при активації, ручна зміна не перезаписується, відновлення при повторній активації. Кроки 4–10 не перевірені — M10, пункт 12.
+- M6.3 прийнято й закомічено локально; push не робити; M6.4 не починати.

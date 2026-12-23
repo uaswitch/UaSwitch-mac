@@ -49,6 +49,20 @@ final class Target: NSObject, NSMenuDelegate {
     var lastApp: NSRunningApplication?
     let excludeItem = NSMenuItem(title: "Не виправляти в цій програмі", action: nil, keyEquivalent: "")
     let excludedListItem = NSMenuItem(title: "Програми-винятки", action: nil, keyEquivalent: "")
+    // M6.3: «Мова для [програма]» — Автоматично / Українська / Англійська для останньої активної програми (за bundle id)
+    let appLangItem = NSMenuItem(title: "Мова для програми", action: nil, keyEquivalent: "")
+    lazy var appLangMenu: NSMenu = {
+        let m = NSMenu(); m.autoenablesItems = false
+        for (title, code) in [("Автоматично", ""), ("Українська", "UA"), ("Англійська", "EN")] {
+            let mi = NSMenuItem(title: title, action: #selector(setAppLang(_:)), keyEquivalent: ""); mi.target = self; mi.representedObject = code; m.addItem(mi)
+        }
+        return m
+    }()
+    @objc func setAppLang(_ s: NSMenuItem) {
+        guard let id = lastApp?.bundleIdentifier, let code = s.representedObject as? String else { return }
+        monitor.appLanguages.set(id, AppLanguages.Mode(rawValue: code)) // "" → «Автоматично»; застосується при наступній активації програми
+        settings.save(from: monitor); onPauseChanged?()
+    }
     private func isOwn(_ a: NSRunningApplication) -> Bool { a.processIdentifier == ProcessInfo.processInfo.processIdentifier }
     func noteActivated(_ a: NSRunningApplication?) { if let a, !isOwn(a), a.bundleIdentifier != nil { lastApp = a } }
     private func appName(_ id: String) -> String? {
@@ -82,6 +96,12 @@ final class Target: NSObject, NSMenuDelegate {
         let r = NSMenuItem(title: "Скинути до стандартного списку", action: #selector(resetExcluded), keyEquivalent: ""); r.target = self; sub.addItem(r)
         excludedListItem.submenu = sub
         excludedListItem.title = "Програми-винятки (\(monitor.excluded.list.count))"
+        if let a = lastApp, let id = a.bundleIdentifier {
+            appLangItem.title = "Мова для «\(a.localizedName ?? id)»"; appLangItem.isEnabled = true
+            let cur = monitor.appLanguages.mode(for: id)?.rawValue ?? ""
+            for mi in appLangMenu.items { mi.state = (mi.representedObject as? String) == cur ? .on : .off }
+        } else { appLangItem.title = "Мова для програми"; appLangItem.isEnabled = false }
+        appLangItem.submenu = appLangMenu
     }
     private func excludedChanged() { monitor.resetAll(); settings.save(from: monitor); onPauseChanged?() }
     @objc func toggleExcludeApp(_ s: NSMenuItem) {
@@ -146,7 +166,7 @@ func runMenuBar(_ monitor: Monitor) {
     let fixSel = NSMenuItem(title: TextTool.fixLayout.title, action: #selector(Target.fixSelection), keyEquivalent: ""); fixSel.target = t; menu.addItem(fixSel); t.toolItems.append((.fixLayout, fixSel)) // у заголовку показується ⌃⌥L
     menu.addItem(.separator())
     t.excludeItem.action = #selector(Target.toggleExcludeApp(_:)); t.excludeItem.target = t
-    menu.addItem(t.excludeItem); menu.addItem(t.excludedListItem)
+    menu.addItem(t.excludeItem); menu.addItem(t.excludedListItem); menu.addItem(t.appLangItem)
     menu.addItem(.separator())
     for (title, sel) in [("Слова-винятки…", #selector(Target.openExceptions)), ("Примусовий переклад…", #selector(Target.openForce)), ("Автозаміна…", #selector(Target.openReplacements))] {
         let mi = NSMenuItem(title: title, action: sel, keyEquivalent: ""); mi.target = t; menu.addItem(mi)
@@ -177,8 +197,9 @@ func runMenuBar(_ monitor: Monitor) {
     }
     // Змінилась активна програма: слово й відкладені дії скидаються, щоб заміна не потрапила в чужу (зокрема виключену) програму
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
-        monitor.frontAppChanged()
-        t.noteActivated(n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+        let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+        monitor.appActivated(bundleID: app?.bundleIdentifier)
+        t.noteActivated(app)
         refresh()
     }
     log("UaSwitch-mac запущено. \(permissions())")

@@ -271,7 +271,7 @@ func runSelfTest() -> Bool {
     for i in SettingsStore.items { m0[keyPath: i.path] = i.inverted ? true : false }
     store.save(from: m0)
     let m1 = fresh()
-    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 25 /* 20 перемикачів + список виключень + 4 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl)
+    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 26 /* 20 перемикачів + список виключень + 4 літери гарячих клавіш */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl)
     check("налаштування: «Enabled» у сховищі — протилежне до паузи (як у Windows)", ud.object(forKey: "Enabled") as? Bool == false && ud.object(forKey: "AutoMode") as? Bool == false)
     // один перемикач
     m1.autoReplace = true; store.save(from: m1)
@@ -449,6 +449,87 @@ func runSelfTest() -> Bool {
             check("PauseInGames: виключена програма лишається виключеною до, під час і після fullscreen", gh().isEmpty && h.isExcludedNow() && h.isExcludedAppNow())
             front = "com.example.allowed"
             check("PauseInGames: автопауза не робить звичайну програму «виключеною» в меню", { h.setGameActive(true); return h.isExcludedNow() && !h.isExcludedAppNow() }())
+        }
+    }
+    // M6.3: AppLanguages — мова для програм (bundle id); у тестах справжня розкладка машини не змінюється
+    do {
+        let suite = "ua.uaswitch.mac.selftest.m63"
+        let uda = UserDefaults(suiteName: suite)!; uda.removePersistentDomain(forName: suite)
+        let sa = SettingsStore(defaults: uda)
+        let a0 = fresh()
+        check("AppLanguages: стандартно порожньо (усюди «Автоматично»), нічого не запам'ятовується само", a0.appLanguages.isEmpty && a0.appLanguages.mode(for: "com.apple.TextEdit") == nil && a0.appLanguages.mode(for: nil) == nil)
+        var al = AppLanguages()
+        al.set("com.apple.TextEdit", .ua); al.set("com.example.Chat", .en)
+        check("AppLanguages: вибір UA, EN; регістр bundle id не важливий; програми незалежні", al.mode(for: "com.apple.textedit") == .ua && al.mode(for: "COM.EXAMPLE.CHAT") == .en && al.mode(for: "com.other.app") == nil && al.count == 2)
+        al.set("com.apple.TextEdit", .en)
+        check("AppLanguages: зміна режиму однієї програми не чіпає іншу", al.mode(for: "com.apple.TextEdit") == .en && al.mode(for: "com.example.Chat") == .en)
+        al.set("com.apple.TextEdit", nil)
+        check("AppLanguages: «Автоматично» прибирає запис, інші лишаються", al.mode(for: "com.apple.TextEdit") == nil && al.mode(for: "com.example.Chat") == .en && al.count == 1)
+        check("AppLanguages: розбір рядка (; і ,, регістр коду, сміття пропускається)", { let p = AppLanguages.parse(" a.b = ua ; c.d=EN, bad, =UA, e.f=XX ,"); return p.count == 2 && p.mode(for: "a.b") == .ua && p.mode(for: "c.d") == .en }())
+        check("AppLanguages: рядок для збереження стабільний і відновлюється", AppLanguages.parse(al.joined) == al && AppLanguages.parse("b.b=EN;a.a=UA").joined == "a.a=UA;b.b=EN")
+        a0.appLanguages = AppLanguages([("com.apple.TextEdit", .ua), ("com.example.Chat", .en)]); sa.save(from: a0)
+        check("AppLanguages: збережено під ключем AppLanguages", uda.string(forKey: "AppLanguages") == "com.apple.TextEdit=UA;com.example.Chat=EN")
+        let a1 = fresh(); _ = sa.load(into: a1)
+        check("AppLanguages: відновлюється після перезапуску", a1.appLanguages == a0.appLanguages && a1.appLanguages.mode(for: "com.example.Chat") == .en)
+        uda.set(42, forKey: "AppLanguages"); let a2 = fresh(); _ = sa.load(into: a2)
+        check("AppLanguages: пошкоджений запис (число) → порожньо", a2.appLanguages.isEmpty)
+        uda.set(["x.y": "ua", "z.z": "??"], forKey: "AppLanguages"); let a3 = fresh(); _ = sa.load(into: a3)
+        check("AppLanguages: словник приймається, некоректні коди пропускаються", a3.appLanguages.count == 1 && a3.appLanguages.mode(for: "x.y") == .ua)
+        sa.reset(); let a4 = fresh(); a4.appLanguages = a0.appLanguages; _ = sa.load(into: a4)
+        check("AppLanguages: reset прибирає запис, далі порожньо", uda.object(forKey: "AppLanguages") == nil && a4.appLanguages.isEmpty)
+        uda.removePersistentDomain(forName: suite)
+        if layouts.ready, let uaL = layouts.ua, let enL = layouts.en {
+            func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+            let realBefore = layouts.current()?.id
+            var front: String? = "com.example.ua", cur: String? = enL.id, secure = false, calls: [Bool] = []
+            func make() -> Monitor {
+                let m = fresh(); m.hidIdle = { 1.0 }; m.frontBundleID = { front }; m.currentLayoutID = { cur }; m.secureNow = { secure }
+                m.appLangSwitch = { calls.append($0); return true }
+                m.excluded = ExcludedApps(["com.example.excluded"])
+                m.appLanguages = AppLanguages([("com.example.ua", .ua), ("com.example.en", .en), ("com.example.excluded", .ua)])
+                calls = []; return m
+            }
+            var m = make()
+            check("AppLanguages: UA-програма, зараз EN → перемикаємо на UA", m.applyAppLanguage(expecting: "com.example.ua") && calls == [true])
+            m = make(); front = "com.example.en"; cur = uaL.id
+            check("AppLanguages: EN-програма, зараз UA → перемикаємо на EN", m.applyAppLanguage(expecting: "com.example.en") && calls == [false])
+            m = make(); front = "com.example.en"; cur = enL.id
+            check("AppLanguages: розкладка вже правильна → не перемикаємо повторно", !m.applyAppLanguage(expecting: "com.example.en") && calls.isEmpty)
+            m = make(); front = "com.example.auto"; cur = enL.id
+            check("AppLanguages: програма без запису («Автоматично») → розкладку не чіпаємо", !m.applyAppLanguage(expecting: "com.example.auto") && calls.isEmpty)
+            m = make(); front = "com.example.other"; cur = enL.id
+            check("AppLanguages: активна вже інша програма → не перемикаємо", !m.applyAppLanguage(expecting: "com.example.ua") && calls.isEmpty)
+            front = "com.example.ua"; cur = enL.id
+            m = make(); m.paused = true
+            check("AppLanguages: ручна пауза → не застосовується", !m.applyAppLanguage(expecting: "com.example.ua") && calls.isEmpty)
+            m = make(); m.setGameActive(true)
+            check("AppLanguages: автопауза (fullscreen) → не застосовується", !m.applyAppLanguage(expecting: "com.example.ua") && calls.isEmpty)
+            m = make(); m.setGameActive(true); m.pauseInGames = false
+            check("AppLanguages: PauseInGames вимкнено — fullscreen не блокує", m.applyAppLanguage(expecting: "com.example.ua") && calls == [true])
+            front = "com.example.excluded"; m = make()
+            check("AppLanguages: програма-виняток → не застосовується", !m.applyAppLanguage(expecting: "com.example.excluded") && calls.isEmpty)
+            front = "com.example.ua"; m = make(); secure = true
+            check("AppLanguages: захищене поле / Secure Input → не застосовується", !m.applyAppLanguage(expecting: "com.example.ua") && calls.isEmpty)
+            secure = false
+            // зміна активної програми: планування через наявний afterQuiet
+            front = "com.example.ua"; cur = enL.id; m = make(); m.appActivated(bundleID: "com.example.ua"); spin(0.15)
+            check("AppLanguages: активація програми з мовою → одне перемикання", calls == [true])
+            spin(0.1); check("AppLanguages: постійно не перемикаємо (без нової активації нічого не відбувається)", calls == [true])
+            cur = uaL.id; calls = []; spin(0.1)
+            check("AppLanguages: людина може змінити розкладку вручну — UaSwitch не повертає її", calls.isEmpty)
+            front = "com.example.auto"; cur = enL.id; m = make(); m.appActivated(bundleID: "com.example.auto"); spin(0.15)
+            check("AppLanguages: активація програми без запису → нічого", calls.isEmpty)
+            front = "com.example.ua"; m = make(); m.appActivated(bundleID: "com.example.ua"); front = "com.example.en"; spin(0.15)
+            check("AppLanguages: програму змінили до виконання → відкладене перемикання не виконано", calls.isEmpty)
+            front = "com.example.ua"; m = make(); m.appActivated(bundleID: "com.example.ua"); m.reset(); spin(0.15)
+            check("AppLanguages: скидання стану (клавіша/клік) до виконання → відкладене скасовано", calls.isEmpty)
+            front = "com.example.ua"; m = make(); m.appActivated(bundleID: "com.example.ua"); m.paused = true; spin(0.15)
+            check("AppLanguages: пауза до виконання → відкладене скасовано", calls.isEmpty)
+            front = "com.example.ua"; m = make(); m.appActivated(bundleID: "com.example.ua"); m.setGameActive(true); spin(0.15)
+            check("AppLanguages: автопауза до виконання → відкладене скасовано", calls.isEmpty)
+            front = "com.example.ua"; m = make(); m.appLanguages = AppLanguages(); m.appActivated(bundleID: "com.example.ua"); spin(0.15)
+            check("AppLanguages: порожній список → нічого (регресія попередньої поведінки)", calls.isEmpty)
+            check("AppLanguages: справжню розкладку машини не змінено", layouts.current()?.id == realBefore)
         }
     }
     check("налаштування: тести не чіпали справжній домен", SettingsStore.items.map { UserDefaults(suiteName: SettingsStore.suiteName)!.object(forKey: $0.key) as? Bool } == realBefore)

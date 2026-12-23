@@ -38,6 +38,13 @@ final class Monitor {
     var onManualSelection: (() -> Void)?
     /// Програми-виключення (bundle id): там нічого не збираємо й не виправляємо (`IsExcludedApp` у Windows)
     var excluded = ExcludedApps()
+    /// M6.3: мова для програм (`AppLanguages` у Windows). Порожньо = усюди «Автоматично».
+    var appLanguages = AppLanguages()
+    /// Поле пароля / Secure Input (у тестах підміняється; той самий критерій, що й у `SelectionTools`).
+    lazy var secureNow: () -> Bool = { [unowned self] in IsSecureEventInputEnabled() || self.secureFieldFocused() }
+    /// Тільки для тестів: ідентифікатор поточної розкладки та перемикання (щоб не чіпати справжню розкладку машини).
+    var currentLayoutID: (() -> String?)?
+    var appLangSwitch: ((_ toUa: Bool) -> Bool)?
     /// Bundle id активної програми. У тестах підміняється (E2E не вводить у сторонні застосунки).
     var frontBundleID: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
     /// Чи активна зараз програма з виключень. Перевіряється на кожній клавіші, перед кожним записом і перед виконанням відкладеної дії.
@@ -68,6 +75,29 @@ final class Monitor {
     }
     /// Змінилась активна програма (сповіщення системи): слово, відкладені дії й історія мов скидаються.
     func frontAppChanged() { resetAll() }
+
+    /// Активною стала програма `bundleID` (сповіщення системи): стан скидається, а для програми з заданою мовою планується перемикання
+    /// після тиші HID (наявний `afterQuiet`: покоління, пауза, автопауза, виключення, незмінність стану слова). Не постійне: лише раз при активації.
+    func appActivated(bundleID: String?) {
+        frontAppChanged()
+        guard !appLanguages.isEmpty, let id = bundleID, appLanguages.mode(for: id) != nil else { return }
+        afterQuiet(Self.wordQuiet) { [self] in _ = applyAppLanguage(expecting: id) }
+    }
+
+    /// Застосувати мову програми. Перед перемиканням заново перевіряється, що активна саме ця програма, немає пауз, виключення й захищеного поля,
+    /// і що потрібна розкладка ще не ввімкнена. `true`, якщо розкладку справді перемкнуто.
+    @discardableResult
+    func applyAppLanguage(expecting id: String) -> Bool {
+        guard !paused, !autoPaused, lay.ready else { return false }
+        guard let front = frontBundleID(), front.caseInsensitiveCompare(id) == .orderedSame else { return false }
+        guard !excluded.contains(front), let mode = appLanguages.mode(for: front) else { return false }
+        guard !secureNow() else { return false }
+        guard let target = mode == .ua ? lay.ua : lay.en else { return false }
+        if (currentLayoutID?() ?? lay.current()?.id) == target.id { return false } // уже правильна: нічого не робимо
+        let ok = (appLangSwitch ?? { [self] in switchLayout(toUa: $0) })(mode == .ua)
+        if verbose { log("мова для програми: \(mode.rawValue) \(ok ? "увімкнено" : "не вдалося")") } // bundle id в журнал не пишемо
+        return ok
+    }
     var onCorrected: ((_ auto: Bool) -> Void)?
     var verbose = false
 

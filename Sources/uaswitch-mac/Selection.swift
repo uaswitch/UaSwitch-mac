@@ -131,7 +131,7 @@ final class SelectionTools {
     /// Повідомлення людині (заголовок, текст): виділеного немає чи воно не підходить.
     var onNotify: ((String, String) -> Void)?
     /// Поле пароля / Secure Input: у тестах підміняється.
-    lazy var isSecure: () -> Bool = { [unowned self] in IsSecureEventInputEnabled() || self.monitor.secureFieldFocused() }
+    lazy var isSecure: () -> Bool = { [unowned self] in self.monitor.secureNow() }
     static let maxLength = 100_000 // довші виділення не чіпаємо (захист від випадково виділеного документа)
     private(set) var busy = false
     /// Вікно послідовного виправлення, мс (`ExtendWindowMs` у Windows): повторний тригер у цей час розширює виправлення на слово ліворуч.

@@ -67,6 +67,17 @@ final class SettingsStore {
         }
     }
 
+    /// Ключ мови для програм: як `AppLanguages` у Settings.cs, але імена — bundle id (`com.apple.TextEdit=UA;…`).
+    static let appLanguagesKey = "AppLanguages"
+    /// Збережене або nil (немає запису чи тип не той): тоді всюди «Автоматично». Словник `{id: "UA"}` теж приймаємо (`defaults write -dict`).
+    private func storedAppLanguages() -> AppLanguages? {
+        switch defaults.object(forKey: Self.appLanguagesKey) {
+        case let s as String: return AppLanguages.parse(s)
+        case let d as [String: String]: return AppLanguages(d.compactMap { k, v in AppLanguages.Mode(rawValue: v.uppercased()).map { (k, $0) } })
+        default: return nil
+        }
+    }
+
     /// Ключі літер гарячих клавіш (`TranslitKey`, `AmountKey`, `CaseKey`, `ConvertKey` у Windows): код літери A–Z чи цифри 0–9 числом; текст з одним символом теж приймається.
     static let toolKeyNames: [(TextTool, String)] = [(.translit, "TranslitKey"), (.amount, "AmountKey"), (.cycleCase, "CaseKey"), (.fixLayout, "ConvertKey")]
     private func storedKey(_ name: String) -> Int? {
@@ -84,6 +95,7 @@ final class SettingsStore {
     func load(into m: Monitor) -> Int {
         var applied = 0
         if let e = storedExcluded() { m.excluded = e; applied += 1 } else { m.excluded = ExcludedApps() }
+        if let a = storedAppLanguages() { m.appLanguages = a; applied += 1 } else { m.appLanguages = AppLanguages() }
         var keys = TextToolKeys()
         for (tool, name) in Self.toolKeyNames { if let k = storedKey(name) { keys.set(tool, k); applied += 1 } }
         m.toolKeys = keys
@@ -99,9 +111,10 @@ final class SettingsStore {
     func save(from m: Monitor) {
         for i in Self.items { defaults.set(i.inverted ? !m[keyPath: i.path] : m[keyPath: i.path], forKey: i.key) }
         defaults.set(m.excluded.joined, forKey: Self.excludedKey)
+        defaults.set(m.appLanguages.joined, forKey: Self.appLanguagesKey)
         for (tool, name) in Self.toolKeyNames { defaults.set(m.toolKeys.key(tool), forKey: name) }
     }
 
     /// Прибрати всі записи (повернення до стандартних значень).
-    func reset() { for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey); for (_, n) in Self.toolKeyNames { defaults.removeObject(forKey: n) } }
+    func reset() { for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey); defaults.removeObject(forKey: Self.appLanguagesKey); for (_, n) in Self.toolKeyNames { defaults.removeObject(forKey: n) } }
 }
