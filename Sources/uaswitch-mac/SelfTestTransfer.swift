@@ -1,4 +1,5 @@
 import Cocoa
+import CryptoKit
 
 /// Дочірній процес перевірки переривання: `UASWITCH_CRASH_IMPORT` = крок, домен, тека даних, файл (по рядку). Лише тимчасові дані.
 func crashImportChild(_ spec: String, detector: Detector, layouts: Layouts) -> Never {
@@ -325,11 +326,122 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     }
     func near(_ a: [Int], _ b: [Int]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) <= 3 } }
     let ua = pixels("UA"), uk = pixels("EN")
-    m81("український прапор 2:3: синій зверху, жовтий знизу, поля прозорі", near(ua(120, 20), [0, 87, 183]) && near(ua(120, 100), [255, 215, 0]) && near(ua(31, 1), [0, 87, 183]) && near(ua(208, 118), [255, 215, 0]) && ua(29, 60).isEmpty && ua(211, 60).isEmpty, "\(ua(120, 20)) \(ua(120, 100))")
-    m81("британський прапор 1:2 на всю ширину: червоний хрест, біла облямівка, синє поле, зміщені діагоналі",
-        near(uk(120, 60), [200, 16, 46]) && near(uk(5, 60), [200, 16, 46]) && near(uk(104, 10), [255, 255, 255]) && near(uk(60, 4), [1, 33, 105]) && near(uk(1, 60), [200, 16, 46])
-        && near(uk(30, 19), [200, 16, 46]) && near(uk(30, 11), [255, 255, 255]), "\(uk(30, 19)) \(uk(30, 11)) \(uk(60, 4))")
+    m81("прапори одного розміру 2:3, без порожніх полів", StatusIcon.flagSize == NSSize(width: 18, height: 12) && ["UA", "EN"].allSatisfy { StatusIcon.flag($0)!.size == StatusIcon.flagSize } && [ua, uk].allSatisfy { p in [(1, 1), (178, 1), (1, 118), (178, 118)].allSatisfy { !p($0.0, $0.1).isEmpty } })
+    m81("український прапор: синій зверху, жовтий знизу", near(ua(90, 20), [0, 87, 183]) && near(ua(90, 100), [255, 215, 0]) && near(ua(1, 1), [0, 87, 183]) && near(ua(178, 118), [255, 215, 0]), "\(ua(90, 20)) \(ua(90, 100))")
+    m81("британський прапор: червоний хрест, біла облямівка, синє поле, зміщені діагоналі",
+        near(uk(90, 60), [200, 16, 46]) && near(uk(5, 60), [200, 16, 46]) && near(uk(74, 10), [255, 255, 255]) && near(uk(60, 4), [1, 33, 105]) && near(uk(1, 60), [200, 16, 46])
+        && near(uk(30, 24), [200, 16, 46]) && near(uk(30, 16), [255, 255, 255]), "\(uk(30, 24)) \(uk(30, 16)) \(uk(60, 4))")
+    // вертикальна й горизонтальна смуги однакової товщини: прапор не стиснутий по одній осі
+    let armX = (0..<180).filter { near(uk($0, 30), [200, 16, 46]) && (60..<120).contains($0) }.count, armY = (0..<120).filter { near(uk(45, $0), [200, 16, 46]) && (40..<80).contains($0) }.count
+    m81("британський прапор: смуги хреста однакової товщини по обох осях", armX == armY && armX == 24, "\(armX) \(armY)")
     m81("прапорів інших мов немає", StatusIcon.flag("··") == nil && StatusIcon.flag("RU") == nil)
+
+    // M8.2: сигнал виправлення — одна подія, ті самі випадки, що `Converter.Corrected` у Windows
+    func m82(_ name: String, _ v: Bool, _ detail: String = "") { check("M8.2: " + name, v, detail) }
+    if let en = layouts.en {
+        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func key(_ code: CGKeyCode) -> CGEvent { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = []; return e }
+        let word: [UInt16] = [5, 4, 11, 2, 1, 45] // «ghbdsn» → «привіт»
+        var events = 0, typed = 0
+        func watched() -> Monitor {
+            let (m, _, _) = fresh()
+            m.hidIdle = { 1.0 }; m.frontBundleID = { "com.example.allowed" }; m.excluded = ExcludedApps(["com.example.excluded"])
+            m.currentSource = { en }; m.selectSource = { _ in }; m.earlySwitch = false
+            events = 0; typed = 0; m.dryRun = { _, _ in typed += 1 }; m.onCorrected = { _ in events += 1 }
+            return m
+        }
+        func auto(_ m: Monitor) { m.primeWord(codes: word, layout: en); m.handle(.keyDown, key(49)); spin(0.05) }
+        var m = watched(); auto(m)
+        m82("автовиправлення — одна подія", typed == 1 && events == 1, "\(typed)/\(events)")
+        auto(m); auto(m)
+        m82("повторні виправлення рахуються кожне", events == 3, "\(events)")
+        m = watched(); auto(m); m.handle(.keyDown, key(51)); spin(0.05)
+        m82("скасування Backspace — без події", typed == 2 && events == 1, "\(typed)/\(events)")
+        m = watched(); auto(m); m.manualConvert()
+        m82("повернення автовиправлення вручну — без події", typed == 2 && events == 1, "\(typed)/\(events)")
+        m.manualConvert()
+        m82("наступне ручне перемикання того самого слова — знову подія", typed == 3 && events == 2, "\(typed)/\(events)")
+        m = watched(); m.primeWord(codes: word, layout: en); m.manualConvert(); m.manualConvert()
+        m82("ручне виправлення й повтор — по одній події", events == 2, "\(events)")
+        m = watched(); m.primeWord(codes: word, layout: en); let cycled = m.cycleWordCase()
+        m82("регістр по колу для щойно набраного слова — подія", cycled && events == 1, "\(events)")
+        m = watched(); m.paused = true; auto(m); m.manualConvert()
+        m82("пауза: ні виправлення, ні події", typed == 0 && events == 0, "\(typed)/\(events)")
+        m = watched(); m.frontBundleID = { "com.example.excluded" }; auto(m); m.primeWord(codes: word, layout: en); m.manualConvert()
+        m82("програма-виняток: ні виправлення, ні події", typed == 0 && events == 0, "\(typed)/\(events)")
+    } else { m82("англійська розкладка доступна", false) }
+
+    // перемикачі, сигнал і сумісність
+    let (f, fc, fs) = fresh()
+    var sounds = 0, lit: [Bool] = []
+    let feedback = Feedback(monitor: f); feedback.play = { sounds += 1 }; feedback.redraw = { [unowned feedback] in lit.append(feedback.flashing) }
+    func wait(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) } }
+    func signal() -> (Int, [Bool]) { sounds = 0; lit = []; feedback.corrected(); wait(0.6); return (sounds, lit) }
+    m82("стандартно: звук вимкнений, позначка ввімкнена", !f.sound && f.flash && signal() == (0, [true, false]))
+    fc.set(\.sound, true)
+    m82("увімкнені обидва: один звук і позначка на 450 мс", signal() == (1, [true, false]))
+    sounds = 0; lit = []; feedback.corrected(); wait(0.3); feedback.corrected(); wait(0.3)
+    let stillLit = lit; wait(0.4)
+    m82("повторне виправлення продовжує позначку на повні 450 мс", stillLit == [true, true] && lit == [true, true, false] && sounds == 2, "\(stillLit) \(lit)")
+    fc.set(\.sound, false)
+    m82("без звуку блимає", signal() == (0, [true, false]))
+    fc.set(\.sound, true); fc.set(\.flash, false)
+    m82("без блимання звучить", signal() == (1, []))
+    fc.set(\.sound, false)
+    m82("обидва вимкнені — тиша", signal() == (0, []))
+    let wav = Feedback.soundURL.flatMap { try? Data(contentsOf: $0) } ?? Data()
+    let digest = SHA256.hash(data: wav).map { String(format: "%02x", $0) }.joined()
+    m82("клацання — байт у байт те, що генерує Feedback.cs", wav.count == 1586 && digest == "8b3b1d0ef985df5d5ec03aad86a2780c41cc8047bf3c16885b33f65e7c2b6fcb", "\(wav.count) \(digest)")
+    m82("NSSound: 35 мс, гучність не змінена", abs((Feedback.sample?.duration ?? 0) - 0.035) < 0.001 && Feedback.sample?.volume == 1, "\(Feedback.sample?.duration ?? -1) \(Feedback.sample?.volume ?? -1)")
+    let icon = NSButton(title: "", target: nil, action: nil)
+    func dot() -> NSImageView? { icon.subviews.first { $0.identifier == StatusIcon.signalID && !$0.isHidden } as? NSImageView }
+    func content() -> [String] { [icon.title, icon.image?.accessibilityDescription ?? "", "\(icon.intrinsicContentSize.width)"] }
+    for style in [StatusIcon.text, StatusIcon.flags] {
+        func show(_ flash: Bool, paused: Bool = false) { StatusIcon.show(on: icon, style: style, base: "UA", paused: paused, excluded: false, autoPaused: false, flash: flash) }
+        show(false); let plain = content()
+        show(true); let lit = dot()?.contentTintColor == .systemGreen && content() == plain
+        show(true); let single = icon.subviews.filter { $0.identifier == StatusIcon.signalID }.count == 1
+        show(false)
+        m82("позначка «\(style)»: системна зелена, значок і ширина ті самі", lit && single && dot() == nil && content() == plain, "\(plain) \(content())")
+        show(true, paused: true)
+        m82("позначка «\(style)»: на паузі її немає", dot() == nil && icon.title == "⏸")
+    }
+    func signalLines(_ m: Monitor, _ s: SettingsStore) -> [String] { ((try? Transfer.export(m, windowsLines: s.windowsLines)) ?? "").components(separatedBy: "\r\n").filter { $0.hasPrefix("Sound=") || $0.hasPrefix("Flash=") } }
+    let relaunch = Monitor(detector: detector, layouts: layouts, dataDir: f.exceptions.url.deletingLastPathComponent()); fs.load(into: relaunch)
+    m82("вибір переживає перезапуск і йде в експорт ключами Windows", !relaunch.sound && !relaunch.flash && signalLines(f, fs) == ["Sound=false", "Flash=false"], "\(signalLines(f, fs))")
+    let (o82, _, os82) = fresh()
+    UserDefaults(suiteName: "\(suite).\(number)")!.set(["Sound=false", "Theme=dark", "Flash=true"], forKey: "WindowsSettings"); os82.load(into: o82)
+    m82("запам'ятовані імпортом M7.7 рядки діють і не дублюються", !o82.sound && o82.flash && os82.windowsLines == ["Theme=dark"] && signalLines(o82, os82) == ["Sound=false", "Flash=true"], "\(signalLines(o82, os82))")
+    let (w82, wc82, _) = fresh()
+    wc82.set(\.sound, true)
+    let off = parse("@@@ settings.ini\nSound=false\nFlash=false\n", w82)!
+    let names = Transfer.preview(off, w82).settings; wc82.apply(off.values)
+    m82("імпорт із Windows застосовує й називає обидва перемикачі", names.count == 2 && names.allSatisfy { $0.contains("увімкнено → вимкнено") } && !w82.sound && !w82.flash, "\(names)")
+    let (imp, ic, ims) = fresh()
+    ic.apply(parse("@@@ settings.ini\nSound=true\nFlash=false\n", imp)!.values)
+    let impAgain = Monitor(detector: detector, layouts: layouts, dataDir: imp.exceptions.url.deletingLastPathComponent()); ims.load(into: impAgain)
+    m82("явно імпортовані значення, відмінні від стандартних, зберігаються", impAgain.sound && !impAgain.flash && signalLines(imp, ims) == ["Sound=true", "Flash=false"], "\(signalLines(imp, ims))")
+    let silent = parse("@@@ settings.ini\nAutoMode=true\n", imp)!; ic.apply(silent.values)
+    m82("файл без Sound і Flash їх не змінює", imp.sound && !imp.flash)
+    ic.reset()
+    m82("скидання: звук вимкнений, позначка ввімкнена", !imp.sound && imp.flash)
+
+    // відтворення: головний потік не чекає, черга не накопичується
+    let realSound = Feedback.sound
+    let lock = NSLock(); var played = 0
+    Feedback.sound = { Thread.sleep(forTimeInterval: 0.2); lock.lock(); played += 1; lock.unlock() }
+    wait(0.1)
+    let started = Date(); for _ in 0..<50 { Feedback.click() }
+    let blocked = Date().timeIntervalSince(started); wait(0.6)
+    m82("50 сигналів поспіль: головний потік не чекає, відтворення одне", blocked < 0.05 && played == 1, "\(Int(blocked * 1000)) мс, \(played)")
+    Feedback.click(); wait(0.4)
+    m82("після завершення наступний сигнал знову звучить", played == 2, "\(played)")
+    Feedback.sound = realSound
+    let volume = Feedback.sample?.volume ?? 0; Feedback.sample?.volume = 0 // без звуку в тесті
+    var worst = 0.0
+    for _ in 0..<5 { let t = Date(); Feedback.click(); worst = max(worst, Date().timeIntervalSince(t)); wait(0.1) }
+    wait(0.5); Feedback.sample?.volume = volume
+    m82("справжній NSSound не тримає головний потік", worst < 0.01, "\(worst * 1000) мс")
 
     // скидання
     let (r, rc, rs) = fresh(); fill(r, rc); rs.windowsLines = ["Theme=dark"]
@@ -345,7 +457,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
             let package = try Transfer.read(dir.appendingPathComponent("win.uaswitch"), currentKeys: p.toolKeys)
             try Transfer.apply(package, to: pc)
             ok("Windows-паритет: файл Windows прочитано без попереджень і застосовано", package.warnings.isEmpty && !p.autoMode && !p.fixG && p.fixUaInRu && p.toolKeys.key(.translit) == 89
-               && p.iconStyle == "flags" && p.exceptions.all == ["ghbd", "комп'ютер", "шт"] && p.force.all == ["gta", "пеф"] && p.replacements.count == 2, "\(package.warnings)")
+               && p.iconStyle == "flags" && !p.sound && !p.flash && p.exceptions.all == ["ghbd", "комп'ютер", "шт"] && p.force.all == ["gta", "пеф"] && p.replacements.count == 2, "\(package.warnings)")
             ok("Windows-паритет: експорт macOS записано", FileStamp.write(try Transfer.export(p, windowsLines: ps.windowsLines), to: dir.appendingPathComponent("mac.uaswitch")))
         } catch { ok("Windows-паритет", false, "\(error)") }
     }

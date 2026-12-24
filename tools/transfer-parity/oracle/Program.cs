@@ -5,7 +5,7 @@ using UaSwitch;
 var file = args[1];
 if (args[0] == "export")
 {
-    var s = new Settings { AutoMode = false, FixG = false, FixUaInRu = true, TranslitKey = 'Y', PauseKey = 0x91, Theme = "dark", IconStyle = "flags", ExcludedApps = "mstsc,KeePass", AppLanguages = "Telegram=UA;Code=EN" };
+    var s = new Settings { AutoMode = false, FixG = false, FixUaInRu = true, TranslitKey = 'Y', PauseKey = 0x91, Theme = "dark", IconStyle = "flags", Sound = false, Flash = false, ExcludedApps = "mstsc,KeePass", AppLanguages = "Telegram=UA;Code=EN" };
     s.Save();
     var ex = new Exceptions(); ex.SetAll(new[] { "ghbd", "Шт,", "комп'ютер" });
     var force = new ForceList(); force.SetAll(new[] { "gta", "пеф" });
@@ -18,7 +18,7 @@ Settings.Import(file);
 var t = Settings.Load();
 var e = new Exceptions(); var f = new ForceList(); var a = new AutoReplace(); a.Load();
 Console.WriteLine($"AutoMode={t.AutoMode} FixG={t.FixG} FixUaInRu={t.FixUaInRu} EarlySwitch={t.EarlySwitch} Enabled={t.Enabled} TranslitKey={(char)t.TranslitKey} AmountKey={(char)t.AmountKey}");
-Console.WriteLine($"PauseKey={t.PauseKey} Theme={t.Theme} IconStyle={t.IconStyle} ExcludedApps={t.ExcludedApps} AppLanguages={t.AppLanguages}");
+Console.WriteLine($"PauseKey={t.PauseKey} Theme={t.Theme} IconStyle={t.IconStyle} Sound={t.Sound} Flash={t.Flash} ExcludedApps={t.ExcludedApps} AppLanguages={t.AppLanguages}");
 e.Load(); f.Load();
 Console.WriteLine("exceptions=" + string.Join("|", e.GetAll().OrderBy(x => x, StringComparer.Ordinal)));
 Console.WriteLine("force=" + string.Join("|", f.GetAll().OrderBy(x => x, StringComparer.Ordinal)));

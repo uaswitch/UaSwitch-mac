@@ -235,6 +235,7 @@ extension SelectionTools {
                     monitor.resetAll()
                     guard ok else { extend = nil; finish(.failed); return }
                     stats.done += 1
+                    monitor.onCorrected?(false) // розширення ліворуч — теж виправлення, як `ExtendBackward`
                     extend = ExtendState(tail: combined, at: monitor.clock(), toUa: st.toUa, focus: io.focus(), caret: io.caretPosition(), inputs: monitor.inputs, bundle: monitor.frontBundleID())
                     finish(.extended)
                 }

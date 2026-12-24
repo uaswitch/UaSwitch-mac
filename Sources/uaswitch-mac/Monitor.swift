@@ -138,7 +138,10 @@ final class Monitor {
         if verbose { log("мова для програми: \(mode.rawValue) \(ok ? "увімкнено" : "не вдалося")") } // bundle id в журнал не пишемо
         return ok
     }
+    /// Виправлення, про яке сповіщають звук, блимання й статистика: ті самі випадки, що `Converter.Corrected` у Windows.
+    /// Скасування (Backspace, повернення автовиправлення вручну) і перетворення виділеного сюди не входять.
     var onCorrected: ((_ auto: Bool) -> Void)?
+    var sound = false, flash = true // `Sound` (на macOS за замовчуванням вимкнено), `Flash`
     var verbose = false
 
     struct Key { let code: UInt16; var shift: Bool; var caps: Bool; var late = false } // late: надруковано ще в старій розкладці (перемикання запізнилось)
@@ -224,7 +227,6 @@ final class Monitor {
             if undoAddsException, let w = u.exception { exceptions.add(w) }
             autoOriginal = nil
             stats.undone += 1
-            onCorrected?(false)
             if verbose { log("Backspace: автовиправлення скасовано") }
         }
     }
@@ -658,23 +660,24 @@ final class Monitor {
     func manualConvert() {
         undo = nil
         if isExcludedNow() { reset(); return }
+        let signal = autoFrom == nil && autoFix == .none && !autoLayout // повернення автовиправлення (`RevertAuto`) без сигналу
         // Слово, яке щойно набрали, має пріоритет; без нього — виділений текст (ConvertSmart у Windows)
         if keys.isEmpty, !paused { onManualSelection?(); return }
         guard lay.ready, !keys.isEmpty, !blocked, !paused, let cur = shown, let ua = lay.ua, let en = lay.en else { return }
         if let from = autoFrom { // M6.4: скасувати виправлення з російської/білоруської — назад у той самий текст і розкладку
-            if let t = reading(from), replace(with: t, layout: from, auto: false) { autoFrom = nil; noAuto = true; autoLayout = false; learnException() }
+            if let t = reading(from), replace(with: t, layout: from, auto: false, signal: signal) { autoFrom = nil; noAuto = true; autoLayout = false; learnException() }
             return
         }
         if autoFix != .none { // як RevertAuto у Windows: спершу повертаємо регістр, який виправила автоматика
             keys = Self.flipped(keys, autoFix); autoFix = .none
             if !autoLayout { // автоматика змінила лише регістр — подвійний Shift скасовує саме його
-                if let t = reading(cur), replace(with: t, layout: nil, auto: false) { noAuto = true; learnException() }
+                if let t = reading(cur), replace(with: t, layout: nil, auto: false, signal: signal) { noAuto = true; learnException() }
                 return
             }
         }
         let target = cur.id == ua.id ? en : ua
         guard let t = reading(target) else { return }
-        if replace(with: t, layout: target, auto: false) { noAuto = true; earlyDone = false; autoLayout = false; learnException() } // ручний вибір людини: авто це слово більше не чіпає
+        if replace(with: t, layout: target, auto: false, signal: signal) { noAuto = true; earlyDone = false; autoLayout = false; learnException() } // ручний вибір людини: авто це слово більше не чіпає
     }
 
     /// Скасування автовиправлення людиною: слово більше не виправляти (`RevertAuto` у Windows), якщо це дозволено.
@@ -688,7 +691,7 @@ final class Monitor {
     // MARK: заміна тексту синтетичними подіями
 
     @discardableResult
-    private func replace(with text: String, layout: Layouts.Source?, auto: Bool) -> Bool {
+    private func replace(with text: String, layout: Layouts.Source?, auto: Bool, signal: Bool = true) -> Bool {
         guard canWrite() else { return false }
         earlyTimer?.invalidate(); tailTimer?.invalidate()
         let src = CGEventSource(stateID: .privateState)
@@ -703,7 +706,7 @@ final class Monitor {
         shownCount = text.count; screenText = text
         for i in keys.indices { keys[i].late = false } // слово надруковано заново цілком
         if auto { stats.auto += 1 } else { stats.manual += 1 }
-        onCorrected?(auto)
+        if signal { onCorrected?(auto) }
         return true
     }
 

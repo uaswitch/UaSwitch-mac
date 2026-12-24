@@ -105,7 +105,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
 
     // M7.3: кожен перемикач ↔ Monitor, сховище, меню
     var seen: [String] = []
-    for section in [SettingsSection.general, .correction, .hotkeys] {
+    for section in [SettingsSection.general, .correction, .hotkeys, .appearance] {
         settings.sidebar.select(section); pump(0.2)
         guard let pane = settings.pane else { continue }
         var broken: [String] = []
@@ -129,7 +129,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         check("«\(section.title)»: вміст уміщається по ширині й прокручується", document.frame.width <= pane.scroll.contentView.bounds.width + 0.5 && document.frame.height > 100, "\(document.frame.size) / \(pane.scroll.contentView.bounds.size)")
     }
     let allKeys = SettingsStore.items.map { $0.key }.filter { $0 != "AutoReplace" }.sorted() // AutoReplace — на сторінці «Автозаміна», перевіряється нижче
-    check("усі перемикачі на трьох сторінках, кожен один раз", seen.sorted() == allKeys, "\(seen.count) з \(allKeys.count)")
+    check("усі перемикачі на чотирьох сторінках, кожен один раз", seen.sorted() == allKeys, "\(seen.count) з \(allKeys.count)")
 
     // довгі назви не обрізаються й не перекривають елементи керування (найменший розмір вікна)
     func leaves(_ v: NSView) -> [NSView] {

@@ -39,6 +39,8 @@ final class SettingsStore {
         Item(key: "HotkeyConvert", path: \.hotkeyConvert, standard: true, inverted: false),
         Item(key: "DoubleShift", path: \.doubleShift, standard: true, inverted: false),
         Item(key: "DoubleCtrl", path: \.doubleCtrl, standard: true, inverted: false),
+        Item(key: "Sound", path: \.sound, standard: false, inverted: false),
+        Item(key: "Flash", path: \.flash, standard: true, inverted: false),
         // Лише macOS-меню: у Settings.cs окремих ключів для них немає
         Item(key: "BackspaceUndo", path: \.backspaceUndo, standard: true, inverted: false),
         Item(key: "UndoAddsException", path: \.undoAddsException, standard: true, inverted: false),
@@ -54,8 +56,16 @@ final class SettingsStore {
         switch defaults.object(forKey: key) {
         case let n as NSNumber where CFGetTypeID(n) == CFBooleanGetTypeID(): return n.boolValue
         case let s as String: return ["true": true, "false": false][s.lowercased()]
+        case nil: return legacy(key).flatMap { ["true": true, "false": false][$0.lowercased()] }
         default: return nil
         }
+    }
+
+    /// Ключі, які імпорт M7.7 ще вважав «лише для Windows» і міг запам'ятати рядком.
+    private static let adopted: Set<String> = [StatusIcon.key, "Sound", "Flash"]
+    private func legacy(_ key: String) -> String? {
+        guard Self.adopted.contains(key) else { return nil }
+        return defaults.stringArray(forKey: Self.windowsLinesKey)?.last { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)) }
     }
 
     /// Ключ списку програм-виключень: як `ExcludedApps` у Settings.cs, але значення — bundle id через кому.
@@ -96,8 +106,7 @@ final class SettingsStore {
 
     /// Вигляд значка: власний запис, а доки його немає — рядок, запам'ятований імпортом із Windows до M8.1.
     private func storedIconStyle() -> String? {
-        let old = defaults.stringArray(forKey: Self.windowsLinesKey)?.last { $0.hasPrefix(StatusIcon.key + "=") }.map { String($0.dropFirst(StatusIcon.key.count + 1)) }
-        return [defaults.string(forKey: StatusIcon.key), old].compactMap { $0 }.first { StatusIcon.windowsStyles.contains($0) }
+        return [defaults.string(forKey: StatusIcon.key), legacy(StatusIcon.key)].compactMap { $0 }.first { StatusIcon.windowsStyles.contains($0) }
     }
 
     /// Застосувати збережене до Monitor; усе, чого немає чи що пошкоджено, лишається стандартним.
@@ -137,7 +146,7 @@ final class SettingsStore {
     /// Рядки налаштувань, які розуміє лише Windows (прийшли з імпортом): повертаються в наступний експорт.
     var windowsLines: [String] {
         // ключ, який macOS уже підтримує, інакше потрапив би в експорт двічі й старе значення перемогло б
-        get { (defaults.stringArray(forKey: Self.windowsLinesKey) ?? []).filter { !$0.hasPrefix(StatusIcon.key + "=") } }
+        get { (defaults.stringArray(forKey: Self.windowsLinesKey) ?? []).filter { !Self.adopted.contains(String($0.prefix { $0 != "=" })) } }
         set { if newValue.isEmpty { defaults.removeObject(forKey: Self.windowsLinesKey) } else { defaults.set(newValue, forKey: Self.windowsLinesKey) } }
     }
 

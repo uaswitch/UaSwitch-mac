@@ -83,11 +83,12 @@ func runMenuBar(_ controller: SettingsController) {
     }
     if !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) }
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let feedback = Feedback(monitor: monitor)
     let refresh = {
         let c = layouts.current()
         let base = c?.isUa == true ? "UA" : (c?.id == layouts.en?.id ? "EN" : "··")
         if let button = item.button {
-            StatusIcon.show(on: button, style: monitor.iconStyle, base: base, paused: monitor.paused, excluded: monitor.isExcludedAppNow(), autoPaused: monitor.autoPaused)
+            StatusIcon.show(on: button, style: monitor.iconStyle, base: base, paused: monitor.paused, excluded: monitor.isExcludedAppNow(), autoPaused: monitor.autoPaused, flash: feedback.flashing)
         }
     }
     let t = Target(controller)
@@ -106,6 +107,8 @@ func runMenuBar(_ controller: SettingsController) {
     t.noteActivated(NSWorkspace.shared.frontmostApplication)
     refresh()
     controller.addObserver { t.syncStates(); refresh() }
+    feedback.redraw = refresh
+    monitor.onCorrected = { _ in feedback.corrected() }
     monitor.onAutoPauseChanged = refresh
     monitor.startFullScreenWatch()
     // Негайна доставка: інакше AppKit, щойно UaSwitch побула активною (вікно налаштувань), притримує сповіщення

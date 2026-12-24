@@ -236,6 +236,10 @@ class PaneViewController: NSViewController {
             return line
         })
         fill(secondary("Пауза позначається «⏸», програма-виняток — «×» поряд зі значком."))
+        group("Сигнал виправлення", [
+            toggle("Sound", "Тихий звук при виправленні"),
+            toggle("Flash", "Підсвічувати значок при виправленні"),
+        ])
     }
 
     private func buildHotkeys() {

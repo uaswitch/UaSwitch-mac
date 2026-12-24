@@ -15,7 +15,7 @@ enum Transfer {
     static let excludedKey = "MacExcludedApps", languagesKey = "MacAppLanguages"
     /// Ключі `Settings.cs`, яких немає на macOS.
     static let windowsKeys: Set<String> = ["PauseHotkeys", "PauseKey", "CapsSwitch", "Theme", "WelcomeShown", "CheckUpdates", "SkippedVersion",
-        "LastUpdateCheck", "Sound", "Flash", "IndicatorMode", "IndicatorBig", "IndicatorNumLock", "IndicatorHideFullScreen", "NoStickyPrompt",
+        "LastUpdateCheck", "IndicatorMode", "IndicatorBig", "IndicatorNumLock", "IndicatorHideFullScreen", "NoStickyPrompt",
         "AppLanguages", "ReplaceDefaultsAdded", "ExcludedApps"]
 
     struct Failure: Error, Equatable { let text: String; init(_ text: String) { self.text = text } }
@@ -163,7 +163,7 @@ enum Transfer {
         "Enabled": "UaSwitch увімкнено", "AutoMode": "Виправляти слова після пробілу", "EarlySwitch": "Виправлення під час введення",
         "AutoComma": "Коми перед сполучниками", "SpaceAfterPunct": "Пробіл після розділових знаків", "FixApostrophe": "Апостроф", "FixG": "Літера «ґ»",
         "FixCaps": "Випадковий Caps Lock", "FixTwoCaps": "Дві великі літери на початку", "SentenceCaps": "Велика літера на початку речення",
-        "SkipPasswords": "Не виправляти слова, схожі на паролі", "PauseInGames": "Пауза у повноекранних програмах", "AutoReplace": "Автозаміна",
+        "SkipPasswords": "Не виправляти слова, схожі на паролі", "Sound": "Тихий звук при виправленні", "Flash": "Підсвічувати значок при виправленні", "PauseInGames": "Пауза у повноекранних програмах", "AutoReplace": "Автозаміна",
         "RespectManual": "Не виправляти перше слово після ручної зміни розкладки", "FixOtherCyrillic": "Виправляти англійські слова (RU/BE)",
         "FixUaInRu": "Виправляти українські слова (RU/BE, бета)", "HotkeyTranslit": "Гаряча клавіша транслітерації", "HotkeyAmount": "Гаряча клавіша суми прописом",
         "HotkeyCase": "Гаряча клавіша регістру", "HotkeyConvert": "Гаряча клавіша виправлення", "DoubleShift": "Подвійний Shift", "DoubleCtrl": "Подвійний Control",
