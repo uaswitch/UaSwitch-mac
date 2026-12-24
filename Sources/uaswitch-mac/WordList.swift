@@ -97,10 +97,13 @@ final class WordList {
     func contains(_ w: String) -> Bool { reloadIfChanged(); return set.contains(Self.norm(w)) }
 
     /// Слово заблоковане: точний запис або запис-префікс (4+ літери), який лишається при скасуванні за першими буквами.
-    func blocks(_ w: String) -> Bool {
+    func blocks(_ w: String) -> Bool { blockingEntry(w) != nil }
+
+    /// Запис, який блокує слово (точний — першим).
+    func blockingEntry(_ w: String) -> String? {
         reloadIfChanged()
         let n = Self.norm(w)
-        return set.contains(n) || set.contains { $0.count >= 4 && n.hasPrefix($0) }
+        return set.contains(n) ? n : set.filter { $0.count >= 4 && n.hasPrefix($0) }.min()
     }
 
     var all: [String] { reloadIfChanged(); return set.sorted() }

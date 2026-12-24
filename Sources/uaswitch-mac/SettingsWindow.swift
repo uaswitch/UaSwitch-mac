@@ -241,6 +241,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         switch section {
         case .exclusions, .appLayouts: kind = ListPaneViewController.self
         case .exceptions, .force, .autoReplace: kind = WordsPaneViewController.self
+        case .wordCheck: kind = WordCheckPaneViewController.self
         default: kind = PaneViewController.self
         }
         let p = kind.init(section, controller: controller, env: env)
@@ -255,6 +256,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
 
     func windowWillClose(_ notification: Notification) {
         pane?.stopRecording()
+        pane?.windowClosed()
         saveFrame()
         NSApp.setActivationPolicy(.accessory)
         // Повертаємо фокус попередній програмі: інакше UaSwitch лишився б «активним» без вікна й не виправляв би набране (`ownUIActive`).

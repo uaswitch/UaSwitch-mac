@@ -7,7 +7,7 @@ import IOKit
 /// (скидається на межі слова, кліку, зміні програми, Secure Input) і мова кількох останніх слів (без самих слів).
 final class Monitor {
     static let magic: Int64 = 0x55615377 // «UaSw»: позначка власних синтетичних подій
-    private let det: Detector, lay: Layouts
+    let det: Detector, lay: Layouts
     var autoMode = true, earlySwitch = true
     var paused = false { didSet { generation &+= 1 } } // пауза скасовує всі відкладені дії
     // Окремі перемикачі, як у Windows (Settings.cs): ком, пробілів після пунктуації, Caps Lock, двох великих, великої літери на початку речення
@@ -141,7 +141,7 @@ final class Monitor {
     var onCorrected: ((_ auto: Bool) -> Void)?
     var verbose = false
 
-    private struct Key { let code: UInt16; var shift: Bool; var caps: Bool; var late = false } // late: надруковано ще в старій розкладці (перемикання запізнилось)
+    struct Key { let code: UInt16; var shift: Bool; var caps: Bool; var late = false } // late: надруковано ще в старій розкладці (перемикання запізнилось)
     private var keys: [Key] = []
     private var trailing = 0                 // пробіли після слова
     private var wordLayout: Layouts.Source?  // розкладка, в якій слово набирали
@@ -154,7 +154,7 @@ final class Monitor {
     private var lagFrom: String?, lagUntil = 0.0 // розкладка до раннього виправлення і до якого часу літери в ній вважаємо запізнілими
     private static let settle = 0.04, lagWindow = 0.5, wordQuiet = 0.02 // wordQuiet: скільки HID має мовчати перед заміною після пробілу
     private var focus: (pid: pid_t, el: AXUIElement?)? // де почали слово: відкладена заміна не має потрапити в інше поле чи застосунок
-    private enum Fix { case none, caps, twoCaps, sentence } // CaseFix у Windows
+    enum Fix: Equatable { case none, caps, twoCaps, sentence } // CaseFix у Windows
     private var recentWords: [String] = []   // попередні слова речення як на екрані (через один пробіл) — для ком і великої літери; не довше 8
     private var screenText: String?          // як слово виглядає на екрані, якщо відрізняється від прочитання клавіш («м'ясо», «Привіт, як»)
     private var commaDone = false            // у цьому слові кому чи пробіл уже вставлено
@@ -394,9 +394,7 @@ final class Monitor {
         guard autoMode, earlySwitch, !earlyDone, !noAuto, !(manualLayout && respectManual), !hasLate, trailing == 0, keys.count >= 4, lay.ready, !keys.contains(where: { $0.caps != capsOn }),
               let cur = shown, let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id else { return nil }
         let alt = cur.id == ua.id ? en : ua
-        guard let ct = reading(cur), let at = reading(alt), !exceptions.blocks(ct),
-              !(autoReplace && replacements.isTypingAbbreviation(cur: ct, alt: at)), // набирається скорочення автозаміни — розкладку не міняємо
-              det.shouldSwitchEarly(ct, at, curIsUa: cur.isUa) else { return nil }
+        guard let ct = reading(cur), let at = reading(alt), earlyWants(ct, at, curIsUa: cur.isUa) else { return nil }
         return (cur, alt, ct, at)
     }
 
@@ -482,94 +480,55 @@ final class Monitor {
         if verbose { log("tail: дописано \(keys.count - first) літ. після запізнілого перемикання") }
     }
 
-    /// Слово закінчилось пробілом: правила Windows `AutoCheckCore` у тому ж порядку. Саму дію виконуємо через `later`
+    /// Слово закінчилось пробілом: рішення ухвалює `decide` (Decision.swift), тут — лише його виконання. Саму дію виконуємо через `later`
     /// (лише якщо за цей час нічого не набрано й слово не скасовано людиною).
     private func wordEnded() {
-        // Автозаміна — перше правило (як у `AutoCheckCore` у Windows): працює й коли автовиправлення вимкнено, сильніша за винятки й решту правил
-        if autoReplace, !noAuto, lay.ready, tryAutoReplace() { return }
-        guard autoMode, !noAuto, lay.ready, let cur = shown, let ua = lay.ua, let en = lay.en else { return }
-        if cur.id != ua.id, cur.id != en.id { // інші розкладки: лише російська й білоруська, решту (Polish Pro тощо) не чіпаємо
-            if cur.isOtherCyrillic { tryOtherCyrillic(cur, ua: ua, en: en) }
-            return
-        }
-        let alt = cur.id == ua.id ? en : ua
-        guard let ct = reading(cur), let at = reading(alt) else { return }
+        guard !noAuto, lay.ready, let cur = shown else { return }
+        var input = WordInput(cur: cur) { [unowned self] source, fix in reading(source, Self.flipped(keys, fix)) }
+        input.canReplace = !blocked && !hasLate && !keys.isEmpty
+        input.earlyDone = earlyDone; input.manualLayout = manualLayout; input.capsOn = capsOn
+        input.context = context()
+        input.wantsSentenceCap = { [unowned self] in wantsSentenceCap($0) }
         let n = keys.count // до виконання блоку користувач міг уже друкувати далі — тоді нічого не чіпаємо
         func schedule(_ act: @escaping () -> Void) { afterQuiet(Self.wordQuiet) { if self.trailing == 1, self.keys.count == n, !self.noAuto { act() } } }
-        func spelling() -> String? { cur.isUa ? det.fixSpelling(ct, apo: "'", apostrophe: fixApostrophe, g: fixG) : nil }
         func fixText(_ f: String, comma: Bool = false) { let s = snap(); if replace(with: f, layout: nil, auto: true) { if comma { commaDone = true }; armUndo(s) } }
 
-        if earlyDone { // уже виправлено на льоту: лишаються апостроф/ґ, велика літера на початку речення і кома
-            if let f = spelling() { schedule { fixText(f) } }
-            else if wantsSentenceCap(ct) { schedule { self.applyAuto(.sentence, nil) } }
-            else { schedule { self.tryComma() } }
-            return
+        switch decide(input).action {
+        case .none: return
+        case .autoReplace(let repl, let suffix): autoReplaceWord(repl, suffix: suffix)
+        case .otherCyrillic(let toUa): otherCyrillicWord(cur, toUa: toUa)
+        case .spell(let f): schedule { fixText(f) }
+        case .split(let f): schedule { fixText(f, comma: true) }
+        case .comma: schedule { self.tryComma() }
+        case .apply(let fix, let toAlt):
+            guard let ua = lay.ua, let en = lay.en else { return }
+            let alt = cur.id == ua.id ? en : ua
+            schedule { self.applyAuto(fix, toAlt ? alt : nil) }
         }
-        let excepted = exceptions.blocks(ct) // слово-виняток: розкладку й регістр не чіпаємо, але велику літеру, апостроф і кому — так
-        if looksSecret(ct) { return } // «Qwe12rty», «p@ss»
-        let (cu, ce) = context()
-        let isUa = cur.isUa
-        // «D;t» — це «Вже» в іншій розкладці, а не два слова через крапку з комою
-        let wholeAlt = !excepted && at.allSatisfy(Rules.isWordChar) && det.shouldConvert(ct, at, curIsUa: isUa, ctxUa: cu, ctxEn: ce)
-        if !wholeAlt, spaceAfterPunct, let sp = Rules.splitAtPunct(ct), det.isKnownWord(sp.left, isUa: isUa), det.isKnownWord(sp.right, isUa: isUa) {
-            let f = sp.left + String(sp.punct) + " " + sp.right // «Привіт,як» → «Привіт, як»
-            schedule { fixText(f, comma: true) }
-            return
-        }
-        if Rules.hasInnerPunct(ct) && !at.allSatisfy(Rules.isWordChar) || Rules.looksLikeFileOrDomain(ct) { schedule { self.tryComma() }; return }
-        // На відміну від Windows, тут немає перевірки «стан Caps Lock розійшовся з тим, що було при наборі»: кожна подія macOS несе
-        // власний прапор Caps, тож регістр літер відомий точно (reading враховує його по кожній клавіші). Це потрібно для Caps Lock,
-        // увімкненого посеред слова («п» без Caps, «РИВІТ» з Caps): на macOS Shift+Caps дає ВЕЛИКУ літеру, тож пРИВІТ виникає саме так.
-
-        var fix = Fix.none
-        if excepted { }
-        else if fixCaps && capsOn && (Rules.isCapsPattern(ct) || Rules.isCapsPattern(at)) { fix = .caps }
-        else if fixTwoCaps && (Rules.isTwoCapsPattern(ct) || Rules.isTwoCapsPattern(at)) { fix = .twoCaps }
-        let fk = Self.flipped(keys, fix)
-        let ctF = reading(cur, fk) ?? ct, atF = reading(alt, fk) ?? at
-        // Примусовий переклад: у списку є те, що вийде («gta»), або те, що набрано кирилицею («пеф»); виняток сильніший
-        let forced = !excepted && (force.contains(atF) || Rules.typedForced(cur: ctF, alt: atF, curIsUa: isUa, curListed: force.contains(ctF), curKnownUa: det.isKnownWord(ctF, isUa: true)))
-        let manual = manualLayout && respectManual // людина щойно сама перемкнула мову: перше слово не перекладаємо (регістр, апостроф, кому — так)
-        let layout = !excepted && (forced || !manual && det.shouldConvert(ctF, atF, curIsUa: isUa, ctxUa: cu, ctxEn: ce))
-        if !layout && fix == .twoCaps && !det.isKnownWord(ctF, isUa: isUa) { fix = .none }
-        if fix == .none && wantsSentenceCap(layout ? at : ct) { fix = .sentence }
-        if !layout && fix == .none {
-            if let f = spelling() { schedule { fixText(f) } } else { schedule { self.tryComma() } }
-            return
-        }
-        schedule { self.applyAuto(fix, layout ? alt : nil) }
     }
 
     /// `TryOtherCyrillic` у Windows: слово набрано з російською чи білоруською розкладкою, а призначалось для української чи англійської.
-    /// Перше слово після ручної зміни розкладки (`RespectManual`) не чіпаємо. Усі захисти запису — ті самі, що й в інших правил
-    /// (`afterQuiet`, `canWrite`: пауза, виключення, Secure Input, поле пароля, фокус, нові клавіші).
-    private func tryOtherCyrillic(_ cur: Layouts.Source, ua: Layouts.Source, en: Layouts.Source) {
-        guard fixOtherCyrillic || fixUaInRu, !(manualLayout && respectManual), let ru = reading(cur), let u = reading(ua), let e = reading(en),
-              let target = OtherCyrillic.decide(ru: ru, ua: u, en: e, fixOther: fixOtherCyrillic, fixUaInRu: fixUaInRu,
-                                                detector: det, excepted: exceptions.blocks) else { return }
-        let n = keys.count, to = target == .ua ? ua : en, text = target == .ua ? u : e
+    /// Усі захисти запису — ті самі, що й в інших правил (`afterQuiet`, `canWrite`: пауза, виключення, Secure Input, поле пароля, фокус, нові клавіші).
+    private func otherCyrillicWord(_ cur: Layouts.Source, toUa: Bool) {
+        guard let ua = lay.ua, let en = lay.en, let ru = reading(cur), let text = reading(toUa ? ua : en) else { return }
+        let n = keys.count, to = toUa ? ua : en
         afterQuiet(Self.wordQuiet) { [self] in
-            guard target == .ua ? fixUaInRu : fixOtherCyrillic, autoMode, trailing == 1, keys.count == n, !noAuto else { return }
+            guard toUa ? fixUaInRu : fixOtherCyrillic, autoMode, trailing == 1, keys.count == n, !noAuto else { return }
             let s = snap()
             guard replace(with: text, layout: to, auto: true) else { return }
             armUndo(s, exception: ru.lowercased(), layout: to) // Backspace повертає російське прочитання й розкладку
             autoOriginal = ru.lowercased(); autoFrom = cur; autoLayout = true; autoFix = .none
-            if verbose { log(target == .ua ? "Українське слово з російської чи білоруської розкладки" : "Англійське слово з російської чи білоруської розкладки") }
+            if verbose { log(toUa ? "Українське слово з російської чи білоруської розкладки" : "Англійське слово з російської чи білоруської розкладки") }
         }
     }
 
-    /// Скорочення → текст. Слово має бути набране однією розкладкою; скорочення, набране в іншій розкладці, теж спрацьовує.
-    /// Повертає true, якщо правило спрацювало (решту правил для слова тоді не застосовуємо).
-    private func tryAutoReplace() -> Bool {
-        guard !blocked, !hasLate, !keys.isEmpty, let cur = shown, let typed = reading(cur) else { return false }
-        var alt: String?
-        if let ua = lay.ua, let en = lay.en, cur.id == ua.id || cur.id == en.id { alt = reading(cur.id == ua.id ? en : ua) }
-        guard let m = replacements.resolve(typed: typed, alt: alt) else { return false }
+    /// Скорочення → текст (збіг знайшов `decide`).
+    private func autoReplaceWord(_ repl: String, suffix: String) {
         let n = keys.count
         afterQuiet(Self.wordQuiet) { [self] in
             guard autoReplace, trailing == 1, keys.count == n, !noAuto else { return } // за цей час людина вже друкує далі
             let s = snap()
-            let text = AutoReplace.expand(m.repl) + m.suffix
+            let text = AutoReplace.expand(repl) + suffix
             guard replace(with: text, layout: nil, auto: true) else { return }
             screenText = text.replacingOccurrences(of: "\n", with: " ") // для ком і великої літери наступного слова
             commaDone = true // до цього слова інші правила вже не застосовуємо
@@ -577,10 +536,9 @@ final class Monitor {
             stats.replaced += 1
             if verbose { log("автозаміна: скорочення замінено (\(text.count) симв.)") } // ні скорочення, ні тексту в журнал не пишемо
         }
-        return true
     }
 
-    private static func flipped(_ ks: [Key], _ fix: Fix) -> [Key] {
+    static func flipped(_ ks: [Key], _ fix: Fix) -> [Key] {
         var k = ks
         switch fix {
         case .caps: for i in k.indices { k[i].caps.toggle() }
@@ -609,7 +567,7 @@ final class Monitor {
     }
 
     /// `SpellUa` у Windows: апостроф і «ґ» за словником (з урахуванням перемикачів) для слова з можливими розділовими знаками в кінці.
-    private func spelledUa(_ text: String) -> String? {
+    func spelledUa(_ text: String) -> String? {
         let core = Rules.trimEnd(text, ".,!?;:\")»")
         guard let f = det.fixSpelling(core, apo: "'", apostrophe: fixApostrophe, g: fixG), f.count >= core.count else { return nil }
         return f + String(text.dropFirst(core.count))
@@ -648,6 +606,7 @@ final class Monitor {
     /// Вимкнути справжній Caps Lock (лише якщо він увімкнений: інакше натискання його б увімкнуло).
     private func turnCapsOff() {
         capsOn = false
+        if dryRun != nil { return } // тест: справжній Caps Lock не чіпаємо
         let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass))
         guard svc != 0 else { return }
         defer { IOObjectRelease(svc) }

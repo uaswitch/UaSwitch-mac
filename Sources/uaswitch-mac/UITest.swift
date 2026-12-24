@@ -531,6 +531,63 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     check("таблиці списків без чергування фону, як у списках програм", [SettingsSection.exceptions, .force, .autoReplace].allSatisfy { !words($0).table.usesAlternatingRowBackgroundColors })
     revealed = []
 
+    // M7.6: «Перевірка слова»
+    monitor.exceptions.setAll([]); monitor.force.setAll([]); monitor.replacements.setAll([])
+    func checker() -> WordCheckPaneViewController { settings.sidebar.select(.wordCheck); pump(0.2); return settings.pane as! WordCheckPaneViewController }
+    var w = checker()
+    let source = layouts.current()?.id, stats = "\(monitor.stats)"
+    let files = { (try? FileManager.default.contentsOfDirectory(atPath: dataDir.path))?.sorted().map { $0 + ((try? String(contentsOf: dataDir.appendingPathComponent($0), encoding: .utf8)) ?? "") } ?? [] }
+    let filesBefore = files()
+    func enter(_ text: String, _ layout: String) {
+        w.layoutPopup.selectItem(withTitle: layout)
+        window.makeFirstResponder(w.field)
+        if let editor = w.field.currentEditor() as? NSTextView { editor.selectAll(nil); editor.insertText(text, replacementRange: editor.selectedRange()) }
+        pump(0.1)
+    }
+    check("«Перевірка слова»: поле, дві розкладки, кнопка; результату ще немає", w.layoutPopup.itemTitles.prefix(2) == ["Англійська", "Українська"] && !w.resultShown && w.checkButton.title == "Перевірити" && w.checkButton.keyEquivalent == "\r")
+    enter("ghbdsn", "Англійська")
+    check("поле без автозаміни й перевірки правопису системи", (w.field.currentEditor() as? NSTextView).map { !$0.isAutomaticSpellingCorrectionEnabled && !$0.isAutomaticTextReplacementEnabled && !$0.isContinuousSpellCheckingEnabled } == true)
+    w.checkButton.performClick(nil); pump(0.2)
+    check("кнопка: ghbdsn → привіт із поясненням", w.resultShown && w.headline.stringValue == "«ghbdsn» → «привіт»" && !w.reason.stringValue.isEmpty && w.detailsLabel.stringValue.contains("Слова-винятки: немає."), w.headline.stringValue)
+    enter("ghjcnj", "Англійська")
+    check("зміна слова прибирає старий результат", !w.resultShown)
+    keyPress(36, "\r", in: window)
+    check("Return запускає перевірку: ghjcnj → просто", w.headline.stringValue == "«ghjcnj» → «просто»", w.headline.stringValue)
+    w.layoutPopup.selectItem(withTitle: "Українська"); _ = w.layoutPopup.target?.perform(w.layoutPopup.action, with: w.layoutPopup); pump(0.1)
+    check("зміна розкладки прибирає старий результат", !w.resultShown)
+    w.checkButton.performClick(nil); pump(0.2)
+    check("не та розкладка: пояснення, а не результат", w.headline.stringValue == "Не вдалося перевірити" && w.reason.stringValue.contains("немає символу"), w.reason.stringValue)
+    enter("гудзик", "Українська"); w.checkButton.performClick(nil); pump(0.2)
+    check("гудзик → ґудзик", w.headline.stringValue == "«гудзик» → «ґудзик»" && w.changesLabel.stringValue == "Виправлення: «г» замінено на «ґ».", "\(w.headline.stringValue) \(w.changesLabel.stringValue)")
+    window.layoutIfNeeded()
+    func leftInPage(_ v: NSView) -> CGFloat { v.superview!.convert(v.alignmentRect(forFrame: v.frame), to: w.scroll.documentView!).minX }
+    let formLabels = leaves(w.scroll.documentView!).compactMap { $0 as? NSTextField }.filter { ["Слово:", "Набрано в розкладці:", "Результат"].contains($0.stringValue) }
+    check("список розкладок і кнопка не розтягнуті на ширину поля", w.layoutPopup.frame.width < w.field.frame.width - 20 && w.checkButton.frame.width < w.field.frame.width - 20, "\(w.field.frame.width) \(w.layoutPopup.frame.width) \(w.checkButton.frame.width)")
+    let widest = formLabels.first { $0.stringValue == "Набрано в розкладці:" }
+    let gap = widest.map { leftInPage(w.layoutPopup) - (leftInPage($0) + $0.frame.width) } ?? 999
+    check("поля одразу після підписів, без проміжку", gap >= 0 && gap < 20, "\(gap)")
+    check("форма вирівняна ліворуч разом із результатом", formLabels.count == 3 && formLabels.allSatisfy { abs(leftInPage($0) - leftInPage(formLabels[0])) < 1 } && leftInPage(formLabels[0]) < 40, "\(formLabels.map { "\($0.stringValue) \(leftInPage($0))" })")
+    controller.set(\.fixG, false); pump(0.2)
+    check("зміна налаштування оновлює показаний результат", w.headline.stringValue == "Без змін: «гудзик»", w.headline.stringValue)
+    controller.set(\.fixG, true); pump(0.2)
+    var cutResults: [String] = []
+    for (text, layout) in [("компютер", "Українська"), ("uelpbr", "Англійська"), ("Qwe12rty", "Англійська"), ("", "Англійська"), ("rjvg.nth", "Англійська")] {
+        enter(text, layout); w.checkButton.performClick(nil); pump(0.2)
+        cutResults += layoutProblems()
+        if w.explanation == nil || !w.resultShown { cutResults.append("немає результату: \(text)") }
+    }
+    check("довгі пояснення не обрізані, геометрія незмінна", cutResults.isEmpty && window.frame == listFrame, "\(cutResults) \(window.frame)")
+    check("перевірка нічого не змінює: списки, статистика, розкладка", files() == filesBefore && "\(monitor.stats)" == stats && layouts.current()?.id == source)
+    monitor.exceptions.setAll(["ghbd"])
+    enter("ghbdsn", "Англійська"); w.checkButton.performClick(nil); pump(0.2)
+    check("виняток видно в поясненні", w.headline.stringValue == "Без змін: «ghbdsn»" && w.detailsLabel.stringValue.contains("є запис «ghbd»"), w.detailsLabel.stringValue)
+    monitor.exceptions.setAll([])
+    window.performClose(nil); pump(0.6); settings.show(); pump(0.8)
+    check("після закриття вікна введене не лишається", w.field.stringValue.isEmpty && !w.resultShown && w.explanation == nil)
+    enter("ghbdsn", "Англійська"); settings.sidebar.select(.general); pump(0.2); w = checker()
+    check("після переходу в інший розділ поле порожнє", w.field.stringValue.isEmpty && !w.resultShown)
+    check("введені слова не збережені в налаштуваннях", !(ud.dictionaryRepresentation().description.contains("ghbdsn")))
+
     // дозволи й переходи в системні налаштування
     settings.sidebar.select(.general); pump(0.2)
     check("дозволи видані — «Дозволено»", settings.pane?.labels["inputMonitoring"]?.stringValue == "Дозволено" && settings.pane?.labels["accessibility"]?.stringValue == "Дозволено")
@@ -763,6 +820,15 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                     try? FileManager.default.removeItem(at: monitor.replacements.url); pump(1.4)
                 }
             }
+            monitor.exceptions.setAll(["ghbd"]); monitor.force.setAll(["gta"]); monitor.replacements.setAll([])
+            settings.sidebar.select(.wordCheck); pump(0.2)
+            let w = settings.pane as! WordCheckPaneViewController
+            for (text, layout, file) in [("ghjcnj", 0, "check-fixed"), ("ghbdsn", 0, "check-exception"), ("пеф", 1, "check-force"), ("гудзик", 1, "check-spelling"), ("rjvg.nth", 0, "check-long")] {
+                w.field.stringValue = text; w.layoutPopup.selectItem(at: layout); w.checkButton.performClick(nil)
+                NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline)
+                capture(window, file)
+            }
+            monitor.exceptions.setAll([]); monitor.force.setAll([])
         }
         NSApp.appearance = nil
     }

@@ -1886,6 +1886,7 @@ func runSelfTest() -> Bool {
         check("M6.4: reset повертає стандартні значення", d.fixOtherCyrillic && !d.fixUaInRu && ud.object(forKey: "FixOtherCyrillic") == nil && ud.object(forKey: "FixUaInRu") == nil)
     }
     selfTestSettingsController(detector: detector, layouts: layouts, tmp: tmp, check: check)
+    selfTestExplain(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("explain", isDirectory: true), check: check) // M7.6
     print("\(total - fail)/\(total) пройдено")
     return fail == 0
 }

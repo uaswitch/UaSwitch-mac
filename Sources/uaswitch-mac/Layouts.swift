@@ -9,6 +9,8 @@ final class Layouts {
         var isOtherCyrillic: Bool { language == "ru" || language == "be" }
     }
     private(set) var ua: Source?, en: Source?
+    /// Увімкнені російські та білоруські розкладки (для вибору в «Перевірці слова»).
+    private(set) var otherCyrillic: [Source] = []
     var ready: Bool { ua != nil && en != nil }
     /// Ключі, що дають літери/розділові знаки (ANSI-кодові клавіші + ISO «§/`»); решту (Enter, Tab…) ігноруємо.
     static let charKeys: [UInt16] = Array(0...50).filter { $0 != 36 && $0 != 48 && $0 != 49 }.map { UInt16($0) }
@@ -36,6 +38,7 @@ final class Layouts {
                       kTISPropertyInputSourceIsEnabled: kCFBooleanTrue!] as CFDictionary
         let list = (TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] ?? []).map(Self.make)
         ua = list.first { $0.isUa }
+        otherCyrillic = list.filter { $0.isOtherCyrillic }
         let ens = list.filter { Self.prop($0.ref, kTISPropertyInputSourceLanguages) .flatMap { $0 as? [String] }?.first == "en" }
         en = ens.first { $0.id.hasSuffix(".US") || $0.id.hasSuffix(".ABC") } ?? ens.first
         if ready { buildMaps() }

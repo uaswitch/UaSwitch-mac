@@ -45,7 +45,7 @@ private final class ActionSwitch: NSSwitch {
 
 /// Сторінка налаштувань. Власних значень не зберігає: елементи читають `Monitor` у `sync()` і пишуть через `SettingsController`.
 /// «Загальні», «Виправлення», «Гарячі клавіші» — тут; списки програм — `ListPaneViewController`,
-/// списки слів і автозаміна — `WordsPaneViewController`; «Перевірка слова» — M7.6, «Імпорт і експорт» — M7.7.
+/// списки слів і автозаміна — `WordsPaneViewController`; «Перевірка слова» — `WordCheckPaneViewController`, «Імпорт і експорт» — M7.7.
 class PaneViewController: NSViewController {
     let section: SettingsSection
     let controller: SettingsController
@@ -89,8 +89,10 @@ class PaneViewController: NSViewController {
     }
 
     func sync() { syncers.forEach { $0() } }
+    /// Вікно закривається: тимчасово введене прибрати.
+    func windowClosed() {}
 
-    private func build() {
+    func build() {
         switch section {
         case .general: buildGeneral()
         case .correction: buildCorrection()
@@ -168,7 +170,7 @@ class PaneViewController: NSViewController {
 
     // MARK: елементи
 
-    private func fill(_ v: NSView) { stack.addArrangedSubview(v); v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+    func fill(_ v: NSView) { stack.addArrangedSubview(v); v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
 
     func secondary(_ text: String) -> NSTextField {
         let l = NSTextField(wrappingLabelWithString: text)

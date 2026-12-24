@@ -125,17 +125,29 @@ final class Detector {
     static func normalize(_ s: String) -> String { s.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "ʼ", with: "'") }
     private static let punct = Array(".,!?;:\")»"), curPunctExtra = Array("/?&^$#*")
 
+    /// Чим закінчилось порівняння двох прочитань (порядок перевірок — як у `ShouldConvert`).
+    enum Judgement: Equatable {
+        case notComparable, digits, tooShort, camelCase, shortCurrent, shortOther, moreFrequentOther, context, knownCurrent, knownOther
+        case unknownShortOrCaps, contextCurrent, lettersOther, noEvidence
+        var converts: Bool { [.shortOther, .moreFrequentOther, .context, .knownOther, .lettersOther].contains(self) }
+    }
+
     /// Чи набрано слово не в тій розкладці. `cur` — текст у поточній розкладці, `alt` — ті ж клавіші в іншій.
     func shouldConvert(_ curText: String, _ altText: String, curIsUa: Bool, ctxUa: Int = 0, ctxEn: Int = 0) -> Bool {
-        guard ready, curText.count == altText.count else { return false }
+        judge(curText, altText, curIsUa: curIsUa, ctxUa: ctxUa, ctxEn: ctxEn).converts
+    }
+
+    /// Те саме рішення разом із причиною: її показує «Перевірка слова».
+    func judge(_ curText: String, _ altText: String, curIsUa: Bool, ctxUa: Int = 0, ctxEn: Int = 0) -> Judgement {
+        guard ready, curText.count == altText.count else { return .notComparable }
         let ct = Array(Self.normalize(curText)), at = Array(Self.normalize(altText))
-        if ct.contains(where: { $0.isNumber }) || ct.contains("@") { return false }
+        if ct.contains(where: { $0.isNumber }) || ct.contains("@") { return .digits }
         var n = ct.count
         while n > 0, Self.punct.contains(at[n - 1]), Self.punct.contains(ct[n - 1]) || Self.curPunctExtra.contains(ct[n - 1]) { n -= 1 }
         let craw = String(ct[0..<n]), araw = String(at[0..<n])
         let c = craw.lowercased(), a = araw.lowercased()
-        if c.count < 2 || a.count < 2 { return false }
-        if Self.isCamelCase(craw) { return false }
+        if c.count < 2 || a.count < 2 { return .tooShort }
+        if Self.isCamelCase(craw) { return .camelCase }
 
         let cur = curIsUa ? ua! : en!, alt = curIsUa ? en! : ua!
         let curShort = curIsUa ? Self.shortUa : Self.shortEn, altShort = curIsUa ? Self.shortEn : Self.shortUa
@@ -149,18 +161,18 @@ final class Detector {
         let curRank = cur.rank[c]
 
         if c.count <= 3 {
-            if curShort.contains(c) { return false }
-            if altShort.contains(a), curRank == nil || curRank! > Self.shortCurRank { return true }
+            if curShort.contains(c) { return .shortCurrent }
+            if altShort.contains(a), curRank == nil || curRank! > Self.shortCurRank { return .shortOther }
         }
         if let cr = curRank {
-            if c.count <= 3, let ar = altRank, ar * Self.ratio < cr { return true }
-            return favorsAlt && altRank != nil && cr > Self.ctxCurRank && c.count >= 3
+            if c.count <= 3, let ar = altRank, ar * Self.ratio < cr { return .moreFrequentOther }
+            return favorsAlt && altRank != nil && cr > Self.ctxCurRank && c.count >= 3 ? .context : .knownCurrent
         }
-        if altRank != nil { return true }
-        if c.count < 4 || Self.isAllUpper(craw) { return false }
-        if favorsCur { return false }
+        if altRank != nil { return .knownOther }
+        if c.count < 4 || Self.isAllUpper(craw) { return .unknownShortOrCaps }
+        if favorsCur { return .contextCurrent }
         let sc = cur.score(c), sa = alt.score(a)
-        return sc < Self.absBad && sa - sc > Self.margin
+        return sc < Self.absBad && sa - sc > Self.margin ? .lettersOther : .noEvidence
     }
 
     static func isAllUpper(_ s: String) -> Bool { let l = s.filter { $0.isLetter }; return !l.isEmpty && l.allSatisfy { $0.isUppercase } }
