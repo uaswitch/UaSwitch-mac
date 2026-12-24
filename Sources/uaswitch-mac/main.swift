@@ -86,12 +86,14 @@ func runMenuBar(_ controller: SettingsController) {
     let refresh = {
         let c = layouts.current()
         let base = c?.isUa == true ? "UA" : (c?.id == layouts.en?.id ? "EN" : "··")
-        item.button?.title = monitor.paused ? "⏸" : (monitor.isExcludedAppNow() ? base + "×" : (monitor.autoPaused ? base + "⏸" : base)) // × — активна програма з виключень
+        if let button = item.button {
+            StatusIcon.show(on: button, style: monitor.iconStyle, base: base, paused: monitor.paused, excluded: monitor.isExcludedAppNow(), autoPaused: monitor.autoPaused)
+        }
     }
     let t = Target(controller)
     // Текстові інструменти: виділений текст, меню й глобальні гарячі клавіші ⌃⌥+літера
     let sel = SelectionTools(monitor: monitor); t.tools = sel
-    sel.onNotify = { title, text in item.button?.title = "⚠︎ " + title; item.button?.toolTip = text; _ = after(2.5) { refresh(); item.button?.toolTip = nil } }
+    sel.onNotify = { title, text in item.button?.image = nil; item.button?.title = "⚠︎ " + title; item.button?.toolTip = text; _ = after(2.5) { refresh(); item.button?.toolTip = nil } }
     HotkeyCenter.shared.handler = { tool in HotkeyCenter.perform(tool, monitor: monitor, tools: sel) }
     monitor.onManualSelection = { sel.run(.fixLayout, viaMenu: false) } // подвійний Shift без свіжого слова
     let hotkeyFailed = HotkeyCenter.shared.apply(to: monitor)
@@ -106,9 +108,10 @@ func runMenuBar(_ controller: SettingsController) {
     controller.addObserver { t.syncStates(); refresh() }
     monitor.onAutoPauseChanged = refresh
     monitor.startFullScreenWatch()
-    DistributedNotificationCenter.default().addObserver(forName: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, queue: .main) { _ in
-        layouts.refresh(); refresh()
-    }
+    // Негайна доставка: інакше AppKit, щойно UaSwitch побула активною (вікно налаштувань), притримує сповіщення
+    // неактивній програмі, і значок перестає стежити за розкладкою
+    t.onLayoutChanged = { layouts.refresh(); refresh() }
+    DistributedNotificationCenter.default().addObserver(t, selector: #selector(Target.layoutChanged), name: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, suspensionBehavior: .deliverImmediately)
     // Змінилась активна програма: слово й відкладені дії скидаються, щоб заміна не потрапила в чужу (зокрема виключену) програму
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
         let app = n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication

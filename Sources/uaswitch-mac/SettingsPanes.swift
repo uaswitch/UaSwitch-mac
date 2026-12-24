@@ -154,6 +154,7 @@ class PaneViewController: NSViewController {
         case .general: buildGeneral()
         case .correction: buildCorrection()
         case .hotkeys: buildHotkeys()
+        case .appearance: buildAppearance()
         default: break // решта розділів — у підкласах
         }
     }
@@ -203,6 +204,38 @@ class PaneViewController: NSViewController {
             toggle("FixOtherCyrillic", "Виправляти англійські слова", "руддщ → hello"),
             toggle("FixUaInRu", "Виправляти українські слова (бета)", "привыт → привіт"),
         ])
+    }
+
+    private func buildAppearance() {
+        let menuFont = NSFont.menuBarFont(ofSize: 0)
+        group("Значок у меню-барі", [StatusIcon.text, StatusIcon.flags].map { style in
+            let wantsFlags = StatusIcon.isFlags(style)
+            let radio = ActionButton.make(StatusIcon.title(style)) { [weak self] in
+                guard let self else { return }
+                // повторний вибір того самого вигляду не замінює «mono» чи «dot» із Windows
+                if StatusIcon.isFlags(self.monitor.iconStyle) != wantsFlags { self.controller.setIconStyle(style) }
+                self.sync()
+            }
+            radio.setButtonType(.radio)
+            buttons["style-" + style] = radio
+            syncers.append { [weak self, weak radio] in
+                guard let self else { return }
+                radio?.state = StatusIcon.isFlags(self.monitor.iconStyle) == wantsFlags ? .on : .off
+            }
+            let samples: [NSView] = ["UA", "EN"].map { base in
+                if wantsFlags, let flag = StatusIcon.flag(base) { return NSImageView(image: flag) }
+                let label = NSTextField(labelWithString: base); label.font = menuFont
+                return label
+            }
+            let preview = NSStackView(views: samples)
+            preview.spacing = 12
+            preview.identifier = NSUserInterfaceItemIdentifier("preview-" + style)
+            let spacer = NSView(); spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+            let line = NSStackView(views: [radio, spacer, preview])
+            line.distribution = .fill
+            return line
+        })
+        fill(secondary("Пауза позначається «⏸», програма-виняток — «×» поряд зі значком."))
     }
 
     private func buildHotkeys() {

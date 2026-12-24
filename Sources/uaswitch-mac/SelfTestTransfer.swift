@@ -144,7 +144,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
 
     // аварійне переривання: окремий процес виконує імпорт і вбиває себе SIGKILL на заданому кроці
     let (seed, seedc, _) = fresh(); seed.exceptions.setAll(["інше"]); seed.force.setAll(["друге"]); seed.replacements.setAll([("x", "y")])
-    seedc.set(\.earlySwitch, false); seedc.set(\.fixCaps, false); seedc.setToolKey(.amount, 72); seedc.setAppLanguage("com.apple.Safari", .en)
+    seedc.set(\.earlySwitch, false); seedc.set(\.fixCaps, false); seedc.setToolKey(.amount, 72); seedc.setAppLanguage("com.apple.Safari", .en); seedc.setIconStyle("flags")
     let file = tmp.appendingPathComponent("crash.uaswitch")
     _ = FileStamp.write(try! Transfer.export(seed, windowsLines: ["Theme=dark"]), to: file)
     for stage in ["0", "1", "2", "3", "settings", "committing", "done"] {
@@ -280,6 +280,57 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     ok("перегляд попереджає про заміну й повне очищення", replace.listWarnings.count == 2 && replace.listWarnings[0].contains("замінять поточні, а не доповнять") && replace.listWarnings[1] == "Буде повністю очищено: Примусове виправлення (записів: 2).", "\(replace.listWarnings)")
     ok("без змін у списках попереджень немає", Transfer.preview(parse("@@@ settings.ini\nFixCaps=false\n", v)!, v).listWarnings.isEmpty)
 
+    // M8.1: вигляд значка в меню-барі
+    func m81(_ name: String, _ v: Bool, _ detail: String = "") { check("M8.1: " + name, v, detail) }
+    func styleLines(_ m: Monitor, _ s: SettingsStore) -> [String] { ((try? Transfer.export(m, windowsLines: s.windowsLines)) ?? "").components(separatedBy: "\r\n").filter { $0.hasPrefix("IconStyle=") } }
+    let (s, sc, ss) = fresh()
+    m81("стандартний вигляд — однотонний, як «text» у Windows", s.iconStyle == "text" && styleLines(s, ss) == ["IconStyle=text"])
+    sc.setIconStyle("flags"); sc.setIconStyle("сміття")
+    let again = Monitor(detector: detector, layouts: layouts, dataDir: s.exceptions.url.deletingLastPathComponent()); ss.load(into: again)
+    m81("вибір зберігається після перезапуску, невідоме значення ігнорується", s.iconStyle == "flags" && again.iconStyle == "flags" && styleLines(s, ss) == ["IconStyle=flags"])
+    sc.reset()
+    m81("скидання повертає однотонний", s.iconStyle == "text")
+    // рядок, який імпорт M7.7 запам'ятав «лише для Windows»
+    let (old, oc, os) = fresh(); os.windowsLines = []
+    let olddefaults = UserDefaults(suiteName: "\(suite).\(number)")!
+    olddefaults.set(["Theme=dark", "IconStyle=flags"], forKey: "WindowsSettings"); os.load(into: old)
+    m81("старий імпортований рядок IconStyle діє, в експорті він один", old.iconStyle == "flags" && styleLines(old, os) == ["IconStyle=flags"] && os.windowsLines == ["Theme=dark"])
+    oc.setIconStyle("text"); os.load(into: old)
+    m81("новий вибір не перекривається старим рядком", old.iconStyle == "text" && styleLines(old, os) == ["IconStyle=text"])
+    let (w81, wc81, ws81) = fresh()
+    let mono = parse("@@@ settings.ini\nIconStyle=mono\n", w81)!
+    m81("«mono» з Windows виглядає як однотонний: у перегляді змін немає", mono.warnings.isEmpty && mono.values.iconStyle == "mono" && Transfer.preview(mono, w81).isEmpty)
+    wc81.apply(mono.values)
+    m81("«mono» зберігається й повертається в експорт без змін", w81.iconStyle == "mono" && styleLines(w81, ws81) == ["IconStyle=mono"])
+    let toFlags = parse("@@@ settings.ini\nIconStyle=flags\n", w81)!
+    m81("перегляд називає зміну вигляду", Transfer.preview(toFlags, w81).settings == ["Значок у меню-барі: Однотонний UA / EN → Кольорові прапори"], "\(Transfer.preview(toFlags, w81).settings)")
+    m81("невідомий вигляд у файлі — попередження, значення не застосовується", parse("@@@ settings.ini\nIconStyle=zzz\n", w81).map { $0.values.iconStyle == nil && $0.warnings.count == 1 } == true)
+
+    // значок: стани меню-бару
+    let button = NSButton(title: "", target: nil, action: nil)
+    func shown(_ style: String, _ base: String, paused: Bool = false, excluded: Bool = false, auto: Bool = false) -> String {
+        StatusIcon.show(on: button, style: style, base: base, paused: paused, excluded: excluded, autoPaused: auto)
+        return (button.image?.accessibilityDescription.map { "прапор \($0) " } ?? "") + button.title
+    }
+    m81("однотонний: мова, виняток, автопауза, пауза", [shown("text", "UA"), shown("mono", "EN"), shown("text", "UA", excluded: true), shown("text", "EN", auto: true), shown("text", "UA", paused: true)] == ["UA", "EN", "UA×", "EN⏸", "⏸"])
+    let flagStates = [shown("flags", "UA"), shown("flags", "EN"), shown("flags", "UA", excluded: true), shown("flags", "EN", auto: true), shown("flags", "UA", paused: true), shown("flags", "··")]
+    m81("прапори: ті самі позначки; пауза без мови; інша мова — текстом", flagStates == ["прапор UA ", "прапор EN ", "прапор UA ×", "прапор EN ⏸", "⏸", "··"], "\(flagStates)")
+    func pixels(_ base: String) -> ((Int, Int) -> [Int]) {
+        let w = Int(StatusIcon.flagSize.width) * 10, h = Int(StatusIcon.flagSize.height) * 10
+        let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!.retagging(with: .sRGB)!
+        NSGraphicsContext.saveGraphicsState(); NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        StatusIcon.flag(base)!.draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+        NSGraphicsContext.restoreGraphicsState()
+        return { x, y in var p = [Int](repeating: 0, count: 4); rep.getPixel(&p, atX: x, y: y); return p[3] == 0 ? [] : Array(p.prefix(3)) }
+    }
+    func near(_ a: [Int], _ b: [Int]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { abs($0 - $1) <= 3 } }
+    let ua = pixels("UA"), uk = pixels("EN")
+    m81("український прапор 2:3: синій зверху, жовтий знизу, поля прозорі", near(ua(120, 20), [0, 87, 183]) && near(ua(120, 100), [255, 215, 0]) && near(ua(31, 1), [0, 87, 183]) && near(ua(208, 118), [255, 215, 0]) && ua(29, 60).isEmpty && ua(211, 60).isEmpty, "\(ua(120, 20)) \(ua(120, 100))")
+    m81("британський прапор 1:2 на всю ширину: червоний хрест, біла облямівка, синє поле, зміщені діагоналі",
+        near(uk(120, 60), [200, 16, 46]) && near(uk(5, 60), [200, 16, 46]) && near(uk(104, 10), [255, 255, 255]) && near(uk(60, 4), [1, 33, 105]) && near(uk(1, 60), [200, 16, 46])
+        && near(uk(30, 19), [200, 16, 46]) && near(uk(30, 11), [255, 255, 255]), "\(uk(30, 19)) \(uk(30, 11)) \(uk(60, 4))")
+    m81("прапорів інших мов немає", StatusIcon.flag("··") == nil && StatusIcon.flag("RU") == nil)
+
     // скидання
     let (r, rc, rs) = fresh(); fill(r, rc); rs.windowsLines = ["Theme=dark"]
     let lists = files(r)
@@ -294,7 +345,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
             let package = try Transfer.read(dir.appendingPathComponent("win.uaswitch"), currentKeys: p.toolKeys)
             try Transfer.apply(package, to: pc)
             ok("Windows-паритет: файл Windows прочитано без попереджень і застосовано", package.warnings.isEmpty && !p.autoMode && !p.fixG && p.fixUaInRu && p.toolKeys.key(.translit) == 89
-               && p.exceptions.all == ["ghbd", "комп'ютер", "шт"] && p.force.all == ["gta", "пеф"] && p.replacements.count == 2, "\(package.warnings)")
+               && p.iconStyle == "flags" && p.exceptions.all == ["ghbd", "комп'ютер", "шт"] && p.force.all == ["gta", "пеф"] && p.replacements.count == 2, "\(package.warnings)")
             ok("Windows-паритет: експорт macOS записано", FileStamp.write(try Transfer.export(p, windowsLines: ps.windowsLines), to: dir.appendingPathComponent("mac.uaswitch")))
         } catch { ok("Windows-паритет", false, "\(error)") }
     }

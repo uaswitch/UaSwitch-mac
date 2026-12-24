@@ -1,14 +1,15 @@
 import Cocoa
 
-/// Розділи вікна налаштувань (M7). Майбутні «Вигляд і звуки» та «Оновлення» (M8–M10) додаються сюди ж, коли будуть готові.
+/// Розділи вікна налаштувань (M7). Майбутні розділи («Статистика», «Оновлення») додаються сюди ж, коли будуть готові.
 enum SettingsSection: CaseIterable {
-    case general, correction, hotkeys, exclusions, appLayouts, exceptions, force, autoReplace, wordCheck, data
+    case general, correction, hotkeys, appearance, exclusions, appLayouts, exceptions, force, autoReplace, wordCheck, data
 
     var title: String {
         switch self {
         case .general: return "Загальні"
         case .correction: return "Виправлення"
         case .hotkeys: return "Гарячі клавіші"
+        case .appearance: return "Вигляд і звуки"
         case .exclusions: return "Програми-винятки"
         case .appLayouts: return "Розкладки програм"
         case .exceptions: return "Слова-винятки"
@@ -26,6 +27,7 @@ enum SettingsSection: CaseIterable {
         case .general: return "gearshape"
         case .correction: return "wand.and.stars"
         case .hotkeys: return "keyboard"
+        case .appearance: return "paintbrush"
         case .exclusions: return "nosign"
         case .appLayouts: return "globe"
         case .exceptions: return "star"
@@ -38,7 +40,7 @@ enum SettingsSection: CaseIterable {
     /// Пояснення під заголовком; `nil` — не потрібне.
     var summary: String? {
         switch self {
-        case .general, .correction, .hotkeys: return nil
+        case .general, .correction, .hotkeys, .appearance: return nil
         case .exclusions: return "Програми, у яких UaSwitch нічого не виправляє."
         case .appLayouts: return "Розкладка, яка вмикається при переході в програму."
         case .exceptions: return "Слова, розкладку яких UaSwitch не виправляє автоматично. Скасовані виправлення потрапляють сюди, лише якщо увімкнено «Запам'ятовувати скасовані слова» у «Виправленні». Запис із 4 і більше літер діє й на слова, що з нього починаються."
@@ -50,7 +52,7 @@ enum SettingsSection: CaseIterable {
     }
     /// Групи бічної панелі.
     static let groups: [(String, [SettingsSection])] = [
-        ("Основні", [.general, .correction, .hotkeys]),
+        ("Основні", [.general, .correction, .hotkeys, .appearance]),
         ("Програми", [.exclusions, .appLayouts]),
         ("Слова", [.exceptions, .force, .autoReplace, .wordCheck]),
         ("Дані", [.data]),

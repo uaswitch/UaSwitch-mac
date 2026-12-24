@@ -14,7 +14,7 @@ enum Transfer {
     static let maxBytes = 4 * 1024 * 1024
     static let excludedKey = "MacExcludedApps", languagesKey = "MacAppLanguages"
     /// Ключі `Settings.cs`, яких немає на macOS.
-    static let windowsKeys: Set<String> = ["PauseHotkeys", "PauseKey", "CapsSwitch", "IconStyle", "Theme", "WelcomeShown", "CheckUpdates", "SkippedVersion",
+    static let windowsKeys: Set<String> = ["PauseHotkeys", "PauseKey", "CapsSwitch", "Theme", "WelcomeShown", "CheckUpdates", "SkippedVersion",
         "LastUpdateCheck", "Sound", "Flash", "IndicatorMode", "IndicatorBig", "IndicatorNumLock", "IndicatorHideFullScreen", "NoStickyPrompt",
         "AppLanguages", "ReplaceDefaultsAdded", "ExcludedApps"]
 
@@ -26,6 +26,7 @@ enum Transfer {
         var keys: [TextTool: Int] = [:]
         var excluded: ExcludedApps?
         var languages: AppLanguages?
+        var iconStyle: String?
         var windowsLines: [String] = []
     }
 
@@ -43,6 +44,7 @@ enum Transfer {
         var lines = ["# UaSwitch — експорт налаштувань " + f.string(from: now), marker + settingsFile]
         lines += SettingsStore.items.map { "\($0.key)=\($0.inverted ? !m[keyPath: $0.path] : m[keyPath: $0.path])" }
         lines += SettingsStore.toolKeyNames.map { "\($0.1)=\(m.toolKeys.key($0.0))" }
+        lines.append("\(StatusIcon.key)=\(m.iconStyle)")
         lines.append("# Лише macOS (Windows ці рядки пропускає): програми за bundle id")
         lines.append("\(excludedKey)=\(m.excluded.joined)")
         lines.append("\(languagesKey)=\(m.appLanguages.joined)")
@@ -123,6 +125,8 @@ enum Transfer {
                 if let v = ["true": true, "false": false][raw.lowercased()] { p.values.flags[key] = v } else { bad.append(t) }
             } else if let tool = SettingsStore.toolKeyNames.first(where: { $0.1 == key })?.0 {
                 if let k = Int(raw), TextToolKeys.isValid(k) { p.values.keys[tool] = k } else { bad.append(t) }
+            } else if key == StatusIcon.key {
+                if StatusIcon.windowsStyles.contains(raw) { p.values.iconStyle = raw } else { bad.append(t) }
             } else if key == excludedKey { p.values.excluded = ExcludedApps.parse(raw) }
             else if key == languagesKey { p.values.languages = AppLanguages.parse(raw) }
             else if windowsKeys.contains(key) { p.values.windowsLines.append(t) }
@@ -178,6 +182,8 @@ enum Transfer {
             let now = m.toolKeys.key(tool)
             if let new = p.values.keys[tool], new != now { out.settings.append("\(titles[name] ?? name): ⌃⌥\(letter(now)) → ⌃⌥\(letter(new))") }
         }
+        // «mono» й «dot» виглядають тут так само, як «text»: таку заміну показувати нема чим
+        if let new = p.values.iconStyle, StatusIcon.isFlags(new) != StatusIcon.isFlags(m.iconStyle) { out.settings.append("Значок у меню-барі: \(StatusIcon.title(m.iconStyle)) → \(StatusIcon.title(new))") }
         /// Той самий вміст в іншому порядку — не зміна: порожній блок лякав би попередженням про заміну.
         func differs(_ c: Change) -> Bool { !(c.added.isEmpty && c.removed.isEmpty && c.changed.isEmpty) }
         if let e = p.values.excluded {

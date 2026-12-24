@@ -94,6 +94,12 @@ final class SettingsStore {
         return v.flatMap { TextToolKeys.isValid($0) ? $0 : nil } // не літера й не цифра → стандартна
     }
 
+    /// Вигляд значка: власний запис, а доки його немає — рядок, запам'ятований імпортом із Windows до M8.1.
+    private func storedIconStyle() -> String? {
+        let old = defaults.stringArray(forKey: Self.windowsLinesKey)?.last { $0.hasPrefix(StatusIcon.key + "=") }.map { String($0.dropFirst(StatusIcon.key.count + 1)) }
+        return [defaults.string(forKey: StatusIcon.key), old].compactMap { $0 }.first { StatusIcon.windowsStyles.contains($0) }
+    }
+
     /// Застосувати збережене до Monitor; усе, чого немає чи що пошкоджено, лишається стандартним.
     @discardableResult
     func load(into m: Monitor) -> Int {
@@ -103,6 +109,7 @@ final class SettingsStore {
         var keys = TextToolKeys()
         for (tool, name) in Self.toolKeyNames { if let k = storedKey(name) { keys.set(tool, k); applied += 1 } }
         m.toolKeys = keys
+        if let style = storedIconStyle() { m.iconStyle = style; applied += 1 } else { m.iconStyle = StatusIcon.text }
         for i in Self.items {
             let v = stored(i.key) ?? i.standard
             if stored(i.key) != nil { applied += 1 }
@@ -116,6 +123,7 @@ final class SettingsStore {
         for i in Self.items { defaults.set(i.inverted ? !m[keyPath: i.path] : m[keyPath: i.path], forKey: i.key) }
         defaults.set(m.excluded.joined, forKey: Self.excludedKey)
         defaults.set(m.appLanguages.joined, forKey: Self.appLanguagesKey)
+        defaults.set(m.iconStyle, forKey: StatusIcon.key)
         for (tool, name) in Self.toolKeyNames { defaults.set(m.toolKeys.key(tool), forKey: name) }
     }
 
@@ -128,12 +136,14 @@ final class SettingsStore {
 
     /// Рядки налаштувань, які розуміє лише Windows (прийшли з імпортом): повертаються в наступний експорт.
     var windowsLines: [String] {
-        get { defaults.stringArray(forKey: "WindowsSettings") ?? [] }
-        set { if newValue.isEmpty { defaults.removeObject(forKey: "WindowsSettings") } else { defaults.set(newValue, forKey: "WindowsSettings") } }
+        // ключ, який macOS уже підтримує, інакше потрапив би в експорт двічі й старе значення перемогло б
+        get { (defaults.stringArray(forKey: Self.windowsLinesKey) ?? []).filter { !$0.hasPrefix(StatusIcon.key + "=") } }
+        set { if newValue.isEmpty { defaults.removeObject(forKey: Self.windowsLinesKey) } else { defaults.set(newValue, forKey: Self.windowsLinesKey) } }
     }
 
     /// Усі ключі, які змінює імпорт, — для журналу відновлення.
-    private static var importKeys: [String] { items.map(\.key) + toolKeyNames.map(\.1) + [excludedKey, appLanguagesKey, "WindowsSettings"] }
+    private static var importKeys: [String] { items.map(\.key) + toolKeyNames.map(\.1) + [excludedKey, appLanguagesKey, windowsLinesKey, StatusIcon.key] }
+    private static let windowsLinesKey = "WindowsSettings"
     /// Точні записи зараз (чого немає, того й у знімку немає).
     func snapshot() -> [String: Any] { Dictionary(uniqueKeysWithValues: Self.importKeys.compactMap { k in defaults.object(forKey: k).map { (k, $0) } }) }
     func restore(_ s: [String: Any]) { for k in Self.importKeys { if let v = s[k] { defaults.set(v, forKey: k) } else { defaults.removeObject(forKey: k) } }; flush() }
@@ -141,5 +151,5 @@ final class SettingsStore {
     func flush() { defaults.synchronize() }
 
     /// Прибрати всі записи (повернення до стандартних значень).
-    func reset() { windowsLines = [];  for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey); defaults.removeObject(forKey: Self.appLanguagesKey); for (_, n) in Self.toolKeyNames { defaults.removeObject(forKey: n) } }
+    func reset() { windowsLines = [];  for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey); defaults.removeObject(forKey: Self.appLanguagesKey); defaults.removeObject(forKey: StatusIcon.key); for (_, n) in Self.toolKeyNames { defaults.removeObject(forKey: n) } }
 }

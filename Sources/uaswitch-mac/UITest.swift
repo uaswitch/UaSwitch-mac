@@ -797,6 +797,35 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     pump(0.8)
     settings.sidebar.select(.general); pump()
 
+    // M8.1: «Вигляд і звуки» та справжній значок у меню-барі (ті самі StatusIcon, що в main.swift)
+    let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    func redraw() { StatusIcon.show(on: status.button!, style: monitor.iconStyle, base: "UA", paused: monitor.paused, excluded: false, autoPaused: false) }
+    controller.addObserver { redraw() }
+    redraw()
+    settings.sidebar.select(.appearance); pump(0.3)
+    let look = settings.pane!
+    let mono = look.buttons["style-text"]!, colored = look.buttons["style-flags"]!
+    check("«Вигляд і звуки»: два стилі, стандартний — однотонний", mono.title == "Однотонний UA / EN" && colored.title == "Кольорові прапори" && mono.state == .on && colored.state == .off)
+    func everything(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(everything) } // сторінка сама є прокруткою
+    check("попередній перегляд: текст UA / EN і два прапори без розтягування", { let v = everything(look.view).compactMap { $0 as? NSImageView }.filter { $0.image != nil }
+        return v.count == 2 && v.allSatisfy { $0.frame.size == StatusIcon.flagSize } && ["UA", "EN"].allSatisfy { t in everything(look.view).contains { ($0 as? NSTextField)?.stringValue == t } } }(), "\(everything(look.view).compactMap { $0 as? NSImageView }.map { $0.frame.size })")
+    colored.performClick(nil); pump()
+    check("клік: прапори одразу в меню-барі й збережені", monitor.iconStyle == "flags" && ud.string(forKey: "IconStyle") == "flags" && colored.state == .on && mono.state == .off && status.button?.image != nil && status.button?.title == "")
+    colored.performClick(nil); pump()
+    check("повторний клік нічого не змінює", colored.state == .on && mono.state == .off && monitor.iconStyle == "flags")
+    controller.set(\.paused, true); pump()
+    check("пауза в стилі прапорів — «⏸»", status.button?.image == nil && status.button?.title == "⏸")
+    controller.set(\.paused, false); pump()
+    let relaunched = Monitor(detector: detector, layouts: layouts, dataDir: dataDir); SettingsStore(defaults: ud).load(into: relaunched)
+    check("після перезапуску стиль той самий", relaunched.iconStyle == "flags")
+    check("«Вигляд і звуки»: тексти не обрізані", layoutProblems().isEmpty, "\(layoutProblems())")
+    mono.performClick(nil); pump()
+    check("назад до однотонного: текст «UA»", monitor.iconStyle == "text" && status.button?.image == nil && status.button?.title == "UA")
+    monitor.iconStyle = "mono"; look.sync(); mono.performClick(nil); pump()
+    check("«mono» з Windows позначений як однотонний і не замінюється", mono.state == .on && monitor.iconStyle == "mono")
+    controller.setIconStyle("text")
+    NSStatusBar.system.removeStatusItem(status)
+
     // власні поля захищені
     check("власне вікно активне — Monitor вважає це виключенням", monitor.ownUIActive() && monitor.isExcludedNow() && !monitor.isExcludedAppNow())
     if let en = monitor.layouts.en {
@@ -881,7 +910,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     }
     window.setFrame(NSRect(origin: window.frame.origin, size: SettingsWindowController.size), display: true); pump()
     var changed = walk()
-    check("10 розділів: вікно й бічна панель незмінні (780×560)", changed.isEmpty && window.frame.size == SettingsWindowController.size && settings.sidebar.view.frame.width == 220 && window.contentMinSize == SettingsWindowController.size, "\(changed) \(geometry())")
+    check("\(SettingsSection.allCases.count) розділів: вікно й бічна панель незмінні (780×560)", changed.isEmpty && window.frame.size == SettingsWindowController.size && settings.sidebar.view.frame.width == 220 && window.contentMinSize == SettingsWindowController.size, "\(changed) \(geometry())")
     settings.sidebar.select(.correction); pump(0.2)
     check("довга сторінка прокручується, а не збільшує вікно", settings.pane!.scroll.documentView!.frame.height > settings.pane!.scroll.contentView.bounds.height && window.frame.size == SettingsWindowController.size)
     let visible = window.screen!.visibleFrame
@@ -960,6 +989,31 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
             let shoot = Process(); shoot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); shoot.arguments = ["-x", "-o", "-l\(window.windowNumber)", hotkeyShot]
             try? shoot.run(); while shoot.isRunning { pump(0.05) }
             check("знімок error-hotkey-\(name)", errorStyle(settings.pane!.view) && FileManager.default.fileExists(atPath: hotkeyShot))
+            // M8.1: сторінка й справжній меню-бар (знімок ділянки екрана — тло й колір тексту системні)
+            for style in [StatusIcon.text, StatusIcon.flags] {
+                controller.setIconStyle(style)
+                settings.sidebar.select(.appearance); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline); pump(1.0)
+                let path = dir.appendingPathComponent("appearance-\(style)-\(name).png").path
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(window.windowNumber)", path]
+                try? p.run(); while p.isRunning { pump(0.05) }
+                check("знімок appearance-\(style)-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
+            }
+            if name == "light" {
+                let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+                let states: [(String, String, Bool, Bool, Bool)] = [("ua", "UA", false, false, false), ("en", "EN", false, false, false), ("excluded", "UA", false, true, false), ("fullscreen", "EN", false, false, true), ("paused", "UA", true, false, false)]
+                for style in [StatusIcon.text, StatusIcon.flags] {
+                    for (state, base, paused, excluded, auto) in states {
+                        StatusIcon.show(on: item.button!, style: style, base: base, paused: paused, excluded: excluded, autoPaused: auto); pump(0.8)
+                        let f = item.button!.window!.frame, top = NSScreen.screens[0].frame.height - f.maxY
+                        let path = dir.appendingPathComponent("menubar-\(style)-\(state).png").path
+                        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-R\(Int(f.minX)),\(Int(top)),\(Int(f.width)),\(Int(f.height))", path]
+                        try? p.run(); while p.isRunning { pump(0.05) }
+                        check("знімок меню-бару \(style) \(state)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), "\(f)")
+                    }
+                }
+                NSStatusBar.system.removeStatusItem(item)
+            }
+            controller.setIconStyle("text")
             // M7.5: списки слів, автозаміна та її редактор
             monitor.exceptions.setAll(["ghbdsn", "гта", "тестслово", "фрілансер"])
             monitor.force.setAll(["gta", "iphone", "macos"])

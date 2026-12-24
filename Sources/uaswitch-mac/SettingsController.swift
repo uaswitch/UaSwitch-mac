@@ -82,6 +82,12 @@ final class SettingsController {
         change { monitor.appLanguages.set(id, mode) }
     }
 
+    /// Вигляд значка в меню-барі; діє одразу (спостерігачі перемальовують значок).
+    func setIconStyle(_ style: String) {
+        guard StatusIcon.windowsStyles.contains(style), monitor.iconStyle != style else { return }
+        change { monitor.iconStyle = style }
+    }
+
     /// Нова літера гарячої клавіші. `false` — відхилено (не літера й не цифра, зайнята іншим інструментом або системою):
     /// тоді лишається попередня.
     @discardableResult
@@ -131,6 +137,7 @@ final class SettingsController {
         for (tool, key) in v.keys { monitor.toolKeys.set(tool, key) }
         if let e = v.excluded { monitor.excluded = e }
         if let a = v.languages { monitor.appLanguages = a }
+        if let style = v.iconStyle { monitor.iconStyle = style }
         monitor.resetAll()
         resumeHotkeys()
         if !v.windowsLines.isEmpty { store.windowsLines = v.windowsLines }

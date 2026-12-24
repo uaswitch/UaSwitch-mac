@@ -34,7 +34,7 @@ grep -E "Windows-паритет|^FAIL" "$W/selftest.log" || true
 oracle "$W/check-data" check "$W/mac.uaswitch" > "$W/got.txt"
 cat > "$W/expected.txt" <<'TXT'
 AutoMode=False FixG=False FixUaInRu=True EarlySwitch=True Enabled=True TranslitKey=Y AmountKey=S
-PauseKey=145 Theme=dark ExcludedApps=mstsc,KeePass AppLanguages=Telegram=UA;Code=EN
+PauseKey=145 Theme=dark IconStyle=flags ExcludedApps=mstsc,KeePass AppLanguages=Telegram=UA;Code=EN
 exceptions=ghbd|комп'ютер|шт
 force=gta|пеф
 replace .дата => {дата}

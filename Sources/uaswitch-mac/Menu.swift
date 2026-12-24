@@ -2,6 +2,8 @@ import Cocoa
 
 /// Дії меню-бару. Усі зміни налаштувань — через `SettingsController`.
 final class Target: NSObject, NSMenuDelegate {
+    var onLayoutChanged: () -> Void = {}
+    @objc func layoutChanged() { onLayoutChanged() }
     let controller: SettingsController
     var monitor: Monitor { controller.monitor }
     init(_ c: SettingsController) { controller = c }
