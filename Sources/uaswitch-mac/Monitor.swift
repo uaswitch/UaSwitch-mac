@@ -61,8 +61,6 @@ final class Monitor {
     /// M7.2: активне власне вікно UaSwitch — у його полях нічого не збираємо й не виправляємо, гарячі клавіші й подвійні тапи не діють.
     /// Задає меню-бар (`attachSettingsWindow`); за замовчуванням `false`, бо E2E друкує у власне вікно навмисно.
     var ownUIActive: () -> Bool = { false }
-    /// Тільки для `--uitest`: ті самі розкладки, що бачить Monitor.
-    var layoutsForUITest: Layouts { lay }
     /// Лише програма зі списку виключень (без автопаузи): для позначки в меню.
     func isExcludedAppNow() -> Bool { excluded.contains(frontBundleID()) }
 

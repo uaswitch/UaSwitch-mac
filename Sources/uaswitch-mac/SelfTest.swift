@@ -257,10 +257,16 @@ func runSelfTest() -> Bool {
     selfTestListStorage(tmp: tmp.appendingPathComponent("storage", isDirectory: true), check: check) // M7.5
     // 12. Збереження налаштувань (Settings.cs → UserDefaults): окремий домен, справжні налаштування не чіпаємо
     let realBefore = SettingsStore.items.map { UserDefaults(suiteName: SettingsStore.suiteName)!.object(forKey: $0.key) as? Bool }
-    let suite = "ua.uaswitch.mac.selftest-\(ProcessInfo.processInfo.processIdentifier)"
+    let suite = TestDefaults.suite("selftest-\(ProcessInfo.processInfo.processIdentifier)")
     let ud = UserDefaults(suiteName: suite)!
     ud.removePersistentDomain(forName: suite)
-    defer { ud.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist")) }
+    defer { TestDefaults.remove(suite) }
+    // тестовий домен не повинен з'являтися в ~/Library/Preferences: інакше порожні файли накопичуються з кожним запуском
+    ud.set(true, forKey: "probe"); ud.synchronize()
+    let preferences = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\((suite as NSString).lastPathComponent).plist")
+    check("налаштування: тестовий домен лежить у тимчасовій теці, а не в Preferences", FileManager.default.fileExists(atPath: suite + ".plist") && !FileManager.default.fileExists(atPath: preferences.path), suite)
+    TestDefaults.remove(suite)
+    check("налаштування: прибирання не лишає файла тестового домену", !FileManager.default.fileExists(atPath: suite + ".plist") && ud.object(forKey: "probe") == nil)
     func fresh() -> Monitor { Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("monitor-set", isDirectory: true)) }
     func flags(_ m: Monitor) -> [Bool] { SettingsStore.items.map { m[keyPath: $0.path] } }
     let store = SettingsStore(defaults: ud)
@@ -331,7 +337,9 @@ func runSelfTest() -> Bool {
     // ізоляція: справжній домен не змінено
     // M6.1: SkipPasswords — лише евристика «слово схоже на пароль»; справжні поля паролів блокуються завжди
     do {
-        let udp = UserDefaults(suiteName: "ua.uaswitch.mac.selftest.m61")!; udp.removePersistentDomain(forName: "ua.uaswitch.mac.selftest.m61")
+        let suite61 = TestDefaults.suite("selftest.m61")
+        let udp = UserDefaults(suiteName: suite61)!
+        defer { TestDefaults.remove(suite61) }
         let sp = SettingsStore(defaults: udp)
         let p0 = fresh()
         check("SkipPasswords: стандартно увімкнено (як у Windows), ключ у сховищі", p0.skipPasswords && SettingsStore.items.contains { $0.key == "SkipPasswords" && $0.standard && !$0.inverted })
@@ -346,7 +354,6 @@ func runSelfTest() -> Bool {
         check("SkipPasswords: повторне вмикання зберігається", p2.skipPasswords && p2.looksSecret("Qwe12rty"))
         sp.reset()
         check("SkipPasswords: reset прибирає запис і повертає стандартне значення", udp.object(forKey: "SkipPasswords") == nil && { let r = fresh(); r.skipPasswords = false; _ = sp.load(into: r); return r.skipPasswords }())
-        udp.removePersistentDomain(forName: "ua.uaswitch.mac.selftest.m61")
         // Автоматичне й ручне виправлення, як у Windows: евристика лише в AutoCheckCore (wordEnded), не в ConvertSmart (manualConvert)
         if let en = layouts.en {
             func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
@@ -388,7 +395,7 @@ func runSelfTest() -> Bool {
     }
     // M6.2: PauseInGames — автопауза у повноекранних програмах
     do {
-        let suite = "ua.uaswitch.mac.selftest.m62"
+        let suite = TestDefaults.suite("selftest.m62")
         let udg = UserDefaults(suiteName: suite)!; udg.removePersistentDomain(forName: suite)
         let sg = SettingsStore(defaults: udg)
         let g0 = fresh()
@@ -398,7 +405,7 @@ func runSelfTest() -> Bool {
         check("PauseInGames: вимкнене зберігається й відновлюється, інше стандартне", udg.object(forKey: "PauseInGames") as? Bool == false && !g1.pauseInGames && g1.autoMode)
         sg.reset(); let g2 = fresh(); g2.pauseInGames = false; _ = sg.load(into: g2)
         check("PauseInGames: reset прибирає запис і повертає стандартне значення", udg.object(forKey: "PauseInGames") == nil && g2.pauseInGames)
-        udg.removePersistentDomain(forName: suite)
+        TestDefaults.remove(suite)
         // Чиста логіка визначення (без системи): кілька моніторів, розгорнуті вікна, шар, прозорість, чужий pid
         let d1 = CGRect(x: 0, y: 0, width: 1440, height: 900), d2 = CGRect(x: 1440, y: 0, width: 1920, height: 1080)
         func win(_ pid: pid_t, _ r: CGRect, layer: Int = 0, alpha: Double = 1) -> WindowInfo { WindowInfo(pid: pid, layer: layer, alpha: alpha, bounds: r) }
@@ -471,7 +478,7 @@ func runSelfTest() -> Bool {
     }
     // M6.3: AppLanguages — мова для програм (bundle id); у тестах справжня розкладка машини не змінюється
     do {
-        let suite = "ua.uaswitch.mac.selftest.m63"
+        let suite = TestDefaults.suite("selftest.m63")
         let uda = UserDefaults(suiteName: suite)!; uda.removePersistentDomain(forName: suite)
         let sa = SettingsStore(defaults: uda)
         let a0 = fresh()
@@ -495,7 +502,7 @@ func runSelfTest() -> Bool {
         check("AppLanguages: словник приймається, некоректні коди пропускаються", a3.appLanguages.count == 1 && a3.appLanguages.mode(for: "x.y") == .ua)
         sa.reset(); let a4 = fresh(); a4.appLanguages = a0.appLanguages; _ = sa.load(into: a4)
         check("AppLanguages: reset прибирає запис, далі порожньо", uda.object(forKey: "AppLanguages") == nil && a4.appLanguages.isEmpty)
-        uda.removePersistentDomain(forName: suite)
+        TestDefaults.remove(suite)
         if layouts.ready, let uaL = layouts.ua, let enL = layouts.en {
             func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
             let realBefore = layouts.current()?.id
@@ -755,9 +762,9 @@ func runSelfTest() -> Bool {
         check("виключення: parse(joined) повертає той самий список", ExcludedApps.parse(std.joined) == std)
 
         // б) збереження в ізольованому домені
-        let suite2 = "ua.uaswitch.mac.selftest-excl-\(ProcessInfo.processInfo.processIdentifier)"
+        let suite2 = TestDefaults.suite("selftest-excl-\(ProcessInfo.processInfo.processIdentifier)")
         let ud2 = UserDefaults(suiteName: suite2)!; ud2.removePersistentDomain(forName: suite2)
-        defer { ud2.removePersistentDomain(forName: suite2); try? FileManager.default.removeItem(atPath: NSHomeDirectory() + "/Library/Preferences/\(suite2).plist") }
+        defer { TestDefaults.remove(suite2) }
         let st = SettingsStore(defaults: ud2)
         let mA = fresh()
         check("виключення: без запису — стандартний список, нічого не застосовано", st.load(into: mA) == 0 && mA.excluded == ExcludedApps())
@@ -1531,9 +1538,9 @@ func runSelfTest() -> Bool {
         check("гарячі клавіші: усі літери A–Z і цифри 0–9 мають унікальні коди", Set((65...90).compactMap { TextToolKeys.keyCode($0) } + (48...57).compactMap { TextToolKeys.keyCode($0) }).count == 36)
         check("інструменти: повідомлення й назви як у Windows", TextTool.hotkeyTools.count == 4 && TextTool.selectionTools.count == 3 && !TextTool.selectionTools.contains(.fixLayout) && TextTool.allCases.count == 4 && !TextTool.fixLayout.notifies && TextTool.amount.failText == "Наприклад: 1250,50 або 1 250.50 грн." && TextTool.translit.failTitle == "Виділіть текст українською")
         do {
-            let suite3 = "ua.uaswitch.mac.selftest-tools-\(ProcessInfo.processInfo.processIdentifier)"
+            let suite3 = TestDefaults.suite("selftest-tools-\(ProcessInfo.processInfo.processIdentifier)")
             let ud3 = UserDefaults(suiteName: suite3)!; ud3.removePersistentDomain(forName: suite3)
-            defer { ud3.removePersistentDomain(forName: suite3); try? FileManager.default.removeItem(atPath: NSHomeDirectory() + "/Library/Preferences/\(suite3).plist") }
+            defer { TestDefaults.remove(suite3) }
             let st3 = SettingsStore(defaults: ud3)
             let a = fresh()
             check("налаштування: гарячі клавіші за замовчуванням увімкнені, літери T S R", a.hotkeyTranslit && a.hotkeyAmount && a.hotkeyCase && a.toolKeys == TextToolKeys())
@@ -1874,9 +1881,9 @@ func runSelfTest() -> Bool {
         check("M6.5: E2E: неочікуваний SKIP провалює прогін", e2eExitCode(fails: 0, unexpectedSkips: 0) == 0 && e2eExitCode(fails: 0, unexpectedSkips: 1) != 0 && e2eExitCode(fails: 1, unexpectedSkips: 0) != 0)
         check("M6.4: розкладка машини не змінювалась", layouts.current()?.id == realLayout)
         // налаштування
-        let suite = "ua.uaswitch.mac.selftest-m64-\(ProcessInfo.processInfo.processIdentifier)"
+        let suite = TestDefaults.suite("selftest-m64-\(ProcessInfo.processInfo.processIdentifier)")
         let ud = UserDefaults(suiteName: suite)!
-        defer { ud.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist")) }
+        defer { TestDefaults.remove(suite) }
         let store = SettingsStore(defaults: ud)
         let (a, _) = make(); a.fixOtherCyrillic = false; a.fixUaInRu = true
         let d = Monitor(detector: detector, layouts: layouts, dataDir: data.appendingPathComponent("defaults", isDirectory: true))

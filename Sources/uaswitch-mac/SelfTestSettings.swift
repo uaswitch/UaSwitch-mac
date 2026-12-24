@@ -4,10 +4,10 @@ import Cocoa
 /// гарячі клавіші підмінені (нічого не реєструється в системі), меню будується без значка в меню-барі.
 func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, check: (String, Bool, String) -> Void) {
     func ok(_ name: String, _ v: Bool, _ detail: String = "") { check("M7.1: " + name, v, detail) }
-    let suite = "ua.uaswitch.mac.selftest-m71-\(ProcessInfo.processInfo.processIdentifier)"
+    let suite = TestDefaults.suite("selftest-m71-\(ProcessInfo.processInfo.processIdentifier)")
     let ud = UserDefaults(suiteName: suite)!
     ud.removePersistentDomain(forName: suite)
-    defer { ud.removePersistentDomain(forName: suite); try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist")) }
+    defer { TestDefaults.remove(suite) }
     let dir = tmp.appendingPathComponent("monitor-m71", isDirectory: true)
     func fresh() -> Monitor { let m = Monitor(detector: detector, layouts: layouts, dataDir: dir); m.frontBundleID = { "com.example.app" }; return m }
     func stored(_ key: String) -> Bool? { ud.object(forKey: key) as? Bool }
@@ -87,6 +87,13 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     refused = [88]
     ok("система не віддала клавішу — лишається попередня, нічого не записано", !c.setToolKey(.translit, 88) && m.toolKeys.translit == 75 && ud.object(forKey: "TranslitKey") as? Int == 75)
     refused = []
+    // аудит M7: перелік незайнятих клавіш оновлюється й після `setToolKey`
+    refused = [75]; c.resumeHotkeys()
+    let before75 = c.hotkeyFailures
+    ok("нова вільна клавіша знімає стару помилку реєстрації", before75 == [.translit] && c.setToolKey(.translit, 78) && c.hotkeyFailures.isEmpty, "\(before75) → \(c.hotkeyFailures)")
+    refused = [78, 90]; c.resumeHotkeys()
+    ok("відхилена нова клавіша лишає помилку попередньої", !c.setToolKey(.translit, 90) && m.toolKeys.translit == 78 && c.hotkeyFailures == [.translit], "\(c.hotkeyFailures)")
+    refused = []; c.resumeHotkeys()
 
     // reset
     for i in SettingsStore.items { c.toggle(i.path) }
@@ -219,8 +226,9 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
 
     // M7.3: відновлення стандартних гарячих клавіш чіпає лише їхню сторінку
     do {
-        let ud = UserDefaults(suiteName: "ua.uaswitch.mac.selftest-m73-\(ProcessInfo.processInfo.processIdentifier)")!
-        defer { ud.removePersistentDomain(forName: "ua.uaswitch.mac.selftest-m73-\(ProcessInfo.processInfo.processIdentifier)") }
+        let suite73 = TestDefaults.suite("selftest-m73-\(ProcessInfo.processInfo.processIdentifier)")
+        let ud = UserDefaults(suiteName: suite73)!
+        defer { TestDefaults.remove(suite73) }
         var calls: [String] = []
         let m = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("m73", isDirectory: true))
         let c = SettingsController(monitor: m, store: SettingsStore(defaults: ud), applyHotkeys: { _ in calls.append("apply"); return [] }, unregisterHotkeys: { calls.append("off") })

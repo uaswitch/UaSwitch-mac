@@ -30,8 +30,14 @@ final class WordCheckPaneViewController: PaneViewController, NSTextFieldDelegate
 
     override func build() {
         fill(secondary(section.summary ?? ""))
-        sources = [monitor.layoutsForUITest.en, monitor.layoutsForUITest.ua].compactMap { $0 } + monitor.layoutsForUITest.otherCyrillic
-        for s in sources { layoutPopup.addItem(withTitle: Monitor.layoutName(s)) }
+        sources = env.wordCheckSources(monitor.layouts)
+        // Пункти — напряму в меню: `addItem(withTitle:)` видаляє однойменний, а «Російських» може бути кілька
+        for s in sources {
+            let name = Monitor.layoutName(s), twins = sources.filter { Monitor.layoutName($0) == name }.count > 1
+            let item = NSMenuItem(title: twins ? "\(name) — \(s.systemName)" : name, action: nil, keyEquivalent: "")
+            item.representedObject = s.id
+            layoutPopup.menu?.addItem(item)
+        }
         field.delegate = self
         field.isAutomaticTextCompletionEnabled = false
         field.setAccessibilityLabel("Слово")
@@ -63,22 +69,13 @@ final class WordCheckPaneViewController: PaneViewController, NSTextFieldDelegate
             l.isSelectable = false
             l.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         }
-        // Системна рамка — лише тло за текстом: висоту задає сам текст (вміст `NSBox` переноси рядків не враховує)
-        let box = NSBox()
-        box.titlePosition = .noTitle
         let list = NSStackView()
         list.orientation = .vertical; list.alignment = .leading; list.spacing = 8
         for l in [headline, changesLabel, reason, detailsLabel] { list.addArrangedSubview(l); l.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true }
-        let framed = NSView()
-        for v in [box, list] { v.translatesAutoresizingMaskIntoConstraints = false; framed.addSubview(v) }
-        NSLayoutConstraint.activate([
-            box.leadingAnchor.constraint(equalTo: framed.leadingAnchor), box.trailingAnchor.constraint(equalTo: framed.trailingAnchor),
-            box.topAnchor.constraint(equalTo: framed.topAnchor), box.bottomAnchor.constraint(equalTo: framed.bottomAnchor),
-            list.leadingAnchor.constraint(equalTo: framed.leadingAnchor, constant: 12), list.trailingAnchor.constraint(equalTo: framed.trailingAnchor, constant: -12),
-            list.topAnchor.constraint(equalTo: framed.topAnchor, constant: 12), list.bottomAnchor.constraint(equalTo: framed.bottomAnchor, constant: -12)])
+        let result = framed(list)
         resultArea.orientation = .vertical; resultArea.alignment = .leading; resultArea.spacing = 6
-        for v in [NSTextField(labelWithString: "Результат"), framed] { resultArea.addArrangedSubview(v) }
-        framed.widthAnchor.constraint(equalTo: resultArea.widthAnchor).isActive = true
+        for v in [NSTextField(labelWithString: "Результат"), result] { resultArea.addArrangedSubview(v) }
+        result.widthAnchor.constraint(equalTo: resultArea.widthAnchor).isActive = true
         resultArea.isHidden = true
         fill(resultArea)
 
@@ -90,11 +87,12 @@ final class WordCheckPaneViewController: PaneViewController, NSTextFieldDelegate
     }
 
     private func check() {
-        guard sources.indices.contains(layoutPopup.indexOfSelectedItem) else {
+        let chosen = layoutPopup.selectedItem?.representedObject as? String
+        guard let source = sources.first(where: { $0.id == chosen }) else {
             show(Explanation(input: field.stringValue, result: nil, headline: "Не вдалося перевірити", reason: "Потрібні ввімкнені українська та англійська розкладки."))
             return
         }
-        show(monitor.explain(field.stringValue, source: sources[layoutPopup.indexOfSelectedItem]))
+        show(monitor.explain(field.stringValue, source: source))
     }
 
     private func show(_ e: Explanation) {

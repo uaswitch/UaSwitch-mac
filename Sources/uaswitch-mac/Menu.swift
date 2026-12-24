@@ -32,7 +32,8 @@ final class Target: NSObject, NSMenuDelegate {
     private func isOwn(_ a: NSRunningApplication) -> Bool { a.processIdentifier == ProcessInfo.processInfo.processIdentifier }
     func noteActivated(_ a: NSRunningApplication?) { if let a, !isOwn(a), a.bundleIdentifier != nil { lastApp = a } }
     private func appName(_ id: String) -> String? {
-        NSWorkspace.shared.urlForApplication(withBundleIdentifier: id).map { FileManager.default.displayName(atPath: $0.path).replacingOccurrences(of: ".app", with: "") }
+        let app = AppInfo.system(id)
+        return app.installed ? app.name : nil
     }
     /// Відкрити вікно налаштувань (задає `attachSettingsWindow`).
     var openSettings: (() -> Void)?

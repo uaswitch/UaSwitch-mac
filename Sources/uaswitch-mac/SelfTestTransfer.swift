@@ -3,7 +3,7 @@ import Cocoa
 /// Дочірній процес перевірки переривання: `UASWITCH_CRASH_IMPORT` = крок, домен, тека даних, файл (по рядку). Лише тимчасові дані.
 func crashImportChild(_ spec: String, detector: Detector, layouts: Layouts) -> Never {
     let a = spec.components(separatedBy: "\n")
-    guard a.count == 4, a[1].hasPrefix("ua.uaswitch.mac.selftest-"), let ud = CrashingDefaults(suiteName: a[1]) else { exit(2) }
+    guard a.count == 4, TestDefaults.isTestSuite(a[1]), let ud = CrashingDefaults(suiteName: a[1]) else { exit(2) }
     let stage = a[0]
     let m = Monitor(detector: detector, layouts: layouts, dataDir: URL(fileURLWithPath: a[2], isDirectory: true))
     let store = SettingsStore(defaults: ud), c = SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
@@ -17,6 +17,11 @@ func crashImportChild(_ spec: String, detector: Detector, layouts: Layouts) -> N
             if stage == "\(writes)" { kill(getpid(), SIGKILL) }
             let done = FileStamp.write(text, to: url)
             writes += 1
+            if stage == "hold", writes == 1 { // імпорт завмер посередині, доки батьківський процес не дозволить
+                FileManager.default.createFile(atPath: a[3] + ".ready", contents: nil)
+                let limit = Date().addingTimeInterval(30)
+                while !FileManager.default.fileExists(atPath: a[3] + ".go"), Date() < limit { usleep(20_000) }
+            }
             if stage == "3", writes == 3 { kill(getpid(), SIGKILL) }
             return done
         }
@@ -37,7 +42,7 @@ private final class CrashingDefaults: UserDefaults {
 /// M7.7: імпорт і експорт на ізольованих теках і тестовому домені налаштувань.
 func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (String, Bool, String) -> Void) {
     func ok(_ name: String, _ v: Bool, _ detail: String = "") { check("M7.7: " + name, v, detail) }
-    let suite = "ua.uaswitch.mac.selftest-m77-\(ProcessInfo.processInfo.processIdentifier)"
+    let suite = TestDefaults.suite("selftest-m77-\(ProcessInfo.processInfo.processIdentifier)")
     var number = 0
     func fresh() -> (Monitor, SettingsController, SettingsStore) {
         number += 1
@@ -49,8 +54,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     }
     defer {
         for i in 1...max(number, 1) {
-            UserDefaults(suiteName: "\(suite).\(i)")?.removePersistentDomain(forName: "\(suite).\(i)")
-            try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).\(i).plist"))
+            TestDefaults.remove("\(suite).\(i)")
         }
     }
     func read(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "<немає>" }
@@ -147,8 +151,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
         let name = "\(suite).crash-\(stage)", dir = tmp.appendingPathComponent("crash-\(stage)", isDirectory: true)
         let ud = UserDefaults(suiteName: name)!; ud.removePersistentDomain(forName: name)
         defer {
-            ud.removePersistentDomain(forName: name)
-            try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(name).plist"))
+            TestDefaults.remove(name)
         }
         let m = Monitor(detector: detector, layouts: layouts, dataDir: dir), store = SettingsStore(defaults: ud)
         fill(m, SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {}))
@@ -178,15 +181,98 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
            "killed=\(killed) \(String(describing: result)) changed=\(changed) files=\(bytes() == before.0) settings=\(stored() == before.1)")
         ok("повторне відновлення після «\(stage)» нічого не робить", Transfer.recover(dir: dir, store: SettingsStore(defaults: ud)) == nil && bytes() == before.0)
     }
+    // аудит M7: два процеси одночасно — другий імпорт не починається, журнал першого не перезаписується
+    for end in ["finish", "kill"] {
+        let name = "\(suite).hold-\(end)", dir = tmp.appendingPathComponent("hold-\(end)", isDirectory: true)
+        let ud = UserDefaults(suiteName: name)!; ud.removePersistentDomain(forName: name)
+        defer {
+            TestDefaults.remove(name)
+        }
+        let m = Monitor(detector: detector, layouts: layouts, dataDir: dir), store = SettingsStore(defaults: ud)
+        let c = SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
+        fill(m, c)
+        func bytes() -> [Data?] { Transfer.listURLs(m).map { try? Data(contentsOf: $0) } }
+        func stored() -> NSDictionary { store.snapshot() as NSDictionary }
+        let before = (bytes(), stored())
+        let ready = URL(fileURLWithPath: file.path + ".ready"), go = URL(fileURLWithPath: file.path + ".go")
+        for u in [ready, go] { try? FileManager.default.removeItem(at: u) }
+        let child = Process()
+        child.executableURL = Bundle.main.executableURL
+        child.arguments = ["--selftest"]
+        child.environment = ProcessInfo.processInfo.environment.merging(["UASWITCH_CRASH_IMPORT": ["hold", name, dir.path, file.path].joined(separator: "\n")]) { _, new in new }
+        child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
+        do { try child.run() } catch { ok("два процеси (\(end)): процес запущено", false, "\(error)"); continue }
+        let limit = Date().addingTimeInterval(30)
+        while !FileManager.default.fileExists(atPath: ready.path), child.isRunning, Date() < limit { usleep(20_000) }
+        let journal = dir.appendingPathComponent(Transfer.journalName)
+        let held = try? Data(contentsOf: journal), during = bytes()
+        let other = parse("@@@ force.txt\nчужий\n", m)!
+        var message = ""
+        do { _ = try Transfer.apply(other, to: c) } catch { message = (error as? Transfer.Failure)?.text ?? "\(error)" }
+        ok("два процеси (\(end)): другий імпорт відхилено, журнал і списки першого не змінені",
+           held != nil && message.contains("уже виконується") && (try? Data(contentsOf: journal)) == held && bytes() == during,
+           "held=\(held != nil) «\(message)»")
+        ok("два процеси (\(end)): відновлення чекає, поки перший живий", Transfer.recover(dir: dir, store: SettingsStore(defaults: ud)) == nil && (try? Data(contentsOf: journal)) == held)
+        if end == "finish" {
+            FileManager.default.createFile(atPath: go.path, contents: nil)
+            child.waitUntilExit()
+            ok("два процеси: перший завершив свій імпорт повністю", child.terminationReason == .exit && child.terminationStatus == 0 && read(m.force.url) == read(seed.force.url) && !FileManager.default.fileExists(atPath: journal.path), "\(child.terminationStatus) «\(read(m.force.url))»")
+            ok("два процеси: після нього другий імпорт проходить", (try? Transfer.apply(other, to: c)) != nil && m.force.all == ["чужий"])
+        } else {
+            kill(child.processIdentifier, SIGKILL); child.waitUntilExit()
+            var restored = false; if case .restored = Transfer.recover(dir: dir, store: SettingsStore(defaults: ud)) { restored = true }
+            ok("два процеси: перший убитий — блокування знято, його стан відновлено байт у байт", restored && bytes() == before.0 && stored() == before.1, "restored=\(restored)")
+        }
+    }
+
+    // аудит M7: журнал перевіряється повністю ще до першої зміни
+    let (k, _, ks) = fresh(); k.exceptions.setAll(["лишити"]); k.force.setAll(["теж"])
+    let kdir = k.exceptions.url.deletingLastPathComponent(), kjournal = kdir.appendingPathComponent(Transfer.journalName)
+    let sound: [String: Any] = ["files": ["exceptions.txt": Data("з журналу\n".utf8)], "absent": ["force.txt"], "settings": ["FixG": false], "backup": "backup-x.uaswitch"]
+    func put(_ record: [String: Any]) { try? PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0).write(to: kjournal) }
+    let damages: [(String, String, Any?)] = [
+        ("немає absent", "absent", nil), ("absent — не масив", "absent", "force.txt"), ("в absent чужий файл", "absent", ["../force.txt"]),
+        ("немає files", "files", nil), ("у files не дані", "files", ["exceptions.txt": "текст"]), ("у files чужий файл", "files", ["junk.txt": Data()]),
+        ("файл і в files, і в absent", "absent", ["exceptions.txt"]), ("немає settings", "settings", nil), ("backup — не рядок", "backup", 5),
+    ]
+    let untouched = files(k)
+    for (label, key, value) in damages {
+        var record = sound; record[key] = value
+        put(record)
+        var refused = false; if case .failed = Transfer.recover(dir: kdir, store: ks) { refused = true }
+        ok("пошкоджена структура журналу (\(label)): нічого не змінено, журнал відкладено",
+           refused && files(k) == untouched && ks.snapshot().isEmpty && !FileManager.default.fileExists(atPath: kjournal.path), "refused=\(refused) \(files(k) == untouched)")
+    }
+    // контроль: цілий журнал відновлює; два відновлення поспіль не перезаписують відкладене
+    let aside0 = kdir.appendingPathComponent("backups")
+    put(sound)
+    var sane = false; if case .restored = Transfer.recover(dir: kdir, store: ks) { sane = true }
+    ok("цілий журнал відновлюється", sane && read(k.exceptions.url) == "з журналу\n" && !FileManager.default.fileExists(atPath: k.force.url.path))
+    k.exceptions.setAll(["пізніше"]); put(sound); _ = Transfer.recover(dir: kdir, store: ks)
+    let kept2 = ((try? FileManager.default.contentsOfDirectory(atPath: aside0.path)) ?? []).filter { $0.hasPrefix("interrupted-") && $0.hasSuffix("exceptions.txt") }
+    ok("два відновлення поспіль: обидва перервані стани збережено", kept2.count == 2 && Set(kept2.map { read(aside0.appendingPathComponent($0)) }).count == 2, "\(kept2)")
+
+    // аудит M7: той самий список програм в іншому порядку — не зміна
+    let (o, _, _) = fresh(); o.excluded = ExcludedApps(["com.example.a", "com.example.b"])
+    let reordered = Transfer.preview(parse("@@@ settings.ini\nMacExcludedApps=com.example.b,com.example.a\n", o)!, o)
+    ok("інший порядок програм-винятків не дає порожнього блоку й попередження", reordered.isEmpty && reordered.listWarnings.isEmpty, "\(reordered.lists)")
+
     // журнал, який тримає живий процес, не чіпається; пошкоджений — повідомляється
     let (j, _, js) = fresh(); j.exceptions.setAll(["лишити"])
     let jdir = j.exceptions.url.deletingLastPathComponent(), journal = jdir.appendingPathComponent(Transfer.journalName)
     try? Data("не plist".utf8).write(to: journal)
-    var held = Transfer.JournalLock(journal)
+    var held = try? Transfer.ImportLock(jdir)
     ok("імпорт іншого процесу триває — відновлення чекає", held != nil && Transfer.recover(dir: jdir, store: js) == nil)
     held = nil
     var reported = false; if case .failed = Transfer.recover(dir: jdir, store: js) { reported = true }
-    ok("пошкоджений журнал: повідомлення, дані не чіпаються", reported && j.exceptions.all == ["лишити"] && FileManager.default.fileExists(atPath: journal.path))
+    let aside = (try? FileManager.default.contentsOfDirectory(atPath: jdir.appendingPathComponent("backups").path))?.filter { $0.hasPrefix("broken-") } ?? []
+    ok("пошкоджений журнал: повідомлення, дані не чіпаються, журнал відкладено в backups", reported && j.exceptions.all == ["лишити"] && !FileManager.default.fileExists(atPath: journal.path) && aside.count == 1, "\(aside)")
+    try? Data("не plist".utf8).write(to: journal)
+    let jc = SettingsController(monitor: j, store: js, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
+    var firstRefused = false
+    do { _ = try Transfer.apply(parse("@@@ force.txt\nперше\n", j)!, to: jc) } catch { firstRefused = true }
+    let second = (try? Transfer.apply(parse("@@@ force.txt\nдруге\n", j)!, to: jc)) != nil
+    ok("пошкоджений журнал не блокує імпорт назавжди: перша спроба повідомляє, друга проходить", firstRefused && second && j.force.all == ["друге"])
 
     // попередження в перегляді
     let (v, vc, _) = fresh(); fill(v, vc)

@@ -17,7 +17,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     }
     let clipboard = NSPasteboard.general.changeCount
     let real = NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:])
-    let suite = "ua.uaswitch.mac.uitest-\(ProcessInfo.processInfo.processIdentifier)"
+    let suite = TestDefaults.suite("uitest-\(ProcessInfo.processInfo.processIdentifier)")
     let ud = UserDefaults(suiteName: suite)!
     ud.removePersistentDomain(forName: suite)
 
@@ -36,6 +36,9 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     env.screens = { screens ?? NSScreen.screens.map { $0.visibleFrame } }
     var revealed: [URL] = []
     env.revealFile = { revealed.append($0) }
+    var injectedSources: [Layouts.Source]? // nil — справжні ввімкнені розкладки
+    let systemSources = env.wordCheckSources
+    env.wordCheckSources = { injectedSources ?? systemSources($0) }
     env.chooseApps = { w, done in if let picked { done(picked) } else { SettingsEnvironment.systemChooseApps(w, done) } }
     let t = Target(controller)
     let menu = buildMenu(t)
@@ -168,6 +171,71 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     }
     check("бічна панель: назви не обрізані", cut.isEmpty, "\(cut)")
 
+    // M7.8: клавіатура й доступність. Структуру кільця фокуса перевіряємо незалежно від системної «Навігації клавіатурою»:
+    // її не вмикаємо, тож самі кнопки та перемикачі фокус отримують лише з нею.
+    func interactive(_ v: NSView) -> [NSView] {
+        if v.isHidden { return [] }
+        if v is NSTableView || v is NSButton || v is NSSwitch { return [v] }
+        if let f = v as? NSTextField { return f.isEditable ? [f] : [] }
+        if v is NSScroller || v is NSTableHeaderView { return [] }
+        return v.subviews.flatMap(interactive)
+    }
+    var unreachable: [String] = [], unnamed: [String] = []
+    for section in SettingsSection.allCases {
+        settings.sidebar.select(section); pump(0.3); window.layoutIfNeeded()
+        guard let pane = settings.pane else { continue }
+        var chain: Set<ObjectIdentifier> = [], v: NSView? = settings.sidebar.outline
+        while let current = v, chain.insert(ObjectIdentifier(current)).inserted { v = current.nextKeyView }
+        for c in interactive(pane.view) {
+            let name = [c.accessibilityLabel(), (c as? NSButton)?.title].compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            if !chain.contains(ObjectIdentifier(c)) { unreachable.append("\(section): \(type(of: c)) \(name)") }
+            if name.isEmpty { unnamed.append("\(section): \(type(of: c))") }
+        }
+    }
+    check("усі елементи всіх сторінок — у кільці фокуса (Tab)", unreachable.isEmpty, "\(unreachable.count): \(unreachable.prefix(8))")
+    check("усі елементи мають назву для VoiceOver", unnamed.isEmpty, "\(unnamed)")
+
+    /// Справжній перехід Tab від бічної панелі: які елементи отримали фокус (поле з редактором — це саме поле).
+    func tabbed(_ start: NSView, _ w: NSWindow) -> [NSView] {
+        w.makeFirstResponder(start)
+        var visited: [NSView] = []
+        for _ in 0..<40 {
+            // справжнє натискання Tab: `selectNextKeyView` з редактора поля нічого не робить
+            w.sendEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                         context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48)!)
+            var r = w.firstResponder as? NSView
+            if let editor = r as? NSTextView, editor.isFieldEditor { r = editor.delegate as? NSView }
+            if let r { visited.append(r) }
+        }
+        return visited
+    }
+    var missed: [String] = []
+    for section in [SettingsSection.exclusions, .appLayouts, .exceptions, .force, .autoReplace, .wordCheck] {
+        settings.sidebar.select(section); pump(0.3); window.layoutIfNeeded()
+        let visited = tabbed(settings.sidebar.outline, window)
+        for c in interactive(settings.pane!.view) where c is NSTableView || c is NSTextField {
+            if !visited.contains(where: { $0 === c }) { missed.append("\(section): \(type(of: c))") }
+        }
+        if !visited.contains(where: { $0 === settings.sidebar.outline }) { missed.append("\(section): не повертається в бічну панель") }
+    }
+    check("Tab із бічної панелі доходить до полів і таблиць сторінки й повертається", missed.isEmpty, "\(missed)")
+    settings.sidebar.select(.autoReplace); pump(0.2)
+    (settings.pane as! WordsPaneViewController).addButton.performClick(nil); pump(0.8)
+    if let sheet = window.attachedSheet, let e = (settings.pane as! WordsPaneViewController).editor {
+        let visited = tabbed(e.keyField, sheet)
+        check("аркуш редактора: Tab переходить від скорочення до тексту заміни", visited.contains { $0 === e.textView })
+        e.cancelButton.performClick(nil); pump(0.6)
+    } else { check("аркуш редактора відкрився", false) }
+    window.makeFirstResponder(settings.sidebar.outline)
+
+    /// Видимі повідомлення зі значком і чи немає де-небудь суцільного червоного тексту.
+    func notices(_ v: NSView) -> [NoticeView] { v.isHidden ? [] : ((v as? NoticeView).map { [$0] } ?? v.subviews.flatMap(notices)) }
+    func redTexts(_ v: NSView) -> [String] { ((v as? NSTextField).map { $0.textColor == .systemRed ? [$0.stringValue] : [] } ?? []) + v.subviews.flatMap(redTexts) }
+    func errorStyle(_ v: NSView) -> Bool {
+        let shown = notices(v)
+        return !shown.isEmpty && redTexts(v).isEmpty && shown.allSatisfy { $0.icon.image != nil && $0.icon.contentTintColor == .systemRed && $0.label.textColor == .labelColor }
+    }
+
     // M7.4: програми-винятки та розкладки програм
     func list(_ section: SettingsSection) -> ListPaneViewController { settings.sidebar.select(section); pump(0.2); return settings.pane as! ListPaneViewController }
     func ids(_ p: ListPaneViewController) -> [String] { p.rows.map { $0.app.id } }
@@ -224,7 +292,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     try? FileManager.default.createDirectory(at: fake, withIntermediateDirectories: true)
     picked = [URL(fileURLWithPath: "/System/Applications/TextEdit.app"), fake]
     addMenu = p.makeAddMenu(); addMenu.performActionForItem(at: addMenu.items.count - 1); pump(0.3)
-    check("вибраний .app додається за bundle ID; без ідентифікатора — повідомлення", monitor.excluded.contains(textEdit) && p.rows.count == count + 1 && p.message.stringValue.contains("NoID"), p.message.stringValue)
+    check("вибраний .app додається за bundle ID; без ідентифікатора — повідомлення", monitor.excluded.contains(textEdit) && p.rows.count == count + 1 && p.message.stringValue.contains("NoID") && errorStyle(p.view), p.message.stringValue)
     picked = nil
     p.add([missing]); pump(0.1)
     let gone = p.rows.first { $0.app.id == missing }
@@ -427,7 +495,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     }
 
     // слово, додане скасуванням виправлення (справжній шлях Backspace, друк — лише фіксується)
-    if let en = monitor.layoutsForUITest.en {
+    if let en = monitor.layouts.en {
         monitor.exceptions.setAll([])
         let p = words(.exceptions)
         let gate = monitor.ownUIActive, front = monitor.frontBundleID, early = monitor.earlySwitch
@@ -488,7 +556,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     check("поки редактор відкритий, введене в ньому не змінюється", ar.editor?.textView?.string == multi)
     fill(ar, ".зп", "мій текст")
     check("конфлікт: пояснення з поточним значенням, файл не затерто", error(ar).contains("змінили поза вікном") && error(ar).contains("зовнішній текст") && file(monitor.replacements.url).contains("зовнішній текст") && ar.editor?.textView?.string == "мій текст", error(ar))
-    check("конфлікт: повідомлення не обрізане", ar.editor.map { e in e.view.layoutSubtreeIfNeeded(); return e.errorLabel.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: e.errorLabel.bounds.width, height: 1000)).height <= e.errorLabel.bounds.height + 0.5 } == true)
+    check("конфлікт: повідомлення не обрізане", ar.editor.map { e in e.view.layoutSubtreeIfNeeded(); return e.errorLabel.label.cell!.cellSize(forBounds: NSRect(x: 0, y: 0, width: e.errorLabel.label.bounds.width, height: 1000)).height <= e.errorLabel.label.bounds.height + 0.5 } == true)
     still("конфлікт")
     fill(ar, ".зп", save: false)
     check("конфлікт → «Скасувати»: лишається зовнішній текст", ar.rows.map { $0.text } == ["зовнішній текст"])
@@ -531,8 +599,19 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     check("видалення скорочення", answer("Видалити") && monitor.replacements.count == 0 && ar.rows.isEmpty && !ar.emptyLabel.isHidden)
     still("кінець")
     check("списки, редактор і підтвердження не змінюють геометрію вікна", moved.isEmpty, "\(moved)")
-    let messages: [NSTextField] = [words(.autoReplace).message, words(.exceptions).message]
-    check("повідомлення про помилки — системний червоний", messages.allSatisfy { $0.textColor == .systemRed })
+    do {
+        let w = words(.autoReplace); open(w); fill(w, "а б", "текст")
+        check("помилка в редакторі: червона іконка й текст labelColor", w.editor.map { errorStyle($0.view) } == true)
+        if let e = w.editor, let text = e.textView {
+            e.view.window?.makeFirstResponder(text); text.insertText("!", replacementRange: text.selectedRange()); pump(0.1)
+            check("помилка в редакторі зникає, коли пишуть у тексті заміни", e.errorLabel.isHidden)
+        } else { check("редактор із текстом заміни відкрився", false) }
+        w.editor?.cancelButton.performClick(nil); pump(0.5)
+        w.message.stringValue = WordsPaneViewController.saveFailed
+        check("помилка під списком: червона іконка й текст labelColor", errorStyle(w.view))
+        w.message.stringValue = ""
+        check("порожнє повідомлення сховане", w.message.isHidden && notices(w.view).isEmpty)
+    }
     check("таблиці списків без чергування фону, як у списках програм", [SettingsSection.exceptions, .force, .autoReplace].allSatisfy { !words($0).table.usesAlternatingRowBackgroundColors })
     revealed = []
 
@@ -592,6 +671,16 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     enter("ghbdsn", "Англійська"); settings.sidebar.select(.general); pump(0.2); w = checker()
     check("після переходу в інший розділ поле порожнє", w.field.stringValue.isEmpty && !w.resultShown)
     check("введені слова не збережені в налаштуваннях", !(ud.dictionaryRepresentation().description.contains("ghbdsn")))
+    // дві російські мають однакову назву: вибір має лишитися за тією розкладкою, яку вибрали (вмикати їх у системі не треба)
+    let cyrillic = ["com.apple.keylayout.Russian", "com.apple.keylayout.RussianWin", "com.apple.keylayout.Byelorussian"].compactMap(Layouts.installed)
+    if cyrillic.count == 3, let en = layouts.en, let ua = layouts.ua {
+        injectedSources = [en, ua] + cyrillic
+        settings.sidebar.select(.general); pump(0.2); w = checker()
+        check("«Перевірка слова»: дві російські й білоруська — п'ять пунктів із різними назвами", w.layoutPopup.numberOfItems == 5 && Set(w.layoutPopup.itemTitles).count == 5, "\(w.layoutPopup.itemTitles)")
+        w.layoutPopup.select(w.layoutPopup.lastItem); w.field.stringValue = "ўсё"; w.checkButton.performClick(nil); pump(0.2)
+        check("вибрана білоруська перевіряє слово саме за нею", w.explanation != nil && w.explanation?.reason.contains("немає символу") == false, w.explanation?.reason ?? "—")
+        injectedSources = nil; settings.sidebar.select(.general); pump(0.2); w = checker()
+    } else { check("«Перевірка слова»: немає системних RU/BE розкладок для перевірки", false) }
 
     // M7.7: імпорт і експорт (тимчасова тека даних, тестовий домен)
     let transferDir = dataDir.appendingPathComponent("transfer", isDirectory: true)
@@ -628,10 +717,15 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     importSource = exportTarget; click("import"); click("apply")
     check("імпорт застосовано: списки з файлу, резервна копія створена", !d.previewShown && !d.statusIsError && monitor.exceptions.all == ["ghbd"] && lists() == exported && d.statusLabel.stringValue.contains("backup-"), d.statusLabel.stringValue)
     bad77 += layoutProblems()
+    monitor.exceptions.setAll(["інакше"]); busy = monitor.toolKeys.translit
+    importSource = exportTarget; click("import"); click("apply")
+    check("імпорт із недоступною гарячою клавішею: про це сказано в повідомленні", d.status.kind == .warning && d.statusLabel.stringValue.contains("⌃⌥\(monitor.toolKeys.label(.translit))") && d.statusLabel.stringValue.contains("backup-"), d.statusLabel.stringValue)
+    bad77 += layoutProblems()
+    busy = nil; controller.resumeHotkeys()
     importSource = transferDir.appendingPathComponent("broken.uaswitch")
     try? "не експорт".write(to: importSource!, atomically: true, encoding: .utf8)
     click("import")
-    check("пошкоджений файл: помилка з поясненням, перегляду немає", !d.previewShown && d.statusIsError && d.statusLabel.stringValue.contains("не файл експорту"), d.statusLabel.stringValue)
+    check("пошкоджений файл: помилка з поясненням, перегляду немає", !d.previewShown && d.statusIsError && errorStyle(d.view) && d.statusLabel.stringValue.contains("не файл експорту"), d.statusLabel.stringValue)
     bad77 += layoutProblems()
     controller.set(\.fixG, false); asked = []; resetAnswer = false; click("reset")
     check("скасоване скидання нічого не змінює; у запитанні сказано про словники", !monitor.fixG && asked.count == 1 && asked[0].contains("залишаться"))
@@ -668,7 +762,14 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     press(40) // K
     check("нова клавіша збережена й зареєстрована", monitor.toolKeys.translit == 75 && ud.object(forKey: "TranslitKey") as? Int == 75 && button("HotkeyTranslit").title == "⌃⌥K" && settings.pane?.recording == nil && applied > on)
     button("HotkeyTranslit").performClick(nil); press(1, [.control, .option]) // ⌃⌥S — зайнята «Сумою прописом»
-    check("зайнята іншою дією: попередня лишається, є пояснення", monitor.toolKeys.translit == 75 && message("HotkeyTranslit").contains("уже призначено"), message("HotkeyTranslit"))
+    check("зайнята іншою дією: попередня лишається, є пояснення", monitor.toolKeys.translit == 75 && message("HotkeyTranslit").contains("уже призначено") && errorStyle(settings.pane!.view), message("HotkeyTranslit"))
+    // спожита клавіша не йде далі: «і» (клавіша S на українській) інакше набрала б у бічній панелі «Імпорт і експорт»
+    window.makeFirstResponder(settings.sidebar.outline)
+    button("HotkeyTranslit").performClick(nil)
+    NSApp.postEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                     context: nil, characters: "і", charactersIgnoringModifiers: "і", isARepeat: false, keyCode: 1)!, atStart: false); pump(0.4)
+    check("записана клавіша не потрапляє в бічну панель", settings.pane?.section == .hotkeys && settings.pane?.recording == nil, "\(String(describing: settings.pane?.section))")
+    settings.sidebar.select(.hotkeys); pump(0.2)
     busy = 74 // J
     button("HotkeyTranslit").performClick(nil); press(38)
     check("зайнята системою: попередня лишається, є пояснення", monitor.toolKeys.translit == 75 && message("HotkeyTranslit").contains("займає система"), message("HotkeyTranslit"))
@@ -698,7 +799,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
 
     // власні поля захищені
     check("власне вікно активне — Monitor вважає це виключенням", monitor.ownUIActive() && monitor.isExcludedNow() && !monitor.isExcludedAppNow())
-    if let en = monitor.layoutsForUITest.en {
+    if let en = monitor.layouts.en {
         var typed = 0, manual = 0
         monitor.dryRun = { _, _ in typed += 1 }; monitor.hidIdle = { 1 }; monitor.currentSource = { en }; monitor.selectSource = { _ in }; monitor.earlySwitch = false
         monitor.onManualSelection = { manual += 1 }
@@ -820,13 +921,15 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     if let item { perform(item) }
     pump(0.8)
 
+    recoveryChecks(dataDir: dataDir, shots: shots, check: check, pump: { pump($0) })
+
     // знімки лише цього вікна (потрібен дозвіл «Запис екрана» для програми, що запустила тест)
     if let shots {
         let dir = URL(fileURLWithPath: shots, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for (theme, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
             NSApp.appearance = NSAppearance(named: theme)
-            for (section, file, bottom, data) in [(SettingsSection.exclusions, "exclusions", false, true), (.appLayouts, "layouts", false, true), (.exclusions, "exclusions-empty", false, false), (.appLayouts, "layouts-empty", false, false)] {
+            for (section, file, bottom, data) in [(SettingsSection.general, "general", false, true), (.correction, "correction", false, true), (.correction, "correction-bottom", true, true), (.hotkeys, "hotkeys", false, true), (.exclusions, "exclusions", false, true), (.appLayouts, "layouts", false, true), (.exclusions, "exclusions-empty", false, false), (.appLayouts, "layouts-empty", false, false)] {
                 // тестові дані в ізольованому домені
                 for id in monitor.excluded.list { controller.setExcluded(id, false) }
                 for key in monitor.appLanguages.map.keys { controller.setAppLanguage(key, nil) }
@@ -847,6 +950,16 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 try? p.run(); while p.isRunning { pump(0.05) }
                 check("знімок \(file)-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
             }
+            settings.sidebar.select(.hotkeys); pump(0.3)
+            NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); pump(0.6) // інакше втрата фокуса припинила б запис
+            settings.pane!.buttons["HotkeyTranslit"]!.performClick(nil); pump(0.2)
+            NSApp.postEvent(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                             context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 1)!, atStart: false); pump(0.5) // S — зайнята
+            window.makeFirstResponder(settings.sidebar.outline); pump(1.0)
+            let hotkeyShot = dir.appendingPathComponent("error-hotkey-\(name).png").path
+            let shoot = Process(); shoot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); shoot.arguments = ["-x", "-o", "-l\(window.windowNumber)", hotkeyShot]
+            try? shoot.run(); while shoot.isRunning { pump(0.05) }
+            check("знімок error-hotkey-\(name)", errorStyle(settings.pane!.view) && FileManager.default.fileExists(atPath: hotkeyShot))
             // M7.5: списки слів, автозаміна та її редактор
             monitor.exceptions.setAll(["ghbdsn", "гта", "тестслово", "фрілансер"])
             monitor.force.setAll(["gta", "iphone", "macos"])
@@ -875,6 +988,28 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                     try? FileManager.default.removeItem(at: monitor.replacements.url); pump(1.4)
                 }
             }
+            settings.sidebar.select(.exclusions); pump(0.3)
+            (settings.pane as! ListPaneViewController).message.stringValue = "Без ідентифікатора, не додано: NoID"
+            NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline)
+            capture(window, "error-apps")
+            // аудит M7: пункти однойменних розкладок і статус імпорту з недоступною клавішею
+            let twins = ["com.apple.keylayout.Russian", "com.apple.keylayout.RussianWin"].compactMap(Layouts.installed)
+            if twins.count == 2, let en = monitor.layouts.en, let ua = monitor.layouts.ua {
+                injectedSources = [en, ua] + twins
+                settings.sidebar.select(.general); pump(0.2); settings.sidebar.select(.wordCheck); pump(0.3)
+                (settings.pane as? WordCheckPaneViewController)?.layoutPopup.selectItem(at: 3)
+                NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+                capture(window, "wordcheck-twins")
+                injectedSources = nil
+            }
+            settings.sidebar.select(.general); pump(0.2); settings.sidebar.select(.data); pump(0.3)
+            busy = monitor.toolKeys.translit; importSource = exportTarget
+            if let pane = settings.pane as? DataPaneViewController {
+                pane.buttons["import"]?.performClick(nil); pump(0.2); pane.buttons["apply"]?.performClick(nil); pump(0.2)
+            }
+            NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil)
+            capture(window, "data-imported-busy")
+            busy = nil; controller.resumeHotkeys()
             monitor.exceptions.setAll(["ghbd"]); monitor.force.setAll(["gta"]); monitor.replacements.setAll([])
             settings.sidebar.select(.wordCheck); pump(0.2)
             let w = settings.pane as! WordCheckPaneViewController
@@ -907,11 +1042,108 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     window.performClose(nil); pump(0.5)
     check("загальний буфер обміну не змінювався", NSPasteboard.general.changeCount == clipboard)
     check("справжні налаштування не чіпались", NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:]) == real)
-    ud.removePersistentDomain(forName: suite)
-    try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist"))
+    TestDefaults.remove(suite)
     try? FileManager.default.removeItem(at: dataDir)
     print("UI-тест: \(total - fail)/\(total) пройдено")
     exit(fail == 0 ? 0 : 1)
+}
+
+/// Аргументи `--uitest-recovery <тека> <домен> [знімок] [light|dark]`. Лише тимчасова тека й тестовий домен: інакше процес
+/// завершується, щоб помилка в аргументах не привела до справжніх даних.
+struct RecoveryTest {
+    let dir: URL, suite: String, shot: String?, dark: Bool
+    init?(_ args: [String]) {
+        guard let i = args.firstIndex(of: "--uitest-recovery") else { return nil }
+        let a = Array(args.dropFirst(i + 1))
+        let temp = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path + "/"
+        guard a.count >= 2, URL(fileURLWithPath: a[0]).resolvingSymlinksInPath().path.hasPrefix(temp), TestDefaults.isTestSuite(a[1]) else {
+            print("--uitest-recovery: потрібні тимчасова тека й тестовий домен"); exit(2)
+        }
+        dir = URL(fileURLWithPath: a[0], isDirectory: true); suite = a[1]
+        shot = a.count > 2 && !a[2].isEmpty ? a[2] : nil
+        dark = a.count > 3 && a[3] == "dark"
+    }
+}
+
+/// Показує справжнє повідомлення запуску, друкує його тексти, знімає вікно й натискає кнопку.
+func runRecoveryUITest(_ test: RecoveryTest, _ recovery: Transfer.Recovery?) {
+    DispatchQueue.main.async {
+        guard let recovery else { print("ALERT none"); exit(0) }
+        NSApp.appearance = NSAppearance(named: test.dark ? .darkAqua : .aqua)
+        let timer = Timer(timeInterval: 1.5, repeats: false) { _ in
+            guard let window = NSApp.modalWindow, let content = window.contentView else { print("ALERT no-window"); exit(1) }
+            func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+            let texts = all(content).compactMap { ($0 as? NSTextField)?.stringValue }.filter { !$0.isEmpty }
+            let buttons = all(content).compactMap { $0 as? NSButton }.filter { !$0.isHidden && !$0.title.isEmpty }
+            print("ALERT \(texts.joined(separator: " | ")) || \(buttons.map { $0.title }.joined(separator: ","))")
+            if let shot = test.shot {
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(window.windowNumber)", shot]
+                try? p.run(); p.waitUntilExit()
+            }
+            guard let ok = buttons.first else { print("ALERT no-button"); exit(1) }
+            print("ACTIVE-IN-ALERT \(NSApp.isActive)")
+            ok.performClick(nil)
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        showRecovery(recovery, dir: test.dir)
+        _ = after(0.7) { print("ACTIVE-AFTER \(NSApp.isActive)"); print("CLOSED"); exit(0) }
+    }
+}
+
+/// M7.8: імпорт перервано (`SIGKILL`) чи журнал пошкоджено → окремий запуск UaSwitch тим самим порядком, що й звичайний.
+private func recoveryChecks(dataDir: URL, shots: String?, check: (String, Bool, String) -> Void, pump: (Double) -> Void) {
+    let pid = ProcessInfo.processInfo.processIdentifier
+    func run(_ args: [String], _ environment: [String: String] = [:]) -> (output: String, process: Process) {
+        let p = Process(), pipe = Pipe()
+        p.executableURL = Bundle.main.executableURL; p.arguments = args
+        p.environment = ProcessInfo.processInfo.environment.merging(environment) { _, new in new }
+        p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
+        do { try p.run() } catch { return ("не запустився: \(error)", p) }
+        let watchdog = DispatchWorkItem { p.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 40, execute: watchdog)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        p.waitUntilExit(); watchdog.cancel()
+        return (String(decoding: data, as: UTF8.self), p)
+    }
+    if let shots { try? FileManager.default.createDirectory(atPath: shots, withIntermediateDirectories: true) }
+    let themes = shots == nil ? ["light"] : ["light", "dark"]
+    for (kind, theme) in ["restored", "broken"].flatMap({ k in themes.map { (k, $0) } }) {
+        let suite = TestDefaults.suite("selftest-m78-\(pid)-\(kind)-\(theme)"), dir = dataDir.appendingPathComponent("recovery-\(kind)-\(theme)", isDirectory: true)
+        let ud = UserDefaults(suiteName: suite)!; ud.removePersistentDomain(forName: suite)
+        defer {
+            TestDefaults.remove(suite)
+        }
+        let store = SettingsStore(defaults: ud), m = Monitor(detector: detector, layouts: layouts, dataDir: dir)
+        let c = SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
+        m.exceptions.setAll(["ghbd"]); m.force.setAll(["gta"]); m.replacements.setAll([("спс", "дякую")]); c.set(\.fixCaps, false); store.flush()
+        func bytes() -> [Data?] { Transfer.listURLs(m).map { try? Data(contentsOf: $0) } }
+        let before = (bytes(), store.snapshot() as NSDictionary)
+        let journal = dir.appendingPathComponent(Transfer.journalName)
+        if kind == "restored" {
+            let file = dataDir.appendingPathComponent("recovery-\(theme).uaswitch")
+            try? "@@@ settings.ini\nFixG=false\n@@@ exceptions.txt\nнове\n@@@ autoreplace.txt\nбдл\tбудь ласка\n@@@ force.txt\nінше\n".write(to: file, atomically: true, encoding: .utf8)
+            let child = run(["--selftest"], ["UASWITCH_CRASH_IMPORT": ["2", suite, dir.path, file.path].joined(separator: "\n")])
+            check("\(kind) \(theme): імпорт справді перервано посередині", child.process.terminationReason == .uncaughtSignal && bytes() != before.0 && FileManager.default.fileExists(atPath: journal.path), "")
+        } else {
+            try? Data("не plist".utf8).write(to: journal)
+        }
+        let shot = shots.map { URL(fileURLWithPath: $0).appendingPathComponent("recovery-\(kind)-\(theme).png").path } ?? ""
+        let out = run(["--uitest-recovery", dir.path, suite, shot, theme]).output
+        let alert = out.split(separator: "\n").first { $0.hasPrefix("ALERT") }.map(String.init) ?? out
+        let copies = (try? FileManager.default.contentsOfDirectory(atPath: dir.appendingPathComponent("backups").path)) ?? []
+        let title = kind == "restored" ? "Імпорт було перервано" : "Не вдалося відновити дані після перерваного імпорту"
+        check("\(kind) \(theme): запуск показує повідомлення з назвою, текою копій і кнопкою, яка його закриває",
+              alert.contains(title) && alert.contains(Transfer.backupsFolder(dir)) && out.contains("CLOSED"), alert)
+        check("\(kind) \(theme): списки й налаштування такі, як перед імпортом; журналу в теці даних немає",
+              bytes() == before.0 && (store.snapshot() as NSDictionary) == before.1 && !FileManager.default.fileExists(atPath: journal.path),
+              "lists=\(bytes() == before.0) settings=\((store.snapshot() as NSDictionary) == before.1)")
+        if kind == "restored" { check("\(kind) \(theme): названа копія існує, перерваний стан відкладено", copies.contains { alert.contains($0) && $0.hasPrefix("backup-") } && copies.contains { $0.hasPrefix("interrupted-") }, "\(copies)") }
+        else { check("\(kind) \(theme): пошкоджений журнал збережено в backups", copies.contains { $0.hasPrefix("broken-") }, "\(copies)") }
+        check("\(kind) \(theme): після повідомлення UaSwitch не лишається активним (інакше виправлення мовчали б)", out.contains("ACTIVE-AFTER false"), out.split(separator: "\n").filter { $0.hasPrefix("ACTIVE") }.joined(separator: " "))
+        check("\(kind) \(theme): наступний запуск уже без повідомлення", run(["--uitest-recovery", dir.path, suite, "", theme]).output.contains("ALERT none"), "")
+        if !shot.isEmpty { check("\(kind) \(theme): знімок повідомлення", FileManager.default.fileExists(atPath: shot), shot) }
+        pump(0.1)
+    }
 }
 
 /// `--uitest-system`: те, що `--uitest` підміняє. Справжня реєстрація глобальних гарячих клавіш (натискання ⌃⌥+літера надсилаються
@@ -934,7 +1166,7 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
         return condition()
     }
     guard CGPreflightPostEventAccess(), !IsSecureEventInputEnabled() else { print("SKIP немає дозволу надсилати події або ввімкнено Secure Input"); exit(2) }
-    let suite = "ua.uaswitch.mac.uitest-\(ProcessInfo.processInfo.processIdentifier)"
+    let suite = TestDefaults.suite("uitest-\(ProcessInfo.processInfo.processIdentifier)")
     let ud = UserDefaults(suiteName: suite)!
     let real = NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:])
     let source = layouts.current()?.id, clipboard = NSPasteboard.general.changeCount
@@ -974,8 +1206,7 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
         center.unregisterAll()
         check("реєстрації знято", registered() == [nil, nil, nil, nil])
         check("справжні налаштування, розкладка й буфер не змінились", NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:]) == real && layouts.current()?.id == source && NSPasteboard.general.changeCount == clipboard)
-        ud.removePersistentDomain(forName: suite)
-        try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist"))
+        TestDefaults.remove(suite)
         try? FileManager.default.removeItem(at: dataDir)
         print("Системний UI-тест: \(total - fail)/\(total) пройдено")
         exit(fail == 0 ? 0 : 1)

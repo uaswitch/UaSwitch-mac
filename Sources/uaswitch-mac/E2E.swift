@@ -813,7 +813,7 @@ func runE2E(_ m: Monitor) {
         } // кінець секцій 1–18 (пропускаються в ізольованому запуску)
         // 19. Збережені налаштування (SettingsStore) справді керують поведінкою після «перезапуску»: save → новий Monitor → load.
         // Окремий домен UserDefaults: справжні налаштування не читаються й не змінюються. Старий Monitor ставимо на паузу, щоб його tap не діяв удруге.
-        let suite = "ua.uaswitch.mac.e2e-\(ProcessInfo.processInfo.processIdentifier)"
+        let suite = TestDefaults.suite("e2e-\(ProcessInfo.processInfo.processIdentifier)")
         let ud = UserDefaults(suiteName: suite)!
         ud.removePersistentDomain(forName: suite)
         let store = SettingsStore(defaults: ud)
@@ -900,7 +900,7 @@ func runE2E(_ m: Monitor) {
                 if let t = ptap { CGEvent.tapEnable(tap: t, enable: false) }
                 if let src = psrc { CFRunLoopRemoveSource(CFRunLoopGetMain(), src, .commonModes) }
                 e2eDiagOn = false
-                ud.removePersistentDomain(forName: suite)
+                TestDefaults.remove(suite); TestDefaults.remove(suite + ".blank")
                 try? FileManager.default.removeItem(at: e2eData)
                 if let o = orig { layouts.select(o) }
                 exit(0)
@@ -1563,8 +1563,7 @@ func runE2E(_ m: Monitor) {
             cur.doubleShift = true; cur.doubleCtrl = true; cur.earlySwitch = true; cur.autoMode = true
         }
         cur.paused = true; cur.resetAll()
-        ud.removePersistentDomain(forName: suite)
-        try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist"))
+        TestDefaults.remove(suite); TestDefaults.remove(suite + ".blank")
         cur.stop()
         print("tap бачив keyDown: \(m.seen)")
         print("статистика: авто=\(m.stats.auto) ручних=\(m.stats.manual) пропущено-secure=\(m.stats.skippedSecure)")

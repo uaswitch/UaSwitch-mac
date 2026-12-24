@@ -89,9 +89,13 @@ final class SettingsController {
         guard TextToolKeys.isValid(key), !TextTool.hotkeyTools.contains(where: { $0 != tool && monitor.toolKeys.key($0) == key }) else { return false }
         let old = monitor.toolKeys.key(tool), before = wantedHotkeys
         monitor.toolKeys.set(tool, key)
-        if wantedHotkeys != before, applyHotkeys(monitor).contains(tool) { // вимкнений інструмент чи пауза: реєструвати нічого
-            monitor.toolKeys.set(tool, old); _ = applyHotkeys(monitor)
-            return false
+        if wantedHotkeys != before { // вимкнений інструмент чи пауза: реєструвати нічого
+            let failed = applyHotkeys(monitor)
+            if failed.contains(tool) {
+                monitor.toolKeys.set(tool, old); hotkeyFailures = applyHotkeys(monitor)
+                return false
+            }
+            hotkeyFailures = failed
         }
         store.save(from: monitor); notify()
         return true
@@ -114,8 +118,8 @@ final class SettingsController {
     func settingsSnapshot() -> [String: Any] { store.snapshot() }
 
     /// Незавершений раніше імпорт (не вдалося повернути одразу): повернути стан і перечитати налаштування.
-    func recoverImport() -> Transfer.Recovery? {
-        let result = Transfer.recover(dir: monitor.exceptions.url.deletingLastPathComponent(), store: store)
+    func recoverImport(holding lock: Transfer.ImportLock? = nil) -> Transfer.Recovery? {
+        let result = Transfer.recover(dir: monitor.exceptions.url.deletingLastPathComponent(), store: store, holding: lock)
         if result != nil { updatingHotkeys { store.load(into: monitor); monitor.resetAll() }; notify() }
         return result
     }

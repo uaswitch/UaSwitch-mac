@@ -1,7 +1,7 @@
 import Cocoa
 import Carbon
 
-// uaswitch-mac — прототип. Режими: (без аргументів) меню-бар | --selftest | --e2e | --uitest [тека скриншотів] | --uitest-system | --status
+// uaswitch-mac — прототип. Режими: (без аргументів) меню-бар | --selftest | --e2e | --uitest [тека скриншотів] | --uitest-system | --uitest-recovery | --status
 let args = CommandLine.arguments.dropFirst()
 let detector = Detector(), layouts = Layouts()
 
@@ -27,12 +27,17 @@ app.setActivationPolicy(.accessory)
 // E2E працює з тимчасовою текою списків: справжні exceptions.txt / force.txt користувача не чіпаємо
 let e2eData = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-e2e-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
 let isTest = args.contains("--e2e") || args.contains("--uitest") || args.contains("--uitest-system")
+// `--uitest-recovery`: справжній порядок запуску на тимчасових даних, без слухача клавіатури, меню-бару й гарячих клавіш
+let recoveryTest = RecoveryTest(Array(args))
+let dataDir = recoveryTest?.dir ?? (isTest ? e2eData : WordList.defaultDir)
+let store = recoveryTest.map { SettingsStore(suiteName: $0.suite) } ?? SettingsStore()
 // Перерваний імпорт повертаємо до того, як прочитано списки й налаштування
-let recovery = isTest ? nil : Transfer.recover(dir: WordList.defaultDir, store: SettingsStore())
-let monitor = Monitor(detector: detector, layouts: layouts, dataDir: isTest ? e2eData : WordList.defaultDir)
+let recovery = isTest ? nil : Transfer.recover(dir: dataDir, store: store)
+let monitor = Monitor(detector: detector, layouts: layouts, dataDir: dataDir)
 monitor.verbose = true
 // Налаштування зберігаються між запусками (UserDefaults); E2E працює зі стандартними значеннями й справжніх налаштувань не чіпає
-let settings = SettingsController(monitor: monitor)
+let settings = recoveryTest == nil ? SettingsController(monitor: monitor, store: store)
+    : SettingsController(monitor: monitor, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
 if !isTest { settings.load() }
 
 if args.contains("--e2e") {
@@ -41,19 +46,21 @@ if args.contains("--e2e") {
     runSystemUITest(monitor, dataDir: e2eData)
 } else if let i = args.firstIndex(of: "--uitest") {
     runUITest(monitor, dataDir: e2eData, shots: args.indices.contains(i + 1) ? args[i + 1] : nil)
+} else if let recoveryTest {
+    runRecoveryUITest(recoveryTest, recovery)
 } else {
     runMenuBar(settings)
-    if let recovery { DispatchQueue.main.async { showRecovery(recovery) } }
+    if let recovery { DispatchQueue.main.async { showRecovery(recovery, dir: dataDir) } }
 }
 app.run()
 
 /// Людина має знати, що імпорт не відбувся.
-func showRecovery(_ r: Transfer.Recovery) {
+func showRecovery(_ r: Transfer.Recovery, dir: URL) {
     let alert = NSAlert()
     switch r {
     case .restored(let backup):
         alert.messageText = "Імпорт було перервано"
-        alert.informativeText = "UaSwitch повернув списки й налаштування, які були перед імпортом. Копія — backups/\(backup)."
+        alert.informativeText = "UaSwitch повернув списки й налаштування, які були перед імпортом. Копія цього стану — \(backup) у теці \(Transfer.backupsFolder(dir))."
     case .failed(let why):
         alert.alertStyle = .critical
         alert.messageText = "Не вдалося відновити дані після перерваного імпорту"
@@ -62,6 +69,7 @@ func showRecovery(_ r: Transfer.Recovery) {
     log("\(alert.messageText). \(alert.informativeText)")
     NSApp.activate(ignoringOtherApps: true)
     alert.runModal()
+    NSApp.hide(nil) // вікон немає, а активна UaSwitch вважала б чужий набір власним і нічого не виправляла б
 }
 
 // MARK: меню-бар (мінімум: індикатор UA/EN, пауза, авто, вихід)

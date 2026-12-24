@@ -29,13 +29,13 @@ enum EntryRules {
 
 /// Аркуш додавання й редагування: слово або «скорочення + багаторядковий текст». Не закривається, доки не вдалося зберегти,
 /// тож введене не губиться.
-final class EntryEditorController: NSViewController, NSTextFieldDelegate {
+final class EntryEditorController: NSViewController, NSTextFieldDelegate, NSTextViewDelegate {
     static let macros: [(title: String, code: String)] = [("Дата — {дата}", "{дата}"), ("Час — {час}", "{час}"), ("Буфер обміну — {буфер}", "{буфер}")]
 
     let keyField = NSTextField()
     let textView: NSTextView?
     let macroButton = NSPopUpButton(frame: .zero, pullsDown: true)
-    let errorLabel = NSTextField(wrappingLabelWithString: "")
+    let errorLabel = NoticeView(small: true)
     private(set) var saveButton = NSButton()
     private(set) var cancelButton = NSButton()
     private let heading: String
@@ -63,8 +63,6 @@ final class EntryEditorController: NSViewController, NSTextFieldDelegate {
         keyField.setAccessibilityLabel(textView == nil ? "Слово" : "Скорочення")
         keyField.delegate = self
         keyField.isAutomaticTextCompletionEnabled = false
-        errorLabel.textColor = .systemRed; errorLabel.isSelectable = false
-        errorLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
 
         var rows: [NSView] = [title, NSTextField(labelWithString: textView == nil ? "Слово:" : "Скорочення:"), keyField]
         if let textView, let textScroll {
@@ -76,6 +74,7 @@ final class EntryEditorController: NSViewController, NSTextFieldDelegate {
             textView.isAutomaticQuoteSubstitutionEnabled = false; textView.isAutomaticDashSubstitutionEnabled = false
             textView.isAutomaticTextReplacementEnabled = false; textView.isAutomaticSpellingCorrectionEnabled = false
             textView.setAccessibilityLabel("Текст заміни")
+            textView.delegate = self
             textScroll.heightAnchor.constraint(equalToConstant: 150).isActive = true
 
             macroButton.addItem(withTitle: "Вставити змінну")
@@ -105,12 +104,12 @@ final class EntryEditorController: NSViewController, NSTextFieldDelegate {
             buttons.trailingAnchor.constraint(equalTo: stack.trailingAnchor), buttons.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -20)]
         for v in rows where v !== title && v !== macroButton { constraints.append(v.widthAnchor.constraint(equalTo: stack.widthAnchor)) }
         NSLayoutConstraint.activate(constraints)
-        errorLabel.isHidden = true
     }
 
     override func viewDidAppear() { super.viewDidAppear(); view.window?.makeFirstResponder(keyField) }
 
     func controlTextDidChange(_ n: Notification) { errorLabel.isHidden = true }
+    func textDidChange(_ n: Notification) { errorLabel.isHidden = true }
 
     @objc private func insertMacro() {
         guard let textView, let code = macroButton.selectedItem?.representedObject as? String else { return }
@@ -120,8 +119,7 @@ final class EntryEditorController: NSViewController, NSTextFieldDelegate {
 
     @objc private func saveClicked() {
         if let problem = save(keyField.stringValue, textView?.string ?? "") {
-            errorLabel.stringValue = problem; errorLabel.isHidden = false
-            NSAccessibility.post(element: errorLabel, notification: .valueChanged)
+            errorLabel.stringValue = problem
         } else { close() }
     }
     @objc private func cancelClicked() { close() }
@@ -146,7 +144,7 @@ final class WordsPaneViewController: PaneViewController, NSTableViewDataSource, 
     let addButton = NSButton(image: NSImage(named: NSImage.addTemplateName)!, target: nil, action: nil)
     let removeButton = NSButton(image: NSImage(named: NSImage.removeTemplateName)!, target: nil, action: nil)
     let emptyLabel = NSTextField(wrappingLabelWithString: "")
-    let message = NSTextField(wrappingLabelWithString: "")
+    let message = NoticeView(small: true)
     private(set) var editButton: ActionButton!
     private(set) var editor: EntryEditorController?
     private(set) var rows: [Row] = []
@@ -187,13 +185,9 @@ final class WordsPaneViewController: PaneViewController, NSTableViewDataSource, 
         table.setAccessibilityLabel(section.title)
         table.onDelete = { [weak self] in self?.removeSelected() }
 
-        for (button, label, action) in [(addButton, isAuto ? "Додати скорочення" : "Додати слово", #selector(addClicked)), (removeButton, "Видалити вибране", #selector(removeClicked))] {
-            button.bezelStyle = .smallSquare; button.target = self; button.action = action
-            button.setAccessibilityLabel(label); button.toolTip = label
-            button.widthAnchor.constraint(equalToConstant: 28).isActive = true; button.heightAnchor.constraint(equalToConstant: 24).isActive = true
-        }
-        let plusMinus = NSStackView(views: [addButton, removeButton])
-        plusMinus.spacing = -1
+        addButton.target = self; addButton.action = #selector(addClicked)
+        removeButton.target = self; removeButton.action = #selector(removeClicked)
+        let footer = plusMinus(addButton, isAuto ? "Додати скорочення" : "Додати слово", removeButton)
         editButton = ActionButton.make("Змінити…") { [weak self] in self?.editSelected() }
         buttons["edit"] = editButton
         let reveal = ActionButton.make("Показати файл") { [weak self] in self?.revealFile() }
@@ -201,11 +195,8 @@ final class WordsPaneViewController: PaneViewController, NSTableViewDataSource, 
 
         emptyLabel.textColor = .secondaryLabelColor; emptyLabel.alignment = .center; emptyLabel.isSelectable = false
         emptyLabel.identifier = NSUserInterfaceItemIdentifier("empty")
-        message.textColor = .systemRed; message.isSelectable = false
-        message.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        message.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        var views: [NSView] = [summary, search, scroll, plusMinus, editButton, reveal, message, emptyLabel]
+        var views: [NSView] = [summary, search, scroll, footer, editButton, reveal, message, emptyLabel]
         var toggleRow: (label: NSTextField, control: NSSwitch)?
         if isAuto {
             let label = NSTextField(labelWithString: "Замінювати скорочення")
@@ -221,10 +212,10 @@ final class WordsPaneViewController: PaneViewController, NSTableViewDataSource, 
             scroll.leadingAnchor.constraint(equalTo: summary.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: summary.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: message.topAnchor, constant: -6),
             message.leadingAnchor.constraint(equalTo: summary.leadingAnchor), message.trailingAnchor.constraint(equalTo: summary.trailingAnchor),
-            message.bottomAnchor.constraint(equalTo: plusMinus.topAnchor, constant: -4),
-            plusMinus.leadingAnchor.constraint(equalTo: summary.leadingAnchor), plusMinus.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -18),
-            editButton.leadingAnchor.constraint(equalTo: plusMinus.trailingAnchor, constant: 10), editButton.centerYAnchor.constraint(equalTo: plusMinus.centerYAnchor),
-            reveal.trailingAnchor.constraint(equalTo: summary.trailingAnchor), reveal.centerYAnchor.constraint(equalTo: plusMinus.centerYAnchor),
+            message.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -4),
+            footer.leadingAnchor.constraint(equalTo: summary.leadingAnchor), footer.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -18),
+            editButton.leadingAnchor.constraint(equalTo: footer.trailingAnchor, constant: 10), editButton.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
+            reveal.trailingAnchor.constraint(equalTo: summary.trailingAnchor), reveal.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
             emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor), emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
             emptyLabel.widthAnchor.constraint(equalTo: scroll.widthAnchor, constant: -40)]
         if let t = toggleRow {
@@ -314,6 +305,8 @@ final class WordsPaneViewController: PaneViewController, NSTableViewDataSource, 
         editor = e
         let sheet = NSWindow(contentViewController: e)
         sheet.styleMask = [.titled]
+        sheet.autorecalculatesKeyViewLoop = true
+        sheet.recalculateKeyViewLoop()
         window.beginSheet(sheet)
     }
 

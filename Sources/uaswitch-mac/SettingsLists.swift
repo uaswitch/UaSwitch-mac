@@ -68,7 +68,7 @@ final class ListPaneViewController: PaneViewController, NSTableViewDataSource, N
     let addButton = NSButton(image: NSImage(named: NSImage.addTemplateName)!, target: nil, action: nil)
     let removeButton = NSButton(image: NSImage(named: NSImage.removeTemplateName)!, target: nil, action: nil)
     let emptyLabel = NSTextField(wrappingLabelWithString: "")
-    let message = NSTextField(wrappingLabelWithString: "")
+    let message = NoticeView(small: true)
     private(set) var rows: [Row] = []
     private var isLayouts: Bool { section == .appLayouts }
 
@@ -93,19 +93,13 @@ final class ListPaneViewController: PaneViewController, NSTableViewDataSource, N
         table.setAccessibilityLabel(section.title)
         table.onDelete = { [weak self] in self?.removeSelected() }
 
-        for (button, label, action) in [(addButton, "Додати програму", #selector(addClicked)), (removeButton, "Видалити вибране", #selector(removeClicked))] {
-            button.bezelStyle = .smallSquare; button.target = self; button.action = action
-            button.setAccessibilityLabel(label); button.toolTip = label
-            button.widthAnchor.constraint(equalToConstant: 28).isActive = true; button.heightAnchor.constraint(equalToConstant: 24).isActive = true
-        }
-        let footer = NSStackView(views: [addButton, removeButton])
-        footer.spacing = -1
+        addButton.target = self; addButton.action = #selector(addClicked)
+        removeButton.target = self; removeButton.action = #selector(removeClicked)
+        let footer = plusMinus(addButton, "Додати програму", removeButton)
 
         emptyLabel.stringValue = (isLayouts ? "Правил немає: усі програми в автоматичному режимі" : "Список порожній") + "\nНатисніть «+», щоб додати програму."
         emptyLabel.textColor = .secondaryLabelColor; emptyLabel.alignment = .center; emptyLabel.isSelectable = false
         emptyLabel.identifier = NSUserInterfaceItemIdentifier("empty")
-        message.textColor = .secondaryLabelColor; message.isSelectable = false
-        message.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
 
         var views: [NSView] = [summary, scroll, footer, message, emptyLabel]
         var restore: ActionButton?
@@ -122,7 +116,7 @@ final class ListPaneViewController: PaneViewController, NSTableViewDataSource, N
             scroll.bottomAnchor.constraint(equalTo: footer.topAnchor, constant: -10),
             footer.leadingAnchor.constraint(equalTo: summary.leadingAnchor), footer.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -18),
             message.leadingAnchor.constraint(equalTo: footer.trailingAnchor, constant: 10), message.centerYAnchor.constraint(equalTo: footer.centerYAnchor),
-            message.trailingAnchor.constraint(lessThanOrEqualTo: restore?.leadingAnchor ?? summary.trailingAnchor, constant: -10),
+            message.trailingAnchor.constraint(equalTo: restore?.leadingAnchor ?? summary.trailingAnchor, constant: restore == nil ? 0 : -10),
             emptyLabel.centerXAnchor.constraint(equalTo: scroll.centerXAnchor), emptyLabel.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
             emptyLabel.widthAnchor.constraint(equalTo: scroll.widthAnchor, constant: -40)])
         if let restore {

@@ -178,12 +178,16 @@ enum Transfer {
             let now = m.toolKeys.key(tool)
             if let new = p.values.keys[tool], new != now { out.settings.append("\(titles[name] ?? name): ⌃⌥\(letter(now)) → ⌃⌥\(letter(new))") }
         }
-        if let e = p.values.excluded, e.joined != m.excluded.joined {
-            let old = Set(m.excluded.joined.split(separator: ",").map(String.init)), new = Set(e.joined.split(separator: ",").map(String.init))
-            out.lists.append(Change(title: "Програми-винятки", added: new.subtracting(old).sorted(), removed: old.subtracting(new).sorted(), cleared: new.isEmpty ? old.count : 0))
+        /// Той самий вміст в іншому порядку — не зміна: порожній блок лякав би попередженням про заміну.
+        func differs(_ c: Change) -> Bool { !(c.added.isEmpty && c.removed.isEmpty && c.changed.isEmpty) }
+        if let e = p.values.excluded {
+            let old = Set(m.excluded.list), new = Set(e.list)
+            let change = Change(title: "Програми-винятки", added: new.subtracting(old).sorted(), removed: old.subtracting(new).sorted(), cleared: new.isEmpty ? old.count : 0)
+            if differs(change) { out.lists.append(change) }
         }
-        if let a = p.values.languages, a.joined != m.appLanguages.joined {
-            out.lists.append(diff("Розкладки програм", old: pairs(m.appLanguages.joined), new: pairs(a.joined)))
+        if let a = p.values.languages {
+            let change = diff("Розкладки програм", old: pairs(m.appLanguages.joined), new: pairs(a.joined))
+            if differs(change) { out.lists.append(change) }
         }
         for (name, title) in zip(listFiles, ["Слова-винятки", "Автозаміна", "Примусове виправлення"]) {
             guard let lines = p.lists[name] else { continue }
@@ -195,7 +199,7 @@ enum Transfer {
                 let old = Set((name == "force.txt" ? m.force : m.exceptions).all), new = Set(lines.compactMap(WordList.entry))
                 change = Change(title: title, added: new.subtracting(old).sorted(), removed: old.subtracting(new).sorted(), cleared: new.isEmpty ? old.count : 0)
             }
-            if !(change.added.isEmpty && change.removed.isEmpty && change.changed.isEmpty) { out.lists.append(change); out.files.append(name) }
+            if differs(change) { out.lists.append(change); out.files.append(name) }
         }
         return out
     }
@@ -211,12 +215,24 @@ enum Transfer {
 
     // MARK: резервна копія й застосування
 
+    /// Тека копій для показу людині.
+    static func backupsFolder(_ dir: URL) -> String { (dir.appendingPathComponent("backups").path as NSString).abbreviatingWithTildeInPath }
+    private static func stamp(_ date: Date = Date()) -> String {
+        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd-HHmmss"
+        return f.string(from: date)
+    }
+
+    /// Ім'я, якого в теці ще немає: кілька копій за одну секунду не перезаписують одна одну.
+    private static func unused(in folder: URL, _ base: String, _ tail: String) -> URL {
+        var url = folder.appendingPathComponent(base + tail), n = 1
+        while FileManager.default.fileExists(atPath: url.path) { n += 1; url = folder.appendingPathComponent("\(base)-\(n)\(tail)") }
+        return url
+    }
+
     /// Копія поточного стану у форматі експорту: її можна імпортувати назад.
     static func backup(_ m: Monitor, windowsLines: [String], now: Date = Date()) throws -> URL {
         let dir = m.exceptions.url.deletingLastPathComponent().appendingPathComponent("backups", isDirectory: true)
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd-HHmmss"
-        var url = dir.appendingPathComponent("backup-\(f.string(from: now)).\(fileExtension)"), n = 1
-        while FileManager.default.fileExists(atPath: url.path) { n += 1; url = dir.appendingPathComponent("backup-\(f.string(from: now))-\(n).\(fileExtension)") }
+        let url = unused(in: dir, "backup-\(stamp(now))", ".\(fileExtension)")
         guard FileStamp.write(try export(m, windowsLines: windowsLines, now: now), to: url) else { throw Failure("Не вдалося створити резервну копію, тому нічого не змінено.") }
         return url
     }
@@ -226,7 +242,9 @@ enum Transfer {
     @discardableResult
     static func apply(_ p: Package, to controller: SettingsController, write: (String, URL) -> Bool = FileStamp.write) throws -> URL {
         let m = controller.monitor, dir = m.exceptions.url.deletingLastPathComponent()
-        if case .failed(let why) = controller.recoverImport() { throw Failure(why) }
+        let lock = try ImportLock(dir) // від перевірки журналу до його прибирання імпортує лише один процес
+        defer { withExtendedLifetime(lock) {} }
+        if case .failed(let why) = controller.recoverImport(holding: lock) { throw Failure(why) }
         let files = preview(p, m).files
         let copy = try backup(m, windowsLines: controller.windowsLines) // читає всі списки: нечитаний файл зупиняє імпорт тут
         let targets = zip(listFiles, listURLs(m)).filter { files.contains($0.0) }.map { (name: $0.0, url: $0.1.resolvingSymlinksInPath()) }
@@ -236,17 +254,16 @@ enum Transfer {
             originals[t.name] = data
         }
         let journal = dir.appendingPathComponent(journalName)
-        let record: [String: Any] = ["files": originals, "absent": targets.map(\.name).filter { originals[$0] == nil }, "settings": controller.settingsSnapshot(), "backup": copy.lastPathComponent]
+        let absent = targets.map(\.name).filter { originals[$0] == nil }
+        let record: [String: Any] = ["files": originals, "absent": absent, "settings": controller.settingsSnapshot(), "backup": copy.lastPathComponent]
         guard let data = try? PropertyListSerialization.data(fromPropertyList: record, format: .binary, options: 0),
-              (try? data.write(to: journal, options: .atomic)) != nil, let lock = JournalLock(journal) else {
-            try? FileManager.default.removeItem(at: journal)
+              (try? data.write(to: journal, options: .atomic)) != nil else {
             throw Failure("Не вдалося записати журнал відновлення, тому нічого не змінено.")
         }
-        defer { withExtendedLifetime(lock) {} } // поки імпорт іде, інший запуск UaSwitch не «відновлює» його
         for t in targets {
             let lines = p.lists[t.name]!
             if write(lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n", t.url) { continue }
-            let restored = restore(record, dir: dir, keepCurrent: false)
+            let restored = restore(originals, absent: absent, dir: dir, keepCurrent: false)
             if restored { try? FileManager.default.removeItem(at: journal) }
             throw Failure("Не вдалося записати \(t.name). " + (restored ? "Усе повернуто як було." : "Повернути не вдалося: UaSwitch спробує ще раз під час запуску, копія — \(copy.lastPathComponent)."))
         }
@@ -260,46 +277,77 @@ enum Transfer {
     static let journalName = "import-journal.plist"
     enum Recovery: Equatable { case restored(backup: String), failed(String) }
 
-    /// Блокування журналу: система знімає його сама, коли процес завершується будь-яким способом.
-    final class JournalLock {
+    static let lockName = "import.lock"
+    private static let busy = Failure("Імпорт уже виконується в іншому процесі UaSwitch.")
+
+    /// Блокування на весь імпорт чи відновлення. Окремий файл, який ніколи не видаляють і не замінюють: журнал пишеться
+    /// атомарно (новий inode), тож блокування на ньому самому другий запис обійшов би. Система знімає його сама, коли
+    /// процес завершується будь-яким способом.
+    final class ImportLock {
         private let fd: Int32
-        init?(_ url: URL) {
-            fd = open(url.path, O_RDONLY)
-            if fd < 0 { return nil }
-            if flock(fd, LOCK_EX | LOCK_NB) != 0 { close(fd); return nil }
+        init(_ dir: URL) throws {
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            fd = open(dir.appendingPathComponent(Transfer.lockName).path, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
+            if fd < 0 { throw Failure("Не вдалося створити файл блокування \(Transfer.lockName), тому нічого не змінено.") }
+            if flock(fd, LOCK_EX | LOCK_NB) != 0 {
+                let taken = errno == EWOULDBLOCK
+                close(fd)
+                throw taken ? Transfer.busy : Failure("Не вдалося заблокувати \(Transfer.lockName), тому нічого не змінено.")
+            }
         }
         deinit { close(fd) }
     }
 
-    /// Викликається під час запуску до читання налаштувань. `nil` — відновлювати нічого (або імпорт саме зараз виконує інший процес).
-    static func recover(dir: URL, store: SettingsStore) -> Recovery? {
-        let journal = dir.appendingPathComponent(journalName)
-        guard FileManager.default.fileExists(atPath: journal.path), let lock = JournalLock(journal) else { return nil }
-        defer { withExtendedLifetime(lock) {} }
-        guard let data = try? Data(contentsOf: journal), let record = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
-              let settings = record["settings"] as? [String: Any], let backup = record["backup"] as? String, record["files"] is [String: Data] else {
-            return .failed("Журнал перерваного імпорту пошкоджений (\(journalName)). Перевірте списки; копії — у теці backups.")
+    /// Вміст журналу. Створюється лише з цілої структури — інакше відновлення не починається зовсім.
+    private struct Journal {
+        let files: [String: Data], absent: [String], settings: [String: Any], backup: String
+        init?(_ data: Data) {
+            guard let r = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any],
+                  let files = r["files"] as? [String: Data], let absent = r["absent"] as? [String],
+                  let settings = r["settings"] as? [String: Any], let backup = r["backup"] as? String,
+                  Set(files.keys).union(absent).isSubset(of: listFiles), Set(files.keys).isDisjoint(with: absent) else { return nil }
+            self.files = files; self.absent = absent; self.settings = settings; self.backup = backup
         }
-        guard restore(record, dir: dir, keepCurrent: true) else { return .failed("Не вдалося повернути стан перед перерваним імпортом. Копія — backups/\(backup).") }
-        store.restore(settings)
+    }
+
+    /// Викликається під час запуску до читання налаштувань. `nil` — відновлювати нічого (або імпорт саме зараз виконує інший процес).
+    /// `held` — блокування, яке викликач уже тримає.
+    static func recover(dir: URL, store: SettingsStore, holding held: ImportLock? = nil) -> Recovery? {
+        let journal = dir.appendingPathComponent(journalName)
+        guard FileManager.default.fileExists(atPath: journal.path) else { return nil }
+        let lock: ImportLock
+        do { lock = try held ?? ImportLock(dir) } catch {
+            let failure = error as? Failure
+            return failure == busy ? nil : .failed(failure?.text ?? error.localizedDescription)
+        }
+        defer { withExtendedLifetime(lock) {} }
+        // інший процес міг завершити імпорт, доки ми брали блокування
+        guard FileManager.default.fileExists(atPath: journal.path) else { return nil }
+        let folder = backupsFolder(dir), backups = dir.appendingPathComponent("backups", isDirectory: true)
+        guard let data = try? Data(contentsOf: journal), let record = Journal(data) else {
+            // Відновити з нього нічого не можна: відкладаємо вбік (не видаляємо), інакше він блокував би кожен наступний імпорт
+            let aside = unused(in: backups, "broken-\(stamp())", "-\(journalName)")
+            try? FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+            let moved = (try? FileManager.default.moveItem(at: journal, to: aside)) != nil
+            return .failed("Журнал перерваного імпорту пошкоджений, тому нічого не змінено. Перевірте списки й налаштування. Резервні копії\(moved ? " та пошкоджений журнал" : "") — у теці \(folder).")
+        }
+        guard restore(record.files, absent: record.absent, dir: dir, keepCurrent: true) else { return .failed("Не вдалося повернути стан перед перерваним імпортом. UaSwitch спробує ще раз під час наступного запуску. Копія — \(record.backup) у теці \(folder).") }
+        store.restore(record.settings)
         guard (try? FileManager.default.removeItem(at: journal)) != nil else { return .failed("Не вдалося прибрати журнал імпорту \(journalName).") }
-        return .restored(backup: backup)
+        return .restored(backup: record.backup)
     }
 
     /// Повернути списки з журналу байт у байт. `keepCurrent` — спершу зберегти те, що лежить зараз: файл могли редагувати вже після збою.
-    private static func restore(_ record: [String: Any], dir: URL, keepCurrent: Bool) -> Bool {
-        let originals = record["files"] as? [String: Data] ?? [:], absent = record["absent"] as? [String] ?? []
-        let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyyMMdd-HHmmss"
-        let stamp = f.string(from: Date())
+    private static func restore(_ originals: [String: Data], absent: [String], dir: URL, keepCurrent: Bool) -> Bool {
+        let stamp = stamp(), backups = dir.appendingPathComponent("backups", isDirectory: true)
         var ok = true
         for name in listFiles where originals[name] != nil || absent.contains(name) {
             let url = dir.appendingPathComponent(name).resolvingSymlinksInPath()
             let exists = FileManager.default.fileExists(atPath: url.path), current = try? Data(contentsOf: url)
             if let original = originals[name] { if current == original { continue } } else if !exists { continue }
             if keepCurrent, let current {
-                let aside = dir.appendingPathComponent("backups/interrupted-\(stamp)-\(name)")
-                try? FileManager.default.createDirectory(at: aside.deletingLastPathComponent(), withIntermediateDirectories: true)
-                if (try? current.write(to: aside, options: .atomic)) == nil { ok = false; continue }
+                try? FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+                if (try? current.write(to: unused(in: backups, "interrupted-\(stamp)", "-\(name)"), options: .atomic)) == nil { ok = false; continue }
             }
             if let original = originals[name] { ok = ((try? original.write(to: url, options: .atomic)) != nil) && ok }
             else { ok = ((try? FileManager.default.removeItem(at: url)) != nil) && ok }

@@ -7,6 +7,8 @@ final class Layouts {
         let ref: TISInputSource; let id: String; let isUa: Bool; let language: String
         /// Російська чи білоруська (основна мова розкладки за TIS): для них діє `TryOtherCyrillic`.
         var isOtherCyrillic: Bool { language == "ru" || language == "be" }
+        /// Назва розкладки в системі («Russian – PC»): розрізняє кілька розкладок однієї мови.
+        var systemName: String { Layouts.prop(ref, kTISPropertyLocalizedName) as? String ?? id }
     }
     private(set) var ua: Source?, en: Source?
     /// Увімкнені російські та білоруські розкладки (для вибору в «Перевірці слова»).

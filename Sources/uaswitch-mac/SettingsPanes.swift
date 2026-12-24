@@ -18,6 +18,8 @@ struct SettingsEnvironment {
     var chooseExportFile: (NSWindow, String, @escaping (URL?) -> Void) -> Void = SettingsEnvironment.systemChooseExportFile
     /// «Показати файл» у Finder.
     var revealFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    /// Розкладки для «Перевірки слова»: англійська, українська, увімкнені RU/BE.
+    var wordCheckSources: (Layouts) -> [Layouts.Source] = { [$0.en, $0.ua].compactMap { $0 } + $0.otherCyrillic }
 
     static let inputMonitoringURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")!
     static let accessibilityURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!
@@ -44,6 +46,58 @@ final class ActionButton: NSButton {
 private final class ActionSwitch: NSSwitch {
     var run: (Bool) -> Void = { _ in }
     @objc func fire() { run(state == .on) }
+}
+
+/// Повідомлення зі значком. Помилка чи увага — системна червона іконка й звичайний текст (`labelColor`): суцільний червоний
+/// дрібний текст має замалий контраст. Порожнє повідомлення сховане.
+final class NoticeView: NSStackView {
+    enum Kind { case error, warning, success }
+    let icon = NSImageView()
+    let label = NSTextField(wrappingLabelWithString: "")
+    private(set) var kind = Kind.error
+
+    init(small: Bool = false) {
+        super.init(frame: .zero)
+        orientation = .horizontal; alignment = .top; spacing = 6; distribution = .fill
+        let size = small ? NSFont.smallSystemFontSize : NSFont.systemFontSize
+        label.font = .systemFont(ofSize: size); label.textColor = .labelColor; label.isSelectable = false
+        label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: size, weight: .regular)
+        icon.setContentHuggingPriority(.required, for: .horizontal)
+        icon.setContentCompressionResistancePriority(.required, for: .horizontal)
+        addArrangedSubview(icon); addArrangedSubview(label)
+        isHidden = true
+    }
+    required init?(coder: NSCoder) { fatalError("вікно створюється лише кодом") }
+
+    /// Показати помилку; порожній рядок ховає повідомлення.
+    var stringValue: String {
+        get { label.stringValue }
+        set { show(newValue) }
+    }
+    func show(_ text: String, _ kind: Kind = .error) {
+        self.kind = kind
+        label.stringValue = text
+        let success = kind == .success
+        icon.image = NSImage(systemSymbolName: success ? "checkmark.circle" : "exclamationmark.triangle.fill",
+                             accessibilityDescription: success ? "Готово" : (kind == .warning ? "Увага" : "Помилка"))
+        icon.contentTintColor = success ? .secondaryLabelColor : .systemRed
+        isHidden = text.isEmpty
+        if !text.isEmpty { NSAccessibility.post(element: label, notification: .valueChanged) }
+    }
+}
+
+/// Системна рамка `NSBox` лише як тло за вмістом: висоту задає сам вміст (`NSBox` переноси рядків не враховує).
+func framed(_ content: NSView) -> NSView {
+    let box = NSBox(), view = NSView()
+    box.titlePosition = .noTitle
+    for v in [box, content] { v.translatesAutoresizingMaskIntoConstraints = false; view.addSubview(v) }
+    NSLayoutConstraint.activate([
+        box.leadingAnchor.constraint(equalTo: view.leadingAnchor), box.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+        box.topAnchor.constraint(equalTo: view.topAnchor), box.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+        content.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12), content.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
+        content.topAnchor.constraint(equalTo: view.topAnchor, constant: 12), content.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -12)])
+    return view
 }
 
 /// Сторінка налаштувань. Власних значень не зберігає: елементи читають `Monitor` у `sync()` і пишуть через `SettingsController`.
@@ -171,6 +225,18 @@ class PaneViewController: NSViewController {
 
     // MARK: елементи
 
+    /// Кнопки «+» і «−» під таблицею списку.
+    func plusMinus(_ add: NSButton, _ addLabel: String, _ remove: NSButton) -> NSStackView {
+        for (button, label) in [(add, addLabel), (remove, "Видалити вибране")] {
+            button.bezelStyle = .smallSquare
+            button.setAccessibilityLabel(label); button.toolTip = label
+            button.widthAnchor.constraint(equalToConstant: 28).isActive = true; button.heightAnchor.constraint(equalToConstant: 24).isActive = true
+        }
+        let stack = NSStackView(views: [add, remove])
+        stack.spacing = -1
+        return stack
+    }
+
     func fill(_ v: NSView) { stack.addArrangedSubview(v); v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
 
     func secondary(_ text: String) -> NSTextField {
@@ -258,9 +324,8 @@ class PaneViewController: NSViewController {
         let record = ActionButton.make("") { [weak self] in self?.toggleRecording(tool) }
         record.widthAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
         buttons[key] = record
-        let message = NSTextField(wrappingLabelWithString: "")
-        message.font = .systemFont(ofSize: NSFont.smallSystemFontSize); message.textColor = .systemRed; message.isSelectable = false
-        labels[key] = message
+        let message = NoticeView(small: true)
+        labels[key] = message.label
         syncers.append { [weak self, weak record] in
             guard let self, let record else { return }
             let combo = "⌃⌥" + self.monitor.toolKeys.label(tool)
@@ -269,7 +334,7 @@ class PaneViewController: NSViewController {
             var error = self.keyError?.tool == tool ? self.keyError!.text : ""
             if error.isEmpty && self.controller.hotkeyFailures.contains(tool) { error = "Сполучення \(combo) недоступне: його займає система чи інша програма." }
             if self.recording == tool { error = "" }
-            message.stringValue = error; message.isHidden = error.isEmpty
+            message.stringValue = error
         }
         return row(title, note, [record, makeSwitch(key, "\(title): гаряча клавіша")], extra: message)
     }
@@ -281,7 +346,11 @@ class PaneViewController: NSViewController {
         if !again {
             recording = tool
             controller.suspendHotkeys() // інакше вже призначені сполучення перехопила б система
-            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in self?.record(e) ?? e }
+            // Не `self?.record(e) ?? e`: `nil` від `record` означає «клавішу спожито», а `??` пустив би її далі у вікно
+            keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] e in
+                guard let self else { return e }
+                return self.record(e)
+            }
         }
         sync()
     }

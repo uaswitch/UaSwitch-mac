@@ -221,6 +221,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         w.isReleasedWhenClosed = false
         w.delegate = self
         w.contentViewController = split
+        w.autorecalculatesKeyViewLoop = true
         let toolbar = NSToolbar(identifier: "settings")
         toolbar.delegate = self; toolbar.displayMode = .iconOnly
         w.toolbar = toolbar
@@ -249,6 +250,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         pane = p
         detail.show(p)
         window?.title = section.title
+        window?.recalculateKeyViewLoop() // нова сторінка інакше не потрапила б у кільце Tab
     }
 
     /// Дозволи могли змінити в системних налаштуваннях, поки вікно було позаду.
