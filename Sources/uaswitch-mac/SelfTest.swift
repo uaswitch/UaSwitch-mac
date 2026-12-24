@@ -5,6 +5,7 @@ import CoreGraphics
 /// Перевірка без дозволів і без клавіатури: словники, детектор, таблиці розкладок.
 func runSelfTest() -> Bool {
     guard loadModel() else { return false }
+    if let spec = ProcessInfo.processInfo.environment["UASWITCH_CRASH_IMPORT"] { crashImportChild(spec, detector: detector, layouts: layouts) }
     var fail = 0, total = 0
     func check(_ name: String, _ ok: Bool, _ detail: String = "") { total += 1; if !ok { fail += 1 }; print("\(ok ? "OK  " : "FAIL") \(name) \(detail)") }
 
@@ -1887,6 +1888,7 @@ func runSelfTest() -> Bool {
     }
     selfTestSettingsController(detector: detector, layouts: layouts, tmp: tmp, check: check)
     selfTestExplain(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("explain", isDirectory: true), check: check) // M7.6
+    selfTestTransfer(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("transfer", isDirectory: true), check: check) // M7.7
     print("\(total - fail)/\(total) пройдено")
     return fail == 0
 }

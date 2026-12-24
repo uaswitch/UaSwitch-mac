@@ -126,6 +126,20 @@ final class SettingsStore {
         set { if let newValue { defaults.set(NSStringFromRect(newValue), forKey: Self.windowFrameKey) } }
     }
 
+    /// Рядки налаштувань, які розуміє лише Windows (прийшли з імпортом): повертаються в наступний експорт.
+    var windowsLines: [String] {
+        get { defaults.stringArray(forKey: "WindowsSettings") ?? [] }
+        set { if newValue.isEmpty { defaults.removeObject(forKey: "WindowsSettings") } else { defaults.set(newValue, forKey: "WindowsSettings") } }
+    }
+
+    /// Усі ключі, які змінює імпорт, — для журналу відновлення.
+    private static var importKeys: [String] { items.map(\.key) + toolKeyNames.map(\.1) + [excludedKey, appLanguagesKey, "WindowsSettings"] }
+    /// Точні записи зараз (чого немає, того й у знімку немає).
+    func snapshot() -> [String: Any] { Dictionary(uniqueKeysWithValues: Self.importKeys.compactMap { k in defaults.object(forKey: k).map { (k, $0) } }) }
+    func restore(_ s: [String: Any]) { for k in Self.importKeys { if let v = s[k] { defaults.set(v, forKey: k) } else { defaults.removeObject(forKey: k) } }; flush() }
+    /// Передати записи системі до того, як прибирати журнал імпорту.
+    func flush() { defaults.synchronize() }
+
     /// Прибрати всі записи (повернення до стандартних значень).
-    func reset() { for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey); defaults.removeObject(forKey: Self.appLanguagesKey); for (_, n) in Self.toolKeyNames { defaults.removeObject(forKey: n) } }
+    func reset() { windowsLines = [];  for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey); defaults.removeObject(forKey: Self.appLanguagesKey); for (_, n) in Self.toolKeyNames { defaults.removeObject(forKey: n) } }
 }

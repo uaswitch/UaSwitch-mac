@@ -242,6 +242,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         case .exclusions, .appLayouts: kind = ListPaneViewController.self
         case .exceptions, .force, .autoReplace: kind = WordsPaneViewController.self
         case .wordCheck: kind = WordCheckPaneViewController.self
+        case .data: kind = DataPaneViewController.self
         default: kind = PaneViewController.self
         }
         let p = kind.init(section, controller: controller, env: env)

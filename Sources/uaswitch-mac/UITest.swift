@@ -39,6 +39,11 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     env.chooseApps = { w, done in if let picked { done(picked) } else { SettingsEnvironment.systemChooseApps(w, done) } }
     let t = Target(controller)
     let menu = buildMenu(t)
+    // M7.7: вибір файлів і підтвердження скидання — підставні (nil — скасовано)
+    var importSource: URL?, exportTarget: URL?, resetAnswer = false, asked: [String] = []
+    env.chooseImportFile = { _, done in done(importSource) }
+    env.chooseExportFile = { _, _, done in done(exportTarget) }
+    env.confirm = { w, c, done in if c.title == "Скинути налаштування?" { asked.append(c.text); done(resetAnswer) } else { SettingsEnvironment.systemConfirm(w, c, done) } }
     let settings = attachSettingsWindow(t, env: env)
     func perform(_ item: NSMenuItem) { item.menu!.performActionForItem(at: item.menu!.index(of: item)) }
     func windows() -> [NSWindow] { NSApp.windows.filter { $0.delegate is SettingsWindowController } }
@@ -588,6 +593,56 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     check("після переходу в інший розділ поле порожнє", w.field.stringValue.isEmpty && !w.resultShown)
     check("введені слова не збережені в налаштуваннях", !(ud.dictionaryRepresentation().description.contains("ghbdsn")))
 
+    // M7.7: імпорт і експорт (тимчасова тека даних, тестовий домен)
+    let transferDir = dataDir.appendingPathComponent("transfer", isDirectory: true)
+    try? FileManager.default.createDirectory(at: transferDir, withIntermediateDirectories: true)
+    settings.sidebar.select(.data); pump(0.3)
+    var d = settings.pane as! DataPaneViewController
+    func click(_ id: String) { d.buttons[id]?.performClick(nil); pump(0.2) }
+    var bad77: [String] = []
+    check("«Імпорт і експорт»: експорт, імпорт, скидання; без перегляду й повідомлень", ["export", "import", "reset"].allSatisfy { d.buttons[$0] != nil } && !d.previewShown && !d.statusShown && window.frame == listFrame)
+    bad77 += layoutProblems()
+    monitor.exceptions.setAll(["ghbd"]); monitor.force.setAll(["gta"]); monitor.replacements.setAll([("спс", "дякую")])
+    func lists() -> [String] { Transfer.listURLs(monitor).map { (try? String(contentsOf: $0, encoding: .utf8)) ?? "" } }
+    exportTarget = nil; click("export")
+    check("скасований експорт нічого не робить", !d.statusShown)
+    exportTarget = transferDir.appendingPathComponent("export.uaswitch"); click("export")
+    check("експорт: файл створено, є «Показати файл»", d.statusShown && !d.statusIsError && FileManager.default.fileExists(atPath: exportTarget!.path) && d.buttons["reveal"]?.isHidden == false, d.statusLabel.stringValue)
+    bad77 += layoutProblems()
+    revealed = []; click("reveal")
+    check("«Показати файл» веде на експорт", revealed == [exportTarget!])
+    let exported = lists()
+    importSource = exportTarget; click("import")
+    check("перегляд власного експорту: змін немає, «Імпортувати» недоступна", d.previewShown && d.previewLabel.stringValue.contains("Змін немає") && d.buttons["apply"]?.isEnabled == false, d.previewLabel.stringValue)
+    monitor.exceptions.setAll(["зайве", "а1", "а2", "а3", "а4", "а5", "а6", "а7"]); monitor.force.setAll(["б1", "б2"]); monitor.replacements.setAll([("x", "y")]); pump(0.1); d.sync()
+    window.layoutIfNeeded()
+    check("перегляд: кнопки видно без прокручування навіть за довгого списку змін", ["apply", "cancel"].allSatisfy { let b = d.buttons[$0]!; return b.visibleRect.height >= b.bounds.height - 1 && !b.isHiddenOrHasHiddenAncestor })
+    check("перегляд попереджає про заміну списків", d.warningShown && d.warningLabel.stringValue.contains("замінять поточні"), d.warningLabel.stringValue)
+    monitor.exceptions.setAll(["зайве"]); monitor.force.setAll(["gta"]); monitor.replacements.setAll([("спс", "дякую")]); pump(0.1); d.sync()
+    check("перегляд оновлюється, коли список змінили", d.previewLabel.stringValue.contains("Додати (1): ghbd") && d.previewLabel.stringValue.contains("Видалити (1): зайве") && d.buttons["apply"]?.isEnabled == true, d.previewLabel.stringValue)
+    bad77 += layoutProblems()
+    click("cancel")
+    check("скасований імпорт нічого не змінює", !d.previewShown && monitor.exceptions.all == ["зайве"])
+    importSource = nil; click("import")
+    check("скасований вибір файлу нічого не показує", !d.previewShown)
+    importSource = exportTarget; click("import"); click("apply")
+    check("імпорт застосовано: списки з файлу, резервна копія створена", !d.previewShown && !d.statusIsError && monitor.exceptions.all == ["ghbd"] && lists() == exported && d.statusLabel.stringValue.contains("backup-"), d.statusLabel.stringValue)
+    bad77 += layoutProblems()
+    importSource = transferDir.appendingPathComponent("broken.uaswitch")
+    try? "не експорт".write(to: importSource!, atomically: true, encoding: .utf8)
+    click("import")
+    check("пошкоджений файл: помилка з поясненням, перегляду немає", !d.previewShown && d.statusIsError && d.statusLabel.stringValue.contains("не файл експорту"), d.statusLabel.stringValue)
+    bad77 += layoutProblems()
+    controller.set(\.fixG, false); asked = []; resetAnswer = false; click("reset")
+    check("скасоване скидання нічого не змінює; у запитанні сказано про словники", !monitor.fixG && asked.count == 1 && asked[0].contains("залишаться"))
+    resetAnswer = true; click("reset")
+    check("скидання: стандартні налаштування, списки на місці, є копія", monitor.fixG && monitor.exceptions.all == ["ghbd"] && monitor.force.all == ["gta"] && lists() == exported && d.statusLabel.stringValue.contains("backup-"), d.statusLabel.stringValue)
+    check("«Імпорт і експорт»: тексти не обрізані, геометрія незмінна", bad77.isEmpty && window.frame == listFrame, "\(bad77) \(window.frame)")
+    importSource = exportTarget; click("import"); window.performClose(nil); pump(0.6); settings.show(); pump(0.8)
+    d = settings.pane as! DataPaneViewController
+    check("після закриття вікна перегляд і повідомлення прибрано", !d.previewShown && !d.statusShown)
+    monitor.exceptions.setAll([]); monitor.force.setAll([])
+
     // дозволи й переходи в системні налаштування
     settings.sidebar.select(.general); pump(0.2)
     check("дозволи видані — «Дозволено»", settings.pane?.labels["inputMonitoring"]?.stringValue == "Дозволено" && settings.pane?.labels["accessibility"]?.stringValue == "Дозволено")
@@ -829,6 +884,22 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 capture(window, file)
             }
             monitor.exceptions.setAll([]); monitor.force.setAll([])
+
+            // M7.7
+            monitor.exceptions.setAll(["ghbd"]); monitor.replacements.setAll([("спс", "дякую")])
+            settings.sidebar.select(.general); settings.sidebar.select(.data); pump(0.2)
+            let page = settings.pane as! DataPaneViewController
+            func front() { NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline) }
+            front(); capture(window, "data")
+            let sample = dataDir.appendingPathComponent("sample.uaswitch")
+            monitor.force.setAll(["пеф", "фз"])
+            try? "@@@ settings.ini\nFixG=false\nEarlySwitch=false\nTheme=dark\n@@@ exceptions.txt\nшт\nкомп'ютер\n@@@ autoreplace.txt\nспс\tдуже дякую\nбдл\tбудь ласка\n@@@ force.txt\n".write(to: sample, atomically: true, encoding: .utf8)
+            importSource = sample; page.buttons["import"]?.performClick(nil)
+            front(); capture(window, "data-preview")
+            page.buttons["cancel"]?.performClick(nil)
+            importSource = dataDir.appendingPathComponent("nope.uaswitch"); page.buttons["import"]?.performClick(nil)
+            front(); capture(window, "data-error")
+            monitor.exceptions.setAll([]); monitor.replacements.setAll([]); monitor.force.setAll([])
         }
         NSApp.appearance = nil
     }
@@ -895,6 +966,74 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
         return fired
     }
     let T: CGKeyCode = 17, K: CGKeyCode = 40
+
+    // `UASWITCH_UITEST_ONLY=transfer` — лише справжні панелі імпорту й експорту (M7.7)
+    let onlyTransfer = ProcessInfo.processInfo.environment["UASWITCH_UITEST_ONLY"] == "transfer"
+    func finish() -> Never {
+        window.performClose(nil); pump()
+        center.unregisterAll()
+        check("реєстрації знято", registered() == [nil, nil, nil, nil])
+        check("справжні налаштування, розкладка й буфер не змінились", NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:]) == real && layouts.current()?.id == source && NSPasteboard.general.changeCount == clipboard)
+        ud.removePersistentDomain(forName: suite)
+        try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).plist"))
+        try? FileManager.default.removeItem(at: dataDir)
+        print("Системний UI-тест: \(total - fail)/\(total) пройдено")
+        exit(fail == 0 ? 0 : 1)
+    }
+    func transferPanels() {
+        func post(_ code: CGKeyCode, _ flags: CGEventFlags = [], text: String? = nil) {
+            guard NSApp.isActive else { check("вікно активне перед натисканням у панелі", false); exit(1) }
+            for down in [true, false] {
+                let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+                e.flags = flags
+                if let text { let u = Array(text.utf16); e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }
+                e.post(tap: .cghidEventTap)
+            }
+        }
+        /// ⌘⇧G → шлях → Return.
+        func go(_ path: String) { post(5, [.maskCommand, .maskShift]); pump(1.2); post(0, text: path); pump(1.2); post(36); pump(1.8) }
+        func same(_ a: URL?, _ b: URL) -> Bool { a?.resolvingSymlinksInPath().path == b.resolvingSymlinksInPath().path }
+        let dir = dataDir.appendingPathComponent("panels", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let target = dir.appendingPathComponent(DataPaneViewController.exportName)
+        monitor.exceptions.setAll(["панель"])
+        settings.sidebar.select(.data); pump()
+        let d = settings.pane as! DataPaneViewController
+        func sheet<T: NSSavePanel>(_ button: String, _ kind: T.Type) -> T? {
+            d.buttons[button]!.performClick(nil)
+            _ = wait(8) { window.attachedSheet is T }
+            pump(1.5)
+            return window.attachedSheet as? T
+        }
+        if let panel = sheet("export", NSSavePanel.self) {
+            check("справжня NSSavePanel: назву запропоновано", panel.nameFieldStringValue.hasPrefix("UaSwitch-налаштування"), panel.nameFieldStringValue)
+            post(53); _ = wait(5) { window.attachedSheet == nil }
+            check("NSSavePanel: Esc — нічого не збережено й не повідомлено", window.attachedSheet == nil && !d.statusShown)
+        } else { check("справжня NSSavePanel відкрилась", false) }
+        if let panel = sheet("export", NSSavePanel.self) {
+            go(dir.path)
+            // Return зберігає лише тоді, коли панель справді в тимчасовій теці: інакше файл опинився б у теці людини
+            if same(panel.directoryURL, dir) { post(36) } else { panel.cancel(nil) }
+            _ = wait(8) { window.attachedSheet == nil }
+            check("NSSavePanel: експорт записано в тимчасову теку під запропонованою назвою", (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) == [DataPaneViewController.exportName] && d.statusShown && !d.statusIsError, "\(panel.directoryURL?.path ?? "—") \(d.statusLabel.stringValue)")
+        } else { check("справжня NSSavePanel відкрилась удруге", false) }
+        monitor.exceptions.setAll(["змінено"]); pump()
+        if sheet("import", NSOpenPanel.self) != nil {
+            post(53); _ = wait(5) { window.attachedSheet == nil }
+            check("NSOpenPanel: Esc — перегляду немає", window.attachedSheet == nil && !d.previewShown)
+        } else { check("справжня NSOpenPanel відкрилась", false) }
+        if let panel = sheet("import", NSOpenPanel.self), FileManager.default.fileExists(atPath: target.path) {
+            go(target.path)
+            if same(panel.url, target) { post(36) } else { panel.cancel(nil) }
+            _ = wait(8) { window.attachedSheet == nil }; pump()
+            check("NSOpenPanel: вибраний тимчасовий файл показано в перегляді", d.previewShown && d.previewLabel.stringValue.contains("Додати (1): панель") && d.warningShown, d.previewLabel.stringValue)
+            d.buttons["apply"]?.performClick(nil); pump()
+            check("імпорт із вибраного файлу застосовано, журналу не лишилось", monitor.exceptions.all == ["панель"] && !d.statusIsError
+                  && !FileManager.default.fileExists(atPath: monitor.exceptions.url.deletingLastPathComponent().appendingPathComponent(Transfer.journalName).path), d.statusLabel.stringValue)
+        } else { check("справжня NSOpenPanel відкрилась удруге", false) }
+        monitor.exceptions.setAll([])
+    }
+    if onlyTransfer { transferPanels(); finish() }
 
     check("стандартні сполучення справді зареєстровані", registered() == [84, 83, 82, 76] && controller.hotkeyFailures.isEmpty, "\(registered()) \(controller.hotkeyFailures)")
     check("⌃⌥T спрацьовує", press(T) == [.translit], "\(fired)")
@@ -1027,12 +1166,6 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
     if !wasRunning { NSRunningApplication.runningApplications(withBundleIdentifier: settingsID).forEach { $0.terminate() } } // відкрили ми — ми й закриваємо
     print("Справжній стан дозволів цього процесу: Input Monitoring=\(CGPreflightListenEventAccess()) Accessibility=\(AXIsProcessTrusted())")
 
-    window.performClose(nil); pump()
-    center.unregisterAll()
-    check("реєстрації знято", registered() == [nil, nil, nil, nil])
-    check("справжні налаштування, розкладка й буфер не змінились", NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:]) == real && layouts.current()?.id == source && NSPasteboard.general.changeCount == clipboard)
-    ud.removePersistentDomain(forName: suite)
-    try? FileManager.default.removeItem(at: dataDir)
-    print("Системний UI-тест: \(total - fail)/\(total) пройдено")
-    exit(fail == 0 ? 0 : 1)
+    transferPanels()
+    finish()
 }

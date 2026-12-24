@@ -82,7 +82,7 @@ final class WordList {
     }
 
     /// Слово в рядку файлу; `nil` — порожній рядок чи коментар.
-    private static func entry(_ line: String) -> String? {
+    static func entry(_ line: String) -> String? {
         let w = line.trimmingCharacters(in: .whitespaces)
         if w.isEmpty || w.hasPrefix("#") { return nil }
         let n = norm(w)

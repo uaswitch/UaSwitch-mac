@@ -110,6 +110,31 @@ final class SettingsController {
         notify()
     }
 
+    var windowsLines: [String] { store.windowsLines }
+    func settingsSnapshot() -> [String: Any] { store.snapshot() }
+
+    /// Незавершений раніше імпорт (не вдалося повернути одразу): повернути стан і перечитати налаштування.
+    func recoverImport() -> Transfer.Recovery? {
+        let result = Transfer.recover(dir: monitor.exceptions.url.deletingLastPathComponent(), store: store)
+        if result != nil { updatingHotkeys { store.load(into: monitor); monitor.resetAll() }; notify() }
+        return result
+    }
+
+    /// Застосувати значення з імпорту. Чого у файлі немає, не змінюється.
+    func apply(_ v: Transfer.Values) {
+        suspendHotkeys() // як у `resetHotkeys`: обмін літерами не має наштовхуватись на власну реєстрацію
+        for item in SettingsStore.items { if let x = v.flags[item.key] { monitor[keyPath: item.path] = item.inverted ? !x : x } }
+        for (tool, key) in v.keys { monitor.toolKeys.set(tool, key) }
+        if let e = v.excluded { monitor.excluded = e }
+        if let a = v.languages { monitor.appLanguages = a }
+        monitor.resetAll()
+        resumeHotkeys()
+        if !v.windowsLines.isEmpty { store.windowsLines = v.windowsLines }
+        store.save(from: monitor)
+        store.flush()
+        notify()
+    }
+
     /// Стандартні значення: записи прибираються, `Monitor` перечитує стандартні. Списки слів і автозаміну не чіпає.
     func reset() {
         updatingHotkeys {

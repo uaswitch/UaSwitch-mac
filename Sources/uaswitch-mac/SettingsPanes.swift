@@ -13,6 +13,9 @@ struct SettingsEnvironment {
     var chooseLayout: (NSWindow, [String], @escaping (AppLanguages.Mode?) -> Void) -> Void = SettingsEnvironment.systemChooseLayout
     /// Видимі області екранів; перший — головний.
     var screens: () -> [NSRect] = { NSScreen.screens.map { $0.visibleFrame } }
+    /// Файл для імпорту чи експорту; `nil` — скасовано.
+    var chooseImportFile: (NSWindow, @escaping (URL?) -> Void) -> Void = SettingsEnvironment.systemChooseImportFile
+    var chooseExportFile: (NSWindow, String, @escaping (URL?) -> Void) -> Void = SettingsEnvironment.systemChooseExportFile
     /// «Показати файл» у Finder.
     var revealFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
 
@@ -45,7 +48,7 @@ private final class ActionSwitch: NSSwitch {
 
 /// Сторінка налаштувань. Власних значень не зберігає: елементи читають `Monitor` у `sync()` і пишуть через `SettingsController`.
 /// «Загальні», «Виправлення», «Гарячі клавіші» — тут; списки програм — `ListPaneViewController`,
-/// списки слів і автозаміна — `WordsPaneViewController`; «Перевірка слова» — `WordCheckPaneViewController`, «Імпорт і експорт» — M7.7.
+/// списки слів і автозаміна — `WordsPaneViewController`; «Перевірка слова» — `WordCheckPaneViewController`, «Імпорт і експорт» — `DataPaneViewController`.
 class PaneViewController: NSViewController {
     let section: SettingsSection
     let controller: SettingsController
@@ -97,9 +100,7 @@ class PaneViewController: NSViewController {
         case .general: buildGeneral()
         case .correction: buildCorrection()
         case .hotkeys: buildHotkeys()
-        default:
-            if let summary = section.summary { fill(secondary(summary)) }
-            fill(secondary("Параметри цього розділу з'являться в наступних версіях. Поки що користуйтеся меню UaSwitch у рядку меню."))
+        default: break // решта розділів — у підкласах
         }
     }
 
@@ -180,7 +181,7 @@ class PaneViewController: NSViewController {
     }
 
     /// Системна рамка `NSBox` (із системним заголовком, якщо він потрібен), рядки розділені системними розділювачами.
-    private func group(_ title: String?, _ rows: [NSView]) {
+    func group(_ title: String?, _ rows: [NSView]) {
         let box = NSBox()
         if let title { box.title = title } else { box.titlePosition = .noTitle }
         box.contentViewMargins = NSSize(width: 12, height: 8)
@@ -194,7 +195,7 @@ class PaneViewController: NSViewController {
         fill(box)
     }
 
-    private func row(_ title: String, _ note: String?, _ controls: [NSView], extra: NSView? = nil) -> NSView {
+    func row(_ title: String, _ note: String?, _ controls: [NSView], extra: NSView? = nil) -> NSView {
         let name = NSTextField(wrappingLabelWithString: title); name.isSelectable = false
         let texts = NSStackView(views: [name])
         texts.orientation = .vertical; texts.alignment = .leading; texts.spacing = 2

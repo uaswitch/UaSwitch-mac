@@ -27,6 +27,8 @@ app.setActivationPolicy(.accessory)
 // E2E працює з тимчасовою текою списків: справжні exceptions.txt / force.txt користувача не чіпаємо
 let e2eData = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-e2e-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
 let isTest = args.contains("--e2e") || args.contains("--uitest") || args.contains("--uitest-system")
+// Перерваний імпорт повертаємо до того, як прочитано списки й налаштування
+let recovery = isTest ? nil : Transfer.recover(dir: WordList.defaultDir, store: SettingsStore())
 let monitor = Monitor(detector: detector, layouts: layouts, dataDir: isTest ? e2eData : WordList.defaultDir)
 monitor.verbose = true
 // Налаштування зберігаються між запусками (UserDefaults); E2E працює зі стандартними значеннями й справжніх налаштувань не чіпає
@@ -41,8 +43,26 @@ if args.contains("--e2e") {
     runUITest(monitor, dataDir: e2eData, shots: args.indices.contains(i + 1) ? args[i + 1] : nil)
 } else {
     runMenuBar(settings)
+    if let recovery { DispatchQueue.main.async { showRecovery(recovery) } }
 }
 app.run()
+
+/// Людина має знати, що імпорт не відбувся.
+func showRecovery(_ r: Transfer.Recovery) {
+    let alert = NSAlert()
+    switch r {
+    case .restored(let backup):
+        alert.messageText = "Імпорт було перервано"
+        alert.informativeText = "UaSwitch повернув списки й налаштування, які були перед імпортом. Копія — backups/\(backup)."
+    case .failed(let why):
+        alert.alertStyle = .critical
+        alert.messageText = "Не вдалося відновити дані після перерваного імпорту"
+        alert.informativeText = why
+    }
+    log("\(alert.messageText). \(alert.informativeText)")
+    NSApp.activate(ignoringOtherApps: true)
+    alert.runModal()
+}
 
 // MARK: меню-бар (мінімум: індикатор UA/EN, пауза, авто, вихід)
 

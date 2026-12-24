@@ -1,0 +1,215 @@
+import Cocoa
+
+/// Дочірній процес перевірки переривання: `UASWITCH_CRASH_IMPORT` = крок, домен, тека даних, файл (по рядку). Лише тимчасові дані.
+func crashImportChild(_ spec: String, detector: Detector, layouts: Layouts) -> Never {
+    let a = spec.components(separatedBy: "\n")
+    guard a.count == 4, a[1].hasPrefix("ua.uaswitch.mac.selftest-"), let ud = CrashingDefaults(suiteName: a[1]) else { exit(2) }
+    let stage = a[0]
+    let m = Monitor(detector: detector, layouts: layouts, dataDir: URL(fileURLWithPath: a[2], isDirectory: true))
+    let store = SettingsStore(defaults: ud), c = SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
+    store.load(into: m)
+    guard let package = try? Transfer.read(URL(fileURLWithPath: a[3]), currentKeys: m.toolKeys) else { exit(3) }
+    var writes = 0
+    if stage == "settings" { ud.writesLeft = 5 } // посеред запису налаштувань
+    if stage == "committing" { c.addObserver { kill(getpid(), SIGKILL) } } // усе записано, журнал ще не прибрано
+    do {
+        try Transfer.apply(package, to: c) { text, url in
+            if stage == "\(writes)" { kill(getpid(), SIGKILL) }
+            let done = FileStamp.write(text, to: url)
+            writes += 1
+            if stage == "3", writes == 3 { kill(getpid(), SIGKILL) }
+            return done
+        }
+    } catch { exit(4) }
+    exit(0)
+}
+
+/// Убиває процес після заданої кількості записів перемикачів.
+private final class CrashingDefaults: UserDefaults {
+    var writesLeft = Int.max
+    override func set(_ value: Bool, forKey defaultName: String) {
+        super.set(value, forKey: defaultName)
+        writesLeft -= 1
+        if writesLeft == 0 { synchronize(); kill(getpid(), SIGKILL) }
+    }
+}
+
+/// M7.7: імпорт і експорт на ізольованих теках і тестовому домені налаштувань.
+func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (String, Bool, String) -> Void) {
+    func ok(_ name: String, _ v: Bool, _ detail: String = "") { check("M7.7: " + name, v, detail) }
+    let suite = "ua.uaswitch.mac.selftest-m77-\(ProcessInfo.processInfo.processIdentifier)"
+    var number = 0
+    func fresh() -> (Monitor, SettingsController, SettingsStore) {
+        number += 1
+        let ud = UserDefaults(suiteName: "\(suite).\(number)")!
+        ud.removePersistentDomain(forName: "\(suite).\(number)")
+        let m = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("t\(number)", isDirectory: true))
+        let store = SettingsStore(defaults: ud)
+        return (m, SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {}), store)
+    }
+    defer {
+        for i in 1...max(number, 1) {
+            UserDefaults(suiteName: "\(suite).\(i)")?.removePersistentDomain(forName: "\(suite).\(i)")
+            try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(suite).\(i).plist"))
+        }
+    }
+    func read(_ url: URL) -> String { (try? String(contentsOf: url, encoding: .utf8)) ?? "<немає>" }
+    func files(_ m: Monitor) -> [String] { Transfer.listURLs(m).map(read) }
+    func state(_ m: Monitor) -> String {
+        SettingsStore.items.map { "\(m[keyPath: $0.path])" }.joined() + SettingsStore.toolKeyNames.map { "\(m.toolKeys.key($0.0))" }.joined(separator: ",") + "|\(m.excluded.joined)|\(m.appLanguages.joined)"
+    }
+    /// Рядки експорту без заголовка з датою.
+    func body(_ s: String) -> String { s.components(separatedBy: "\r\n").dropFirst().joined(separator: "\n") }
+    func parse(_ s: String, _ m: Monitor) -> Transfer.Package? { try? Transfer.parse(Data(s.utf8), currentKeys: m.toolKeys) }
+    func failure(_ data: Data) -> String? {
+        do { _ = try Transfer.parse(data, currentKeys: TextToolKeys()); return nil } catch { return (error as? Transfer.Failure)?.text ?? "\(error)" }
+    }
+    func fill(_ m: Monitor, _ c: SettingsController) {
+        m.exceptions.setAll(["ghbd", "шт"]); m.force.setAll(["gta", "пеф"])
+        m.replacements.setAll([("спс", "Дякую!\nЗ повагою\t\\o/"), (".дата", "{дата}")])
+        c.set(\.fixG, false); c.set(\.autoMode, false); c.setToolKey(.translit, 89); c.setExcluded("com.example.secret", true); c.setAppLanguage("com.apple.TextEdit", .ua)
+    }
+
+    // експорт
+    let (a, ac, _) = fresh(); fill(a, ac)
+    guard let text = try? Transfer.export(a, windowsLines: []) else { ok("експорт створено", false); return }
+    let order = ["@@@ settings.ini", "@@@ exceptions.txt", "@@@ autoreplace.txt", "@@@ force.txt"].compactMap { text.range(of: $0)?.lowerBound }
+    ok("формат Windows: BOM, CRLF, чотири секції по порядку", text.hasPrefix("\u{FEFF}# UaSwitch") && order.count == 4 && order == order.sorted() && !text.replacingOccurrences(of: "\r\n", with: "").contains("\n"))
+    ok("ключі як у Settings.cs; macOS-програми — окремими ключами", ["\r\nFixG=false\r\n", "\r\nEnabled=true\r\n", "\r\nTranslitKey=89\r\n", "\r\nMacExcludedApps=", "\r\nMacAppLanguages=com.apple.TextEdit=UA\r\n"].allSatisfy(text.contains)
+       && !text.contains("\r\nExcludedApps=") && !text.contains("\r\nAppLanguages="))
+
+    // повторний імпорт власного експорту
+    let (b, bc, _) = fresh()
+    let pa = parse(text, b)!
+    let initial = (state(b), b.replacements.all().map(\.key)) // порожній стан: лише готові скорочення
+    ok("перегляд показує зміни й нічого не застосовує", !Transfer.preview(pa, b).isEmpty && b.exceptions.all.isEmpty && b.fixG && pa.warnings.isEmpty, "\(pa.warnings)")
+    let copy = try? Transfer.apply(pa, to: bc)
+    ok("імпорт у порожній стан відновлює все", copy != nil && state(b) == state(a) && b.exceptions.all == a.exceptions.all && b.force.all == a.force.all
+       && b.replacements.all().map { "\($0.key)=\($0.text)" } == a.replacements.all().map { "\($0.key)=\($0.text)" })
+    ok("повторний експорт ідентичний", (try? Transfer.export(b, windowsLines: [])).map(body) == body(text))
+    ok("повторний імпорт того самого — змін немає, файли не переписуються", Transfer.preview(pa, b).isEmpty && Transfer.preview(pa, b).files.isEmpty)
+    ok("резервна копія перед імпортом — попередній (порожній) стан, її можна імпортувати", copy.map { u in
+        let p = parse(read(u), b); return p != nil && p!.values.flags["FixG"] == true && p!.lists["exceptions.txt"] == [] } == true)
+    var restoreError = ""
+    do { try Transfer.apply(parse(read(copy!), b)!, to: bc) } catch { restoreError = "\(error)" }
+    ok("відновлення з копії повертає попередній стан", restoreError.isEmpty && b.exceptions.all.isEmpty && b.force.all.isEmpty && b.replacements.all().map(\.key) == initial.1 && state(b) == initial.0,
+       "\(restoreError) \(b.replacements.all().map(\.key))")
+
+    // секції, яких у файлі немає, не чіпаються
+    let (c, cc, _) = fresh(); fill(c, cc)
+    let before = (state(c), files(c))
+    _ = try? Transfer.apply(parse("@@@ force.txt\nновеслово\n", c)!, to: cc)
+    ok("відсутні секції й ключі лишають наявне", state(c) == before.0 && c.force.all == ["новеслово"] && files(c)[0] == before.1[0] && files(c)[1] == before.1[1])
+
+    // пошкоджені файли
+    ok("порожній, сторонній, бінарний, не UTF-8, повтор секції, завеликий — відхиляються з поясненням",
+       [Data(), Data("просто текст\n".utf8), Data([0x50, 0x4B, 3, 4, 0, 0]), Data([0xC0, 0xC1, 0xFF]), Data("@@@ force.txt\na\n@@@ force.txt\nb\n".utf8), Data(count: Transfer.maxBytes + 1)]
+        .allSatisfy { failure($0) != nil })
+    let (d, dc, _) = fresh(); fill(d, dc)
+    let bad = parse("@@@ settings.ini\nFixG=так\nTranslitKey=7000\nмотлох\nEarlySwitch=false\nTranslitKey=83\n@@@ autoreplace.txt\nбез табуляції\n@@@ junk.txt\nx\n", d)!
+    ok("некоректні значення й збіг клавіш пропускаються з попередженнями", bad.values.flags == ["EarlySwitch": false] && bad.values.keys.isEmpty && bad.warnings.count == 4, "\(bad.warnings)")
+
+    // збій запису
+    let (e, ec, _) = fresh(); fill(e, ec)
+    let (src, srcc, _) = fresh(); src.exceptions.setAll(["інше"]); src.force.setAll(["друге"]); src.replacements.setAll([("x", "y")]); srcc.set(\.earlySwitch, false)
+    let incoming = parse(try! Transfer.export(src, windowsLines: []), e)!
+    let kept = (state(e), files(e))
+    var writes = 0, message = ""
+    do { _ = try Transfer.apply(incoming, to: ec) { text, url in writes += 1; return writes < 3 && FileStamp.write(text, to: url) } } catch { message = (error as? Transfer.Failure)?.text ?? "" }
+    ok("збій на третьому списку: перші два повернуто, налаштування не чіпались", writes == 3 && message.contains("Усе повернуто") && state(e) == kept.0 && files(e) == kept.1, "\(writes) \(message)")
+    try? Data([0xFF, 0xFE, 0x00]).write(to: e.force.url)
+    var refused = false
+    do { _ = try Transfer.apply(incoming, to: ec) } catch { refused = true }
+    ok("нечитаний наявний список: імпорт відмовляється, нічого не змінено", refused && state(e) == kept.0 && read(e.exceptions.url) == kept.1[0])
+    var exportRefused = false
+    do { _ = try Transfer.export(e, windowsLines: []) } catch { exportRefused = true }
+    ok("нечитаний список: експорт відмовляється", exportRefused)
+    let (g, _, _) = fresh(); try? FileManager.default.createDirectory(at: g.exceptions.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try? "слово\n@@@ хитрість\n".write(to: g.exceptions.url, atomically: true, encoding: .utf8)
+    ok("рядок-маркер у списку: експорт відмовляється, а не губить слова", (try? Transfer.export(g, windowsLines: [])) == nil)
+
+    // файл із Windows
+    let windows = "\u{FEFF}# UaSwitch — експорт\r\n@@@ settings.ini\r\nEnabled=true\r\nPauseKey=19\r\nDoubleShift=false\r\nTheme=dark\r\n# Мова для програм:\r\nAppLanguages=Telegram=UA\r\nExcludedApps=mstsc,KeePass\r\n@@@ exceptions.txt\r\n# коментар\r\nшт\r\n@@@ autoreplace.txt\r\n@@@ force.txt\r\n"
+    let (w, wc, ws) = fresh(); wc.setExcluded("com.example.mine", true)
+    let wp = parse(windows, w)!
+    let excluded = w.excluded.joined
+    _ = try? Transfer.apply(wp, to: wc)
+    ok("Windows-файл: спільні налаштування застосовано, програми macOS не чіпано", wp.warnings.isEmpty && !w.doubleShift && w.excluded.joined == excluded && w.exceptions.all == ["шт"], "\(wp.warnings)")
+    let back = (try? Transfer.export(w, windowsLines: ws.windowsLines)) ?? ""
+    ok("рядки лише для Windows повертаються в експорт", ["\r\nPauseKey=19\r\n", "\r\nTheme=dark\r\n", "\r\nAppLanguages=Telegram=UA\r\n", "\r\nExcludedApps=mstsc,KeePass\r\n"].allSatisfy(back.contains))
+
+    // аварійне переривання: окремий процес виконує імпорт і вбиває себе SIGKILL на заданому кроці
+    let (seed, seedc, _) = fresh(); seed.exceptions.setAll(["інше"]); seed.force.setAll(["друге"]); seed.replacements.setAll([("x", "y")])
+    seedc.set(\.earlySwitch, false); seedc.set(\.fixCaps, false); seedc.setToolKey(.amount, 72); seedc.setAppLanguage("com.apple.Safari", .en)
+    let file = tmp.appendingPathComponent("crash.uaswitch")
+    _ = FileStamp.write(try! Transfer.export(seed, windowsLines: ["Theme=dark"]), to: file)
+    for stage in ["0", "1", "2", "3", "settings", "committing", "done"] {
+        let name = "\(suite).crash-\(stage)", dir = tmp.appendingPathComponent("crash-\(stage)", isDirectory: true)
+        let ud = UserDefaults(suiteName: name)!; ud.removePersistentDomain(forName: name)
+        defer {
+            ud.removePersistentDomain(forName: name)
+            try? FileManager.default.removeItem(at: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Preferences/\(name).plist"))
+        }
+        let m = Monitor(detector: detector, layouts: layouts, dataDir: dir), store = SettingsStore(defaults: ud)
+        fill(m, SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {}))
+        try? "# мій коментар\r\nghbd\r\nшт\r\n".write(to: m.exceptions.url, atomically: true, encoding: .utf8)
+        try? FileManager.default.removeItem(at: m.force.url) // списку не було — після відновлення його знов не має бути
+        func bytes() -> [Data?] { Transfer.listURLs(m).map { try? Data(contentsOf: $0) } }
+        func stored() -> NSDictionary { store.snapshot() as NSDictionary }
+        let before = (bytes(), stored())
+        let child = Process()
+        child.executableURL = Bundle.main.executableURL
+        child.arguments = ["--selftest"]
+        child.environment = ProcessInfo.processInfo.environment.merging(["UASWITCH_CRASH_IMPORT": [stage, name, dir.path, file.path].joined(separator: "\n")]) { _, new in new }
+        child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
+        do { try child.run() } catch { ok("переривання \(stage): процес запущено", false, "\(error)"); continue }
+        child.waitUntilExit()
+        let journal = dir.appendingPathComponent(Transfer.journalName)
+        let changed = bytes() != before.0 || stored() != before.1
+        let result = Transfer.recover(dir: dir, store: SettingsStore(defaults: ud))
+        if stage == "done" { // контроль: без переривання імпорт лишається, журналу немає
+            ok("імпорт без переривання: журналу немає, відновлювати нічого", child.terminationReason == .exit && child.terminationStatus == 0 && result == nil && changed)
+            continue
+        }
+        let killed = child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGKILL
+        var restored = false; if case .restored = result { restored = true }
+        ok("переривання на кроці «\(stage)»: стан був частковий, відновлено байт у байт разом із налаштуваннями",
+           killed && restored && (stage == "0" || changed) && bytes() == before.0 && stored() == before.1 && !FileManager.default.fileExists(atPath: journal.path),
+           "killed=\(killed) \(String(describing: result)) changed=\(changed) files=\(bytes() == before.0) settings=\(stored() == before.1)")
+        ok("повторне відновлення після «\(stage)» нічого не робить", Transfer.recover(dir: dir, store: SettingsStore(defaults: ud)) == nil && bytes() == before.0)
+    }
+    // журнал, який тримає живий процес, не чіпається; пошкоджений — повідомляється
+    let (j, _, js) = fresh(); j.exceptions.setAll(["лишити"])
+    let jdir = j.exceptions.url.deletingLastPathComponent(), journal = jdir.appendingPathComponent(Transfer.journalName)
+    try? Data("не plist".utf8).write(to: journal)
+    var held = Transfer.JournalLock(journal)
+    ok("імпорт іншого процесу триває — відновлення чекає", held != nil && Transfer.recover(dir: jdir, store: js) == nil)
+    held = nil
+    var reported = false; if case .failed = Transfer.recover(dir: jdir, store: js) { reported = true }
+    ok("пошкоджений журнал: повідомлення, дані не чіпаються", reported && j.exceptions.all == ["лишити"] && FileManager.default.fileExists(atPath: journal.path))
+
+    // попередження в перегляді
+    let (v, vc, _) = fresh(); fill(v, vc)
+    let replace = Transfer.preview(parse("@@@ exceptions.txt\nнове\n@@@ force.txt\n", v)!, v)
+    ok("перегляд попереджає про заміну й повне очищення", replace.listWarnings.count == 2 && replace.listWarnings[0].contains("замінять поточні, а не доповнять") && replace.listWarnings[1] == "Буде повністю очищено: Примусове виправлення (записів: 2).", "\(replace.listWarnings)")
+    ok("без змін у списках попереджень немає", Transfer.preview(parse("@@@ settings.ini\nFixCaps=false\n", v)!, v).listWarnings.isEmpty)
+
+    // скидання
+    let (r, rc, rs) = fresh(); fill(r, rc); rs.windowsLines = ["Theme=dark"]
+    let lists = files(r)
+    rc.reset()
+    ok("скидання: стандартні налаштування, списки слів і автозаміна на місці", r.fixG && r.autoMode && r.appLanguages.isEmpty && r.excluded.joined == ExcludedApps().joined && r.toolKeys.key(.translit) == TextToolKeys().key(.translit)
+       && files(r) == lists && rs.windowsLines.isEmpty)
+
+    // обмін зі справжнім кодом Windows (tools/transfer-parity/run.sh)
+    if let dir = ProcessInfo.processInfo.environment["UASWITCH_TRANSFER_PARITY"].map({ URL(fileURLWithPath: $0, isDirectory: true) }) {
+        let (p, pc, ps) = fresh()
+        do {
+            let package = try Transfer.read(dir.appendingPathComponent("win.uaswitch"), currentKeys: p.toolKeys)
+            try Transfer.apply(package, to: pc)
+            ok("Windows-паритет: файл Windows прочитано без попереджень і застосовано", package.warnings.isEmpty && !p.autoMode && !p.fixG && p.fixUaInRu && p.toolKeys.key(.translit) == 89
+               && p.exceptions.all == ["ghbd", "комп'ютер", "шт"] && p.force.all == ["gta", "пеф"] && p.replacements.count == 2, "\(package.warnings)")
+            ok("Windows-паритет: експорт macOS записано", FileStamp.write(try Transfer.export(p, windowsLines: ps.windowsLines), to: dir.appendingPathComponent("mac.uaswitch")))
+        } catch { ok("Windows-паритет", false, "\(error)") }
+    }
+}
