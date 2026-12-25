@@ -826,6 +826,17 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     controller.setIconStyle("text")
     NSStatusBar.system.removeStatusItem(status)
 
+    // M8.3: мітка біля курсора — керування на тій самій сторінці
+    let modes = look.popups[IndicatorMode.key]!
+    check("мітка: чотири режими, стандартний — під час перемикання", modes.itemTitles == ["Вимкнено", "Під час перемикання", "У текстових полях", "Завжди"] && modes.indexOfSelectedItem == 1, "\(modes.itemTitles) \(modes.indexOfSelectedItem)")
+    modes.selectItem(at: 3); modes.fire(); pump()
+    check("мітка: вибір одразу діє й зберігається", monitor.indicatorMode == "always" && ud.string(forKey: "IndicatorMode") == "always")
+    look.switches["IndicatorBig"]!.performClick(nil); look.switches["IndicatorHideFullScreen"]!.performClick(nil); pump()
+    check("мітка: перемикачі розміру й повного екрана", monitor.indicatorBig && !monitor.indicatorHideFullScreen && ud.object(forKey: "IndicatorBig") as? Bool == true)
+    look.switches["IndicatorBig"]!.performClick(nil); look.switches["IndicatorHideFullScreen"]!.performClick(nil)
+    controller.setIndicatorMode("switch"); look.sync()
+    check("мітка: сторінка стежить за зміною ззовні", modes.indexOfSelectedItem == 1)
+
     // власні поля захищені
     check("власне вікно активне — Monitor вважає це виключенням", monitor.ownUIActive() && monitor.isExcludedNow() && !monitor.isExcludedAppNow())
     if let en = monitor.layouts.en {
@@ -998,6 +1009,29 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 try? p.run(); while p.isRunning { pump(0.05) }
                 check("знімок appearance-\(style)-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
             }
+            // M8.3: низ сторінки та сама мітка (та сама панель, що біля курсора; дані підставні)
+            if let scroll = settings.pane?.scroll, let document = scroll.documentView {
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, document.frame.height - scroll.contentView.bounds.height))); scroll.reflectScrolledClipView(scroll.contentView); pump(1.2)
+                let path = dir.appendingPathComponent("appearance-bottom-\(name).png").path
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(window.windowNumber)", path]
+                try? p.run(); while p.isRunning { pump(0.05) }
+                check("знімок appearance-bottom-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
+            }
+            let big = monitor.indicatorBig
+            controller.setIndicatorMode("always")
+            for (file, base, caps, large) in [("ua", "UA", false, false), ("en-caps", "EN", true, false), ("ua-big", "UA", true, true)] {
+                monitor.indicatorBig = large
+                let mark = Indicator(monitor: monitor)
+                mark.base = { base }; mark.capsOn = { caps }; mark.secureInput = { false }; mark.front = { (getpid(), "com.example.app") }
+                mark.queue = nil; mark.read = { _, _ in Indicator.Probe() }; mark.mouse = { NSPoint(x: window.frame.midX, y: window.frame.midY) }
+                mark.apply(); pump(0.8)
+                let path = dir.appendingPathComponent("mark-\(file)-\(name).png").path
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-l\(mark.panel.windowNumber)", path]
+                try? p.run(); while p.isRunning { pump(0.05) }
+                check("знімок мітки \(file)-\(name): панель не стала ключовою", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path) && mark.visible && !mark.panel.isKeyWindow && window.isKeyWindow, "\(mark.panel.frame)")
+                monitor.indicatorMode = "off"; mark.apply(); monitor.indicatorMode = "always"
+            }
+            monitor.indicatorBig = big; controller.setIndicatorMode("switch")
             if name == "light" {
                 let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
                 let states: [(String, String, Bool, Bool, Bool)] = [("ua", "UA", false, false, false), ("en", "EN", false, false, false), ("excluded", "UA", false, true, false), ("fullscreen", "EN", false, false, true), ("paused", "UA", true, false, false)]

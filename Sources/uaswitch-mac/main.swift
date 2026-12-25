@@ -84,6 +84,11 @@ func runMenuBar(_ controller: SettingsController) {
     if !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) }
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let feedback = Feedback(monitor: monitor)
+    let indicator = Indicator(monitor: monitor)
+    indicator.base = {
+        let c = layouts.current()
+        return Indicator.base(isUa: c?.isUa == true, language: c?.language)
+    }
     let refresh = {
         let c = layouts.current()
         let base = c?.isUa == true ? "UA" : (c?.id == layouts.en?.id ? "EN" : "··")
@@ -106,14 +111,17 @@ func runMenuBar(_ controller: SettingsController) {
     item.menu = menu
     t.noteActivated(NSWorkspace.shared.frontmostApplication)
     refresh()
-    controller.addObserver { t.syncStates(); refresh() }
+    controller.addObserver { t.syncStates(); refresh(); indicator.apply() }
+    monitor.onInput = { indicator.input($0, $1) }
+    indicator.apply()
     feedback.redraw = refresh
     monitor.onCorrected = { _ in feedback.corrected() }
-    monitor.onAutoPauseChanged = refresh
+    monitor.onAutoPauseChanged = { refresh(); indicator.refresh() }
     monitor.startFullScreenWatch()
     // Негайна доставка: інакше AppKit, щойно UaSwitch побула активною (вікно налаштувань), притримує сповіщення
     // неактивній програмі, і значок перестає стежити за розкладкою
-    t.onLayoutChanged = { layouts.refresh(); refresh() }
+    t.onLayoutChanged = { layouts.refresh(); refresh(); indicator.layoutChanged() }
+    NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main) { _ in indicator.spaceChanged() }
     DistributedNotificationCenter.default().addObserver(t, selector: #selector(Target.layoutChanged), name: NSNotification.Name(kTISNotifySelectedKeyboardInputSourceChanged as String), object: nil, suspensionBehavior: .deliverImmediately)
     // Змінилась активна програма: слово й відкладені дії скидаються, щоб заміна не потрапила в чужу (зокрема виключену) програму
     NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { n in
@@ -121,6 +129,7 @@ func runMenuBar(_ controller: SettingsController) {
         monitor.appActivated(bundleID: app?.bundleIdentifier)
         t.noteActivated(app)
         refresh()
+        indicator.appChanged()
     }
     log("UaSwitch-mac запущено. \(permissions())")
     withExtendedLifetime(t) {}

@@ -88,6 +88,12 @@ final class SettingsController {
         change { monitor.iconStyle = style }
     }
 
+    /// Коли показувати мітку біля курсора.
+    func setIndicatorMode(_ mode: String) {
+        guard IndicatorMode.all.contains(mode), monitor.indicatorMode != mode else { return }
+        change { monitor.indicatorMode = mode }
+    }
+
     /// Нова літера гарячої клавіші. `false` — відхилено (не літера й не цифра, зайнята іншим інструментом або системою):
     /// тоді лишається попередня.
     @discardableResult
@@ -138,6 +144,7 @@ final class SettingsController {
         if let e = v.excluded { monitor.excluded = e }
         if let a = v.languages { monitor.appLanguages = a }
         if let style = v.iconStyle { monitor.iconStyle = style }
+        if let mode = v.indicatorMode { monitor.indicatorMode = mode }
         monitor.resetAll()
         resumeHotkeys()
         if !v.windowsLines.isEmpty { store.windowsLines = v.windowsLines }

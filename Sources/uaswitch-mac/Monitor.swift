@@ -142,6 +142,11 @@ final class Monitor {
     /// Скасування (Backspace, повернення автовиправлення вручну) і перетворення виділеного сюди не входять.
     var onCorrected: ((_ auto: Bool) -> Void)?
     var sound = false, flash = true // `Sound` (на macOS за замовчуванням вимкнено), `Flash`
+    /// M8.3: мітка біля курсора (`IndicatorMode`, `IndicatorBig`, `IndicatorHideFullScreen` у Windows); лише зберігаються тут.
+    var indicatorMode = IndicatorMode.change
+    var indicatorBig = false, indicatorHideFullScreen = true
+    /// Натискання клавіш, модифікаторів і кліки зі слухача — для мітки. Колбек має бути миттєвим.
+    var onInput: ((CGEventType, CGEventFlags) -> Void)?
     var verbose = false
 
     struct Key { let code: UInt16; var shift: Bool; var caps: Bool; var late = false } // late: надруковано ще в старій розкладці (перемикання запізнилось)
@@ -277,6 +282,7 @@ final class Monitor {
     func handle(_ type: CGEventType, _ ev: CGEvent) { // internal: тести подають події напряму, без tap і без HID
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return }
         if ev.getIntegerValueField(.eventSourceUserData) == Self.magic { return }
+        onInput?(type, ev.flags)
         if type == .keyDown || type == .flagsChanged { capsOn = ev.flags.contains(.maskAlphaShift) }
         if type == .leftMouseDown || type == .rightMouseDown { inputs &+= 1; reset(); return }
         if type == .flagsChanged { handleFlags(ev); return }

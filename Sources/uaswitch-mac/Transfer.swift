@@ -15,7 +15,7 @@ enum Transfer {
     static let excludedKey = "MacExcludedApps", languagesKey = "MacAppLanguages"
     /// Ключі `Settings.cs`, яких немає на macOS.
     static let windowsKeys: Set<String> = ["PauseHotkeys", "PauseKey", "CapsSwitch", "Theme", "WelcomeShown", "CheckUpdates", "SkippedVersion",
-        "LastUpdateCheck", "IndicatorMode", "IndicatorBig", "IndicatorNumLock", "IndicatorHideFullScreen", "NoStickyPrompt",
+        "LastUpdateCheck", "IndicatorNumLock", "NoStickyPrompt",
         "AppLanguages", "ReplaceDefaultsAdded", "ExcludedApps"]
 
     struct Failure: Error, Equatable { let text: String; init(_ text: String) { self.text = text } }
@@ -27,6 +27,7 @@ enum Transfer {
         var excluded: ExcludedApps?
         var languages: AppLanguages?
         var iconStyle: String?
+        var indicatorMode: String?
         var windowsLines: [String] = []
     }
 
@@ -45,6 +46,7 @@ enum Transfer {
         lines += SettingsStore.items.map { "\($0.key)=\($0.inverted ? !m[keyPath: $0.path] : m[keyPath: $0.path])" }
         lines += SettingsStore.toolKeyNames.map { "\($0.1)=\(m.toolKeys.key($0.0))" }
         lines.append("\(StatusIcon.key)=\(m.iconStyle)")
+        lines.append("\(IndicatorMode.key)=\(m.indicatorMode)")
         lines.append("# Лише macOS (Windows ці рядки пропускає): програми за bundle id")
         lines.append("\(excludedKey)=\(m.excluded.joined)")
         lines.append("\(languagesKey)=\(m.appLanguages.joined)")
@@ -125,6 +127,8 @@ enum Transfer {
                 if let v = ["true": true, "false": false][raw.lowercased()] { p.values.flags[key] = v } else { bad.append(t) }
             } else if let tool = SettingsStore.toolKeyNames.first(where: { $0.1 == key })?.0 {
                 if let k = Int(raw), TextToolKeys.isValid(k) { p.values.keys[tool] = k } else { bad.append(t) }
+            } else if key == IndicatorMode.key {
+                if IndicatorMode.all.contains(raw) { p.values.indicatorMode = raw } else { bad.append(t) }
             } else if key == StatusIcon.key {
                 if StatusIcon.windowsStyles.contains(raw) { p.values.iconStyle = raw } else { bad.append(t) }
             } else if key == excludedKey { p.values.excluded = ExcludedApps.parse(raw) }
@@ -163,7 +167,7 @@ enum Transfer {
         "Enabled": "UaSwitch увімкнено", "AutoMode": "Виправляти слова після пробілу", "EarlySwitch": "Виправлення під час введення",
         "AutoComma": "Коми перед сполучниками", "SpaceAfterPunct": "Пробіл після розділових знаків", "FixApostrophe": "Апостроф", "FixG": "Літера «ґ»",
         "FixCaps": "Випадковий Caps Lock", "FixTwoCaps": "Дві великі літери на початку", "SentenceCaps": "Велика літера на початку речення",
-        "SkipPasswords": "Не виправляти слова, схожі на паролі", "Sound": "Тихий звук при виправленні", "Flash": "Підсвічувати значок при виправленні", "PauseInGames": "Пауза у повноекранних програмах", "AutoReplace": "Автозаміна",
+        "SkipPasswords": "Не виправляти слова, схожі на паролі", "Sound": "Тихий звук при виправленні", "Flash": "Підсвічувати значок при виправленні", "IndicatorBig": "Більша мітка біля курсора", "IndicatorHideFullScreen": "Ховати мітку в повноекранному режимі", "PauseInGames": "Пауза у повноекранних програмах", "AutoReplace": "Автозаміна",
         "RespectManual": "Не виправляти перше слово після ручної зміни розкладки", "FixOtherCyrillic": "Виправляти англійські слова (RU/BE)",
         "FixUaInRu": "Виправляти українські слова (RU/BE, бета)", "HotkeyTranslit": "Гаряча клавіша транслітерації", "HotkeyAmount": "Гаряча клавіша суми прописом",
         "HotkeyCase": "Гаряча клавіша регістру", "HotkeyConvert": "Гаряча клавіша виправлення", "DoubleShift": "Подвійний Shift", "DoubleCtrl": "Подвійний Control",
@@ -183,6 +187,7 @@ enum Transfer {
             if let new = p.values.keys[tool], new != now { out.settings.append("\(titles[name] ?? name): ⌃⌥\(letter(now)) → ⌃⌥\(letter(new))") }
         }
         // «mono» й «dot» виглядають тут так само, як «text»: таку заміну показувати нема чим
+        if let new = p.values.indicatorMode, new != m.indicatorMode { out.settings.append("Мітка біля курсора: \(IndicatorMode.title(m.indicatorMode)) → \(IndicatorMode.title(new))") }
         if let new = p.values.iconStyle, StatusIcon.isFlags(new) != StatusIcon.isFlags(m.iconStyle) { out.settings.append("Значок у меню-барі: \(StatusIcon.title(m.iconStyle)) → \(StatusIcon.title(new))") }
         /// Той самий вміст в іншому порядку — не зміна: порожній блок лякав би попередженням про заміну.
         func differs(_ c: Change) -> Bool { !(c.added.isEmpty && c.removed.isEmpty && c.changed.isEmpty) }

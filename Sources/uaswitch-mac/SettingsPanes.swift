@@ -43,6 +43,11 @@ final class ActionButton: NSButton {
     }
 }
 
+final class ActionPopUp: NSPopUpButton {
+    var run: (Int) -> Void = { _ in }
+    @objc func fire() { run(indexOfSelectedItem) }
+}
+
 private final class ActionSwitch: NSSwitch {
     var run: (Bool) -> Void = { _ in }
     @objc func fire() { run(state == .on) }
@@ -115,6 +120,7 @@ class PaneViewController: NSViewController {
     /// Перемикачі за ключем `SettingsStore`.
     private(set) var switches: [String: NSSwitch] = [:]
     var buttons: [String: ActionButton] = [:]
+    private(set) var popups: [String: ActionPopUp] = [:]
     private(set) var labels: [String: NSTextField] = [:]
     private(set) var recording: TextTool?
     private var keyMonitor: Any?
@@ -236,6 +242,21 @@ class PaneViewController: NSViewController {
             return line
         })
         fill(secondary("Пауза позначається «⏸», програма-виняток — «×» поряд зі значком."))
+        let modes = ActionPopUp()
+        modes.addItems(withTitles: IndicatorMode.all.map(IndicatorMode.title))
+        modes.setAccessibilityLabel("Показувати мітку")
+        modes.target = modes; modes.action = #selector(ActionPopUp.fire)
+        modes.run = { [weak self] i in self?.controller.setIndicatorMode(IndicatorMode.all[i]); self?.sync() }
+        popups[IndicatorMode.key] = modes
+        syncers.append { [weak self, weak modes] in
+            guard let self else { return }
+            modes?.selectItem(at: IndicatorMode.all.firstIndex(of: self.monitor.indicatorMode) ?? 1)
+        }
+        group("Мітка біля курсора", [
+            row("Показувати мітку", "Мова біля текстового курсора чи вказівника; «⇪» — увімкнено Caps Lock.", [modes]),
+            toggle("IndicatorBig", "Більша мітка"),
+            toggle("IndicatorHideFullScreen", "Ховати в повноекранному режимі"),
+        ])
         group("Сигнал виправлення", [
             toggle("Sound", "Тихий звук при виправленні"),
             toggle("Flash", "Підсвічувати значок при виправленні"),

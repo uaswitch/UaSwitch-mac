@@ -443,6 +443,245 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     wait(0.5); Feedback.sample?.volume = volume
     m82("справжній NSSound не тримає головний потік", worst < 0.01, "\(worst * 1000) мс")
 
+    // MARK: M8.3 — мітка біля курсора
+    func m83(_ name: String, _ v: Bool, _ detail: String = "") { check("M8.3: " + name, v, detail) }
+    let screen = NSRect(x: 0, y: 0, width: 1000, height: 800), size = NSSize(width: 40, height: 20)
+    func at(_ caret: NSRect?, _ mouse: NSPoint) -> NSPoint { Indicator.origin(caret: caret, mouse: mouse, size: size, screen: screen) }
+    m83("біля текстового курсора — праворуч, по центру рядка", at(NSRect(x: 100, y: 500, width: 1, height: 16), .zero) == NSPoint(x: 107, y: 498))
+    m83("без курсора — праворуч-нижче вказівника", at(nil, NSPoint(x: 100, y: 500)) == NSPoint(x: 114, y: 460))
+    m83("біля правого й нижнього країв — по інший бік", at(nil, NSPoint(x: 990, y: 10)) == NSPoint(x: 940, y: 18), "\(at(nil, NSPoint(x: 990, y: 10)))")
+    let side = NSRect(x: -800, y: 100, width: 800, height: 600), onSecond = Indicator.origin(caret: nil, mouse: NSPoint(x: -5, y: 400), size: size, screen: side)
+    m83("другий монітор: мітка не виходить за його межі", side.contains(NSRect(origin: onSecond, size: size)), "\(onSecond)")
+    // межі курсора як у NSTextView: порожній діапазон — на рядок вище (y згори вниз)
+    func place(_ index: Int, _ rects: [Int: CGRect], _ previous: String = "а") -> CGRect? {
+        Indicator.caretRect(at: index, bounds: { r in r.length == 0 ? CGRect(x: 40, y: 80, width: 0, height: 20) : rects[r.location] }, string: { _ in previous })
+    }
+    let cPrev = CGRect(x: 30, y: 100, width: 10, height: 20), cNext = CGRect(x: 40, y: 100, width: 8, height: 20)
+    m83("курсор: лівий край символу після нього", place(3, [2: cPrev, 3: cNext]) == CGRect(x: 40, y: 100, width: 0, height: 20))
+    m83("курсор у кінці тексту: правий край символу перед ним", place(3, [2: cPrev]) == CGRect(x: 40, y: 100, width: 0, height: 20))
+    m83("курсор у порожньому останньому рядку: рядком нижче за перенос", place(3, [2: cPrev], "\n") == CGRect(x: 40, y: 120, width: 0, height: 20))
+    m83("курсор у порожньому полі: лишається порожній діапазон", place(0, [:]) == CGRect(x: 40, y: 80, width: 0, height: 20))
+    m83("напис: «⇪» лише з Caps Lock", [Indicator.label("UA", caps: false), Indicator.label("EN", caps: true)] == ["UA", "EN ⇪"])
+
+    _ = NSApplication.shared
+    let (im, imc, ims83) = fresh()
+    m83("стандартно: під час перемикання, звичайний розмір, ховати на весь екран", im.indicatorMode == "switch" && !im.indicatorBig && im.indicatorHideFullScreen)
+    let mark = Indicator(monitor: im)
+    var base = "EN", caps = false, secure = false, app = "com.example.app", reads = 0, pointer = NSPoint(x: -9000, y: -9000)
+    var found = Indicator.Probe(inText: false, secure: false, caret: NSRect(x: -9500, y: -9500, width: 1, height: 16), fullScreen: false)
+    mark.base = { base }; mark.capsOn = { caps }; mark.secureInput = { secure }; mark.front = { (getpid(), app) }
+    mark.mouse = { pointer }; let offScreen = NSRect(x: -10000, y: -10000, width: 2000, height: 1000) // поза справжнім екраном
+    mark.screens = { [(offScreen, offScreen)] }
+    mark.queue = nil; mark.read = { _, _ in reads += 1; return found }
+    mark.apply()
+    m83("перемикання: у спокої схована, нічого не читає й не підписана", !mark.visible && reads == 0 && mark.activeSources.isEmpty, "\(reads) \(mark.activeSources)")
+    mark.input(.keyDown); mark.input(.leftMouseDown); mark.input(.flagsChanged); wait(0.15)
+    m83("перемикання: набір, кліки й Shift нічого не запускають", !mark.visible && reads == 0 && mark.activeSources.isEmpty)
+    base = "UA"; mark.layoutChanged(); wait(0.1)
+    m83("зміна розкладки показує «UA»", mark.visible && mark.panel.label.stringValue == "UA" && mark.panel.isVisible)
+    m83("панель не забирає фокус і пропускає кліки", !mark.panel.canBecomeKey && !mark.panel.canBecomeMain && mark.panel.ignoresMouseEvents && mark.panel.styleMask.contains(.nonactivatingPanel) && !mark.panel.isKeyWindow)
+    m83("панель не ховається разом із програмою (закриття налаштувань)", !mark.panel.canHide)
+    wait(1.7)
+    m83("через 1,5 с гасне й знімає таймери та стеження за мишею", !mark.visible && !mark.panel.isVisible && mark.activeSources.isEmpty, "\(mark.activeSources)")
+    caps = true; mark.input(.flagsChanged, .maskAlphaShift); wait(0.15)
+    m83("Caps Lock показує «UA ⇪»", mark.visible && mark.panel.label.stringValue == "UA ⇪")
+    let small = mark.panel.frame.size
+    imc.set(\.indicatorBig, true); mark.apply()
+    m83("більша мітка справді більша", mark.panel.frame.width > small.width && mark.panel.frame.height > small.height, "\(small) \(mark.panel.frame.size)")
+    imc.set(\.indicatorBig, false); caps = false; wait(1.7)
+
+    imc.setIndicatorMode("always"); mark.apply()
+    m83("завжди: видима, перечитує раз на секунду", mark.visible && mark.activeSources.contains("таймер"))
+    pointer.x += 20; mark.refresh() // набір був на початку перевірок: після руху миші він не рахується
+    m83("завжди без набору — біля вказівника", mark.panel.frame.origin == Indicator.origin(caret: nil, mouse: pointer, size: mark.panel.frame.size, screen: offScreen), "\(mark.panel.frame.origin)")
+    mark.input(.keyDown); wait(0.15)
+    m83("завжди під час набору — біля текстового курсора", mark.panel.frame.origin.x == found.caret!.maxX + 6, "\(mark.panel.frame.origin)")
+    pointer.x += 50; mark.refresh()
+    m83("поворухнули мишу — знову біля вказівника", mark.panel.frame.origin.x == pointer.x + 14, "\(mark.panel.frame.origin)")
+    secure = true; mark.refresh()
+    m83("Secure Input: схована", !mark.visible); secure = false
+    found.secure = true; mark.refresh()
+    m83("поле пароля: схована", !mark.visible); found.secure = false
+    app = "com.apple.Terminal"; mark.refresh()
+    m83("програма-виняток: схована", !mark.visible); app = "com.example.app"
+    found.fullScreen = true; mark.spaceChanged()
+    let hidden = !mark.visible
+    imc.set(\.indicatorHideFullScreen, false); mark.apply()
+    m83("повний екран: ховається лише з увімкненим перемикачем", hidden && mark.visible)
+    imc.set(\.indicatorHideFullScreen, true); found.fullScreen = false; mark.spaceChanged()
+    reads = 0; imc.set(\.paused, true); mark.apply()
+    m83("пауза: схована, без читання й таймерів", !mark.visible && reads == 0 && mark.activeSources.isEmpty, "\(reads) \(mark.activeSources)")
+    imc.set(\.paused, false)
+
+    imc.setIndicatorMode("text"); mark.apply()
+    m83("у текстових полях: поза полем схована й без таймера", !mark.visible && mark.activeSources.isEmpty, "\(mark.activeSources)")
+    found.inText = true; mark.input(.leftMouseDown); wait(0.15)
+    m83("у полі тексту — біля курсора", mark.visible && mark.panel.frame.origin.x == found.caret!.maxX + 6)
+    found.caret = nil; mark.refresh()
+    m83("програма не показує курсор — біля вказівника", mark.visible && mark.panel.frame.origin.x == pointer.x + 14)
+    imc.setIndicatorMode("off"); mark.apply()
+    reads = 0; mark.input(.keyDown); mark.layoutChanged(); mark.appChanged(); wait(0.2)
+    m83("вимкнено: нічого не показує, не читає й не тримає", !mark.visible && reads == 0 && mark.activeSources.isEmpty, "\(reads) \(mark.activeSources)")
+
+    // повільний AX не тримає головний потік
+    imc.setIndicatorMode("always"); mark.queue = DispatchQueue(label: "selftest.indicator")
+    let gate = NSLock(); var slowReads = 0
+    mark.read = { _, _ in Thread.sleep(forTimeInterval: 0.3); gate.lock(); slowReads += 1; gate.unlock(); return Indicator.Probe() }
+    let t0 = Date(); mark.apply(); for _ in 0..<100 { mark.input(.keyDown); mark.refresh() }
+    let spent = Date().timeIntervalSince(t0); wait(0.9)
+    m83("повільне читання: головний потік не чекає, черга не накопичується", spent < 0.1 && slowReads <= 3, "\(Int(spent * 1000)) мс, \(slowReads)")
+    imc.setIndicatorMode("off"); mark.apply(); wait(0.4)
+
+    // MARK: M8.3 — зауваження незалежного аудиту
+    do {
+        let (am, ac, _) = fresh()
+        let main = (frame: NSRect(x: -10000, y: -10000, width: 1000, height: 800), visible: NSRect(x: -10000, y: -9950, width: 1000, height: 726))
+        var front: (pid: pid_t, id: String?) = (99991, "com.example.app"), secure = false, reads = 0, fullChecks = 0
+        var found = Indicator.Probe(inText: true, secure: false, caret: NSRect(x: -9500, y: -9500, width: 1, height: 16), fullScreen: false)
+        func make() -> Indicator {
+            let i = Indicator(monitor: am)
+            i.base = { "UA" }; i.capsOn = { false }; i.secureInput = { secure }; i.front = { front }
+            i.mouse = { NSPoint(x: -9800, y: -9800) }; i.screens = { [main] }; i.queue = nil
+            i.read = { _, full in reads += 1; if full { fullChecks += 1 }; return found }
+            return i
+        }
+
+        // 1. винятки, Secure Input і захищені поля: без читання й підписки
+        for mode in ["text", "always"] {
+            ac.setIndicatorMode(mode)
+            let i = make(); front = (99991, "com.example.app"); i.apply(); wait(0.1)
+            m83("аудит 1 (\(mode)): звичайна програма читається й підписується", reads > 0 && i.observed == 99991 && i.visible)
+            front = (99992, "com.apple.Terminal"); reads = 0; i.appChanged()
+            let hiddenAtOnce = !i.visible
+            i.input(.keyDown); i.input(.leftMouseDown); i.layoutChanged(); i.refresh(); wait(0.3)
+            m83("аудит 1 (\(mode)): у винятку схована одразу, нічого не читає, без підписки й таймерів", hiddenAtOnce && reads == 0 && i.observed == 0 && !i.activeSources.contains("таймер") && !i.activeSources.contains("AX"), "\(reads) \(i.activeSources)")
+            front = (99991, "com.example.app"); i.appChanged(); wait(0.2)
+            secure = true; reads = 0; i.appChanged()
+            let hiddenSecure = !i.visible
+            i.input(.leftMouseDown); i.refresh(); wait(1.4)
+            m83("аудит 1 (\(mode)): Secure Input — схована, без читання й підписки", hiddenSecure && reads == 0 && i.observed == 0 && !i.visible, "\(reads)")
+            secure = false; wait(1.4)
+            m83("аудит 1 (\(mode)): після Secure Input повертається сама", reads > 0 && i.visible && i.observed == 99991)
+            found.secure = true; i.focusChanged(kAXFocusedUIElementChangedNotification as String); wait(0.2)
+            m83("аудит 1 (\(mode)): поле пароля — схована й без підписки", !i.visible && i.observed == 0 && !i.activeSources.contains("AX"))
+            found.secure = false; wait(1.4)
+            m83("аудит 1 (\(mode)): вийшли з поля пароля — знову видима й підписана", i.visible && i.observed == 99991)
+            i.stop()
+        }
+
+        // Secure Input ще ввімкнений у мить перемикання й гасне одразу після нього (пароль → інша програма).
+        // Свіжий екземпляр: секундний таймер не встигає спрацювати й приховати відсутність повторного читання.
+        for mode in ["text", "always"] {
+            ac.setIndicatorMode(mode); front = (99991, "com.example.app"); secure = false
+            let i = make(); i.apply(); wait(0.1)
+            secure = true; i.appChanged(); secure = false; wait(0.25)
+            m83("аудит 1 (\(mode)): Secure Input згас одразу після перемикання — мітка повертається без секундної затримки", i.visible && i.observed == 99991, "\(i.visible) \(i.activeSources)")
+            i.stop()
+        }
+
+        // 2. застарілий результат читання
+        ac.setIndicatorMode("text")
+        for (title, change) in [("інша програма", 0), ("інший фокус тієї ж програми", 1), ("клік", 2), ("увімкнувся Secure Input", 3)] {
+            front = (99991, "com.example.app"); secure = false
+            let i = make(); var first = true
+            i.read = { [unowned i] _, _ in
+                guard first else { return Indicator.Probe(inText: false) }
+                first = false
+                switch change {
+                case 0: front = (99992, "com.example.other"); i.appChanged()
+                case 1: i.focusChanged(kAXFocusedUIElementChangedNotification as String)
+                case 2: i.input(.leftMouseDown)
+                default: secure = true
+                }
+                return Indicator.Probe(inText: true, caret: NSRect(x: -9500, y: -9500, width: 1, height: 16))
+            }
+            i.apply()
+            let stale = !i.visible
+            wait(0.3)
+            m83("аудит 2: \(title) під час читання — старий результат відкинуто", stale && !i.visible, "\(stale) \(i.visible)")
+            i.stop(); secure = false
+        }
+
+        // 3. очищення
+        front = (99991, "com.example.app"); ac.setIndicatorMode("always")
+        weak var gone: Indicator?
+        var panel: NSPanel?, timers: [Timer] = []
+        autoreleasepool {
+            let i = make(); i.apply(); i.layoutChanged(); i.input(.keyDown)
+            gone = i; panel = i.panel; timers = i.timers
+        }
+        wait(0.1)
+        m83("аудит 3: звільнення знімає таймери, спостерігач і панель", gone == nil && !timers.isEmpty && timers.allSatisfy { !$0.isValid } && panel?.isVisible == false, "\(gone == nil) \(timers.map(\.isValid))")
+        let stopped = make(); stopped.apply(); stopped.stop(); wait(1.2)
+        m83("аудит 3: stop() нічого не лишає", stopped.activeSources.isEmpty && !stopped.visible, "\(stopped.activeSources)")
+
+        // 4. монітор — за frame, позиція — у visibleFrame
+        let side = (frame: NSRect(x: -9000, y: -10000, width: 1000, height: 800), visible: NSRect(x: -8930, y: -10000, width: 930, height: 776))
+        let top = (frame: NSRect(x: -10000, y: -9200, width: 1000, height: 800), visible: NSRect(x: -10000, y: -9200, width: 1000, height: 776))
+        found.caret = nil
+        for (title, point, expected) in [("бічний Dock другого монітора", NSPoint(x: -8990, y: -9600), side), ("монітор згори", NSPoint(x: -9500, y: -9170), top), ("нижній Dock понад 60 pt", NSPoint(x: -9500, y: -9990), (frame: main.frame, visible: NSRect(x: -10000, y: -9900, width: 1000, height: 676)))] {
+            let i = make(); let first = title.hasPrefix("нижній") ? expected : main
+            i.screens = { title.hasPrefix("нижній") ? [first] : [main, side, top] }; i.mouse = { point }
+            i.apply()
+            m83("аудит 4: \(title)", i.visible && expected.visible.contains(i.panel.frame), "\(i.panel.frame)")
+            i.stop()
+        }
+        found.caret = NSRect(x: -9500, y: -9500, width: 1, height: 16)
+
+        // 5. повний екран не опитується на кожне натискання
+        let f = make(); f.apply(); wait(0.1)
+        fullChecks = 0
+        for _ in 0..<20 { f.input(.keyDown); f.refresh() }
+        m83("аудит 5: двадцять натискань — без нових перевірок повного екрана", fullChecks == 0, "\(fullChecks)")
+        found.fullScreen = true; f.spaceChanged()
+        let hid = !f.visible
+        found.fullScreen = false; f.refresh()
+        m83("аудит 5: зміна простору перевіряє одразу, далі результат пам'ятається", hid && !f.visible && fullChecks == 1, "\(fullChecks)")
+        f.focusChanged(kAXWindowResizedNotification as String); wait(0.15)
+        m83("аудит 5: зміна розміру вікна перевіряє знову", f.visible && fullChecks == 2, "\(fullChecks)")
+
+        // 6. панель прибрали ззовні
+        f.panel.orderOut(nil); f.refresh()
+        m83("аудит 6: прибрану ззовні панель повертає", f.panel.isVisible)
+        f.stop()
+
+        // 7. джерело введення без коду мови
+        m83("аудит 7: порожній код мови — «··»", [Indicator.base(isUa: false, language: ""), Indicator.base(isUa: false, language: nil), Indicator.base(isUa: false, language: "en-US"), Indicator.base(isUa: true, language: "uk")] == ["··", "··", "EN", "UA"])
+
+        // 8. пауза й Caps Lock із прапорів події
+        ac.setIndicatorMode("switch")
+        var base = "UA"
+        let p = make(); p.base = { base }; p.apply()
+        p.input(.flagsChanged, .maskAlphaShift)
+        wait(0.15)
+        m83("аудит 8: Caps Lock — з прапорів події, а не із загального стану", p.visible && p.panel.label.stringValue == "UA ⇪", p.panel.label.stringValue)
+        ac.set(\.paused, true); p.apply()
+        base = "EN"; p.layoutChanged(); p.input(.keyDown); p.input(.flagsChanged); p.appChanged()
+        m83("аудит 8: на паузі жодних таймерів", p.activeSources.isEmpty && p.timers.isEmpty, "\(p.activeSources)")
+        ac.set(\.paused, false); p.apply(); wait(0.15)
+        m83("аудит 8: після паузи не спалахує через зміну на паузі", !p.visible)
+        p.stop(); ac.setIndicatorMode("off")
+    }
+
+    // сховище, імпорт та експорт
+    func markLines(_ m: Monitor, _ s: SettingsStore) -> [String] { ((try? Transfer.export(m, windowsLines: s.windowsLines)) ?? "").components(separatedBy: "\r\n").filter { $0.hasPrefix("Indicator") } }
+    imc.setIndicatorMode("text"); imc.set(\.indicatorBig, true); imc.set(\.indicatorHideFullScreen, false)
+    let markAgain = Monitor(detector: detector, layouts: layouts, dataDir: im.exceptions.url.deletingLastPathComponent()); ims83.load(into: markAgain)
+    m83("вибір переживає перезапуск і йде в експорт ключами Windows", markAgain.indicatorMode == "text" && markAgain.indicatorBig && !markAgain.indicatorHideFullScreen
+        && markLines(im, ims83) == ["IndicatorBig=true", "IndicatorHideFullScreen=false", "IndicatorMode=text"], "\(markLines(im, ims83))")
+    let (o83, _, os83) = fresh()
+    UserDefaults(suiteName: "\(suite).\(number)")!.set(["IndicatorMode=always", "IndicatorBig=true", "IndicatorNumLock=true", "IndicatorHideFullScreen=false"], forKey: "WindowsSettings"); os83.load(into: o83)
+    m83("рядки, запам'ятовані давнішим імпортом, діють і не дублюються; Num Lock лишається для Windows", o83.indicatorMode == "always" && o83.indicatorBig && !o83.indicatorHideFullScreen
+        && os83.windowsLines == ["IndicatorNumLock=true"] && markLines(o83, os83) == ["IndicatorBig=true", "IndicatorHideFullScreen=false", "IndicatorMode=always", "IndicatorNumLock=true"], "\(markLines(o83, os83))")
+    let (w83, wc83, ws83) = fresh()
+    let markFile = parse("@@@ settings.ini\nIndicatorMode=off\nIndicatorBig=true\nIndicatorNumLock=false\n", w83)!
+    m83("перегляд називає зміни мітки", Transfer.preview(markFile, w83).settings.contains("Мітка біля курсора: Під час перемикання → Вимкнено") && Transfer.preview(markFile, w83).settings.count == 2, "\(Transfer.preview(markFile, w83).settings)")
+    wc83.apply(markFile.values)
+    m83("імпорт застосовує режим і розмір, Num Lock повертає в експорт", w83.indicatorMode == "off" && w83.indicatorBig && ws83.windowsLines == ["IndicatorNumLock=false"])
+    m83("невідомий режим у файлі — попередження, не застосовується", parse("@@@ settings.ini\nIndicatorMode=zzz\n", w83).map { $0.values.indicatorMode == nil && $0.warnings.count == 1 } == true)
+    wc83.reset()
+    m83("скидання повертає стандартні", w83.indicatorMode == "switch" && !w83.indicatorBig && w83.indicatorHideFullScreen)
+
     // скидання
     let (r, rc, rs) = fresh(); fill(r, rc); rs.windowsLines = ["Theme=dark"]
     let lists = files(r)
@@ -457,7 +696,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
             let package = try Transfer.read(dir.appendingPathComponent("win.uaswitch"), currentKeys: p.toolKeys)
             try Transfer.apply(package, to: pc)
             ok("Windows-паритет: файл Windows прочитано без попереджень і застосовано", package.warnings.isEmpty && !p.autoMode && !p.fixG && p.fixUaInRu && p.toolKeys.key(.translit) == 89
-               && p.iconStyle == "flags" && !p.sound && !p.flash && p.exceptions.all == ["ghbd", "комп'ютер", "шт"] && p.force.all == ["gta", "пеф"] && p.replacements.count == 2, "\(package.warnings)")
+               && p.iconStyle == "flags" && !p.sound && !p.flash && p.indicatorMode == "text" && p.indicatorBig && !p.indicatorHideFullScreen && p.exceptions.all == ["ghbd", "комп'ютер", "шт"] && p.force.all == ["gta", "пеф"] && p.replacements.count == 2, "\(package.warnings)")
             ok("Windows-паритет: експорт macOS записано", FileStamp.write(try Transfer.export(p, windowsLines: ps.windowsLines), to: dir.appendingPathComponent("mac.uaswitch")))
         } catch { ok("Windows-паритет", false, "\(error)") }
     }

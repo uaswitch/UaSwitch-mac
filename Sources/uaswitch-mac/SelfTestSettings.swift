@@ -16,7 +16,8 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     // стандартні значення з `Settings.cs` (Windows), крім `Sound`; `macOnly` — лише macOS
     let windows: [String: Bool] = ["Enabled": true, "AutoMode": true, "EarlySwitch": true, "AutoComma": true, "SpaceAfterPunct": true, "FixApostrophe": true, "FixG": true,
         "FixCaps": true, "FixTwoCaps": true, "SentenceCaps": true, "SkipPasswords": true, "PauseInGames": true, "AutoReplace": true, "RespectManual": true,
-        "FixOtherCyrillic": true, "FixUaInRu": false, "HotkeyTranslit": true, "HotkeyAmount": true, "HotkeyCase": true, "DoubleShift": true, "DoubleCtrl": true, "Sound": false /* рішення для macOS; у Windows — true */, "Flash": true]
+        "FixOtherCyrillic": true, "FixUaInRu": false, "HotkeyTranslit": true, "HotkeyAmount": true, "HotkeyCase": true, "DoubleShift": true, "DoubleCtrl": true, "Sound": false /* рішення для macOS; у Windows — true */, "Flash": true,
+        "IndicatorBig": false, "IndicatorHideFullScreen": true]
     let macOnly: Set<String> = ["HotkeyConvert", "BackspaceUndo", "UndoAddsException"]
     let diff = SettingsStore.items.filter { macOnly.contains($0.key) ? !$0.standard : windows[$0.key] != $0.standard }.map { $0.key }
     ok("стандартні значення збігаються з Windows", diff.isEmpty && Set(SettingsStore.items.map { $0.key }) == Set(windows.keys).union(macOnly), "\(diff)")

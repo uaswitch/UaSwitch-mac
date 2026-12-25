@@ -41,6 +41,8 @@ final class SettingsStore {
         Item(key: "DoubleCtrl", path: \.doubleCtrl, standard: true, inverted: false),
         Item(key: "Sound", path: \.sound, standard: false, inverted: false),
         Item(key: "Flash", path: \.flash, standard: true, inverted: false),
+        Item(key: "IndicatorBig", path: \.indicatorBig, standard: false, inverted: false),
+        Item(key: "IndicatorHideFullScreen", path: \.indicatorHideFullScreen, standard: true, inverted: false),
         // Лише macOS-меню: у Settings.cs окремих ключів для них немає
         Item(key: "BackspaceUndo", path: \.backspaceUndo, standard: true, inverted: false),
         Item(key: "UndoAddsException", path: \.undoAddsException, standard: true, inverted: false),
@@ -62,7 +64,7 @@ final class SettingsStore {
     }
 
     /// Ключі, які імпорт M7.7 ще вважав «лише для Windows» і міг запам'ятати рядком.
-    private static let adopted: Set<String> = [StatusIcon.key, "Sound", "Flash"]
+    private static let adopted: Set<String> = [StatusIcon.key, "Sound", "Flash", IndicatorMode.key, "IndicatorBig", "IndicatorHideFullScreen"]
     private func legacy(_ key: String) -> String? {
         guard Self.adopted.contains(key) else { return nil }
         return defaults.stringArray(forKey: Self.windowsLinesKey)?.last { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)) }
@@ -109,6 +111,11 @@ final class SettingsStore {
         return [defaults.string(forKey: StatusIcon.key), legacy(StatusIcon.key)].compactMap { $0 }.first { StatusIcon.windowsStyles.contains($0) }
     }
 
+    /// Режим мітки: власний запис або рядок, запам'ятований імпортом до M8.3; невідомий → стандартний.
+    private func storedIndicatorMode() -> String? {
+        [defaults.string(forKey: IndicatorMode.key), legacy(IndicatorMode.key)].compactMap { $0 }.first { IndicatorMode.all.contains($0) }
+    }
+
     /// Застосувати збережене до Monitor; усе, чого немає чи що пошкоджено, лишається стандартним.
     @discardableResult
     func load(into m: Monitor) -> Int {
@@ -119,6 +126,7 @@ final class SettingsStore {
         for (tool, name) in Self.toolKeyNames { if let k = storedKey(name) { keys.set(tool, k); applied += 1 } }
         m.toolKeys = keys
         if let style = storedIconStyle() { m.iconStyle = style; applied += 1 } else { m.iconStyle = StatusIcon.text }
+        if let mode = storedIndicatorMode() { m.indicatorMode = mode; applied += 1 } else { m.indicatorMode = IndicatorMode.change }
         for i in Self.items {
             let v = stored(i.key) ?? i.standard
             if stored(i.key) != nil { applied += 1 }
@@ -133,6 +141,7 @@ final class SettingsStore {
         defaults.set(m.excluded.joined, forKey: Self.excludedKey)
         defaults.set(m.appLanguages.joined, forKey: Self.appLanguagesKey)
         defaults.set(m.iconStyle, forKey: StatusIcon.key)
+        defaults.set(m.indicatorMode, forKey: IndicatorMode.key)
         for (tool, name) in Self.toolKeyNames { defaults.set(m.toolKeys.key(tool), forKey: name) }
     }
 
@@ -151,7 +160,7 @@ final class SettingsStore {
     }
 
     /// Усі ключі, які змінює імпорт, — для журналу відновлення.
-    private static var importKeys: [String] { items.map(\.key) + toolKeyNames.map(\.1) + [excludedKey, appLanguagesKey, windowsLinesKey, StatusIcon.key] }
+    private static var importKeys: [String] { items.map(\.key) + toolKeyNames.map(\.1) + [excludedKey, appLanguagesKey, windowsLinesKey, StatusIcon.key, IndicatorMode.key] }
     private static let windowsLinesKey = "WindowsSettings"
     /// Точні записи зараз (чого немає, того й у знімку немає).
     func snapshot() -> [String: Any] { Dictionary(uniqueKeysWithValues: Self.importKeys.compactMap { k in defaults.object(forKey: k).map { (k, $0) } }) }
@@ -160,5 +169,5 @@ final class SettingsStore {
     func flush() { defaults.synchronize() }
 
     /// Прибрати всі записи (повернення до стандартних значень).
-    func reset() { windowsLines = [];  for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey); defaults.removeObject(forKey: Self.appLanguagesKey); defaults.removeObject(forKey: StatusIcon.key); for (_, n) in Self.toolKeyNames { defaults.removeObject(forKey: n) } }
+    func reset() { windowsLines = [];  for i in Self.items { defaults.removeObject(forKey: i.key) }; defaults.removeObject(forKey: Self.excludedKey); defaults.removeObject(forKey: Self.appLanguagesKey); defaults.removeObject(forKey: StatusIcon.key); defaults.removeObject(forKey: IndicatorMode.key); for (_, n) in Self.toolKeyNames { defaults.removeObject(forKey: n) } }
 }
