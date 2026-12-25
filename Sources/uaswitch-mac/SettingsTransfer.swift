@@ -66,7 +66,7 @@ final class DataPaneViewController: PaneViewController {
         let changes = framed(list)
         previewArea.orientation = .vertical; previewArea.alignment = .leading; previewArea.spacing = 6
         // Кнопки — над змінами: довгий список не виштовхує їх за край вікна
-        for v in [NSTextField(labelWithString: "Попередній перегляд"), warning, actions, changes] { previewArea.addArrangedSubview(v) }
+        for v in [heading("Попередній перегляд"), warning, actions, changes] { previewArea.addArrangedSubview(v) }
         warning.widthAnchor.constraint(equalTo: previewArea.widthAnchor).isActive = true
         changes.widthAnchor.constraint(equalTo: previewArea.widthAnchor).isActive = true
         previewArea.isHidden = true
@@ -74,7 +74,7 @@ final class DataPaneViewController: PaneViewController {
 
         group("Скидання", [row("Скинути налаштування", "Стандартні значення налаштувань, гарячих клавіш і списків програм. Слова-винятки, примусове виправлення й автозаміна не видаляються.",
                                 [button("reset", "Скинути…") { [weak self] in self?.confirmReset() }])])
-        groups = (previewArea.superview as? NSStackView)?.arrangedSubviews.filter { $0 is NSBox } ?? []
+        groups = (previewArea.superview as? NSStackView)?.arrangedSubviews.filter { $0 is SettingsGroup } ?? []
         // Списки могли змінитися, поки перегляд на екрані
         syncers.append { [weak self] in self?.showPreview() }
     }

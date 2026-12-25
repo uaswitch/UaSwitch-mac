@@ -54,6 +54,9 @@ final class SettingsController {
         notify()
     }
 
+    /// M8.4: поруч зі списками слів (у тестах — тимчасова тека). Окремо від налаштувань: експорт і скидання її не чіпають.
+    lazy var stats = Stats(dir: monitor.exceptions.url.deletingLastPathComponent())
+
     /// Застосувати збережене (запуск програми). Нічого не пише.
     @discardableResult
     func load() -> Int { store.load(into: monitor) }

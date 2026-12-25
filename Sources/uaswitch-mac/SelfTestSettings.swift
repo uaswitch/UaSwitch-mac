@@ -112,8 +112,11 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     c.addObserver { t.syncStates() }
     let menu = buildMenu(t)
     func synced() -> Bool { t.flagItems.allSatisfy { $0.0.state == (m[keyPath: $0.1] ? .on : .off) } }
-    let keys = SettingsStore.items.filter { i in !t.flagItems.contains { $0.1 == i.path } }.map { $0.key }
-    ok("у меню є кожен перемикач сховища", keys.isEmpty && t.flagItems.count == SettingsStore.items.count, "\(keys)")
+    let titles = menu.items.map { $0.isSeparatorItem ? "—" : $0.title.components(separatedBy: "  (").first! }
+    ok("M8.4: коротке меню — склад і порядок", titles == ["Автоматичне виправлення", "Пауза", "—", "Виправити виділений текст", "Текстові інструменти", "—", "Не виправляти в цій програмі", "—", "Налаштування…", "Про UaSwitch", "Вийти"], "\(titles)")
+    let sub = menu.items.first { $0.title == "Текстові інструменти" }?.submenu?.items ?? []
+    ok("M8.4: у підменю лише три інструменти, без налаштувань", sub.map { $0.title.components(separatedBy: "  (").first! } == TextTool.selectionTools.map { $0.title })
+    ok("M8.4: перемикачі меню — лише автоматичне виправлення й пауза", t.flagItems.map { $0.1 } == [\Monitor.autoMode, \Monitor.paused])
     ok("початкові позначки меню відповідають Monitor", synced())
     for i in SettingsStore.items { c.toggle(i.path) }
     ok("зміна не з меню одразу видна в меню", synced())
@@ -131,20 +134,11 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
             if m[keyPath: kp] == before || stored(i.key) != (i.inverted ? before : !before) || !synced() { wrong.append(i.key) }
         }
     }
-    ok("дія кожного пункту-перемикача (головне меню й підменю) змінює Monitor, сховище й позначку", wrong.isEmpty, "\(wrong)")
-    c.setExcluded("com.example.menu", true); t.menuWillOpen(menu)
-    let listed = t.excludedListItem.submenu?.items.first { $0.representedObject as? String == "com.example.menu" }
-    ok("підменю «Програми-винятки» показує додане ззовні", listed?.state == .on && t.excludedListItem.title == "Програми-винятки (\(m.excluded.list.count))")
-    if let listed { perform(listed) }
-    ok("дія пункту в підменю прибирає виключення", !m.excluded.contains("com.example.menu"))
+    ok("дія кожного пункту-перемикача змінює Monitor, сховище й позначку", wrong.isEmpty, "\(wrong)")
     if let id = t.lastApp?.bundleIdentifier { // остання активна програма машини: лише читається її bundle id
         let was = m.excluded.contains(id)
         perform(t.excludeItem); t.menuWillOpen(menu)
         ok("«Не виправляти в цій програмі»: дія й позначка", m.excluded.contains(id) != was && t.excludeItem.state == (was ? .off : .on))
-        c.setAppLanguage(id, .en); t.menuWillOpen(menu)
-        ok("«Мова для програми»: позначка відповідає налаштуванню", t.appLangMenu.items.filter { $0.state == .on }.map { $0.representedObject as? String } == ["EN"])
-        perform(t.appLangMenu.items[0]); t.menuWillOpen(menu)
-        ok("«Мова для програми»: дія «Автоматично»", m.appLanguages.mode(for: id) == nil && t.appLangMenu.items[0].state == .on)
     }
 
     // апостроф і ґ: реальний шлях wordEnded

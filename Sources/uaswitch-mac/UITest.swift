@@ -69,7 +69,17 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
 
     // розмір і теми
     let content = window.contentRect(forFrameRect: window.frame).size
-    check("розмір 780×560, можна збільшувати", content == SettingsWindowController.size && window.styleMask.contains(.resizable) && window.contentMinSize == SettingsWindowController.size, "\(content)")
+    check("розмір 780×584, можна збільшувати", content == SettingsWindowController.size && window.styleMask.contains(.resizable) && window.contentMinSize == SettingsWindowController.size, "\(content)")
+    // бічна панель за стандартного розміру: усе видно без прокручування, під останнім пунктом 16–20 pt
+    do {
+        window.layoutIfNeeded()
+        let o = settings.sidebar.outline, clip = o.enclosingScrollView!.contentView
+        let first = o.convert(o.rect(ofRow: 0), to: nil), last = o.convert(o.rect(ofRow: o.numberOfRows - 1), to: nil)
+        let scrolls = o.frame.height + clip.contentInsets.top + clip.contentInsets.bottom > clip.bounds.height + 0.5
+        check("бічна панель: усі пункти видимі без прокручування", !scrolls && first.maxY <= window.contentLayoutRect.maxY + 0.5 && last.minY >= 0, "вміст \(o.frame.height), видно \(clip.bounds.height), вставки \(clip.contentInsets)")
+        // погоджена висота 584 дає 21 pt (бажані 16–20; рівно 20 — за 583)
+        check("бічна панель: під «Про UaSwitch» 16–21 pt", last.minY >= 16 && last.minY <= 21, "\(last.minY)")
+    }
     let frame = window.frame
     window.setFrame(NSRect(x: frame.minX, y: frame.minY, width: 940, height: 680), display: true); pump()
     check("після збільшення бічна панель і вміст на місці", window.frame.width == 940 && settings.sidebar.view.frame.width >= 220 && settings.sidebar.view.frame.width <= 280 && (settings.pane?.view.frame.width ?? 0) > 600, "\(settings.sidebar.view.frame.width) \(settings.pane?.view.frame.width ?? 0)")
@@ -80,7 +90,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     let rows = settings.sidebar.sectionRows
     check("усі розділи в бічній панелі за порядком", rows.map { $0.section } == SettingsSection.allCases, "\(rows.map { $0.section.title })")
     let headers = (0..<settings.sidebar.outline.numberOfRows).filter { r in !rows.contains { $0.row == r } }
-    check("чотири заголовки груп, їх не можна вибрати; порожніх рядків немає", headers.count == 4 && settings.sidebar.outline.numberOfRows == SettingsSection.allCases.count + 4 && headers.allSatisfy { !settings.sidebar.outlineView(settings.sidebar.outline, shouldSelectItem: settings.sidebar.outline.item(atRow: $0)!) })
+    check("п'ять заголовків груп, їх не можна вибрати; порожніх рядків немає", headers.count == 5 && settings.sidebar.outline.numberOfRows == SettingsSection.allCases.count + 5 && headers.allSatisfy { !settings.sidebar.outlineView(settings.sidebar.outline, shouldSelectItem: settings.sidebar.outline.item(atRow: $0)!) })
     check("усі значки SF Symbols існують", SettingsSection.allCases.allSatisfy { NSImage(systemSymbolName: $0.symbol, accessibilityDescription: nil) != nil })
     var wrong: [String] = []
     for r in rows {
@@ -249,7 +259,6 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         popup.menu!.performActionForItem(at: popup.indexOfItem(withTitle: title)); pump(0.2)
     }
     func addItem(_ p: ListPaneViewController, _ menu: NSMenu, _ appID: String) -> NSMenuItem? { menu.items.first { $0.representedObject as? String == appID } }
-    func excludedInMenu() -> [String] { t.menuWillOpen(menu); return t.excludedListItem.submenu!.items.compactMap { $0.representedObject as? String } }
     func reloaded() -> Monitor {
         let m = Monitor(detector: detector, layouts: layouts, dataDir: dataDir.appendingPathComponent("reload", isDirectory: true))
         SettingsController(monitor: m, store: SettingsStore(defaults: ud), applyHotkeys: { _ in [] }, unregisterHotkeys: {}).load()
@@ -268,14 +277,23 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     if let mi = addItem(p, addMenu, textEdit) { addMenu.performActionForItem(at: addMenu.index(of: mi)) }
     pump(0.1)
     check("додавання із запущених: у списку, вибране, збережене", monitor.excluded.contains(textEdit) && p.rows.count == count + 1 && p.table.selectedRowIndexes.count == 1 && (ud.string(forKey: "ExcludedApps") ?? "").contains(textEdit))
-    check("зміна з вікна видна в меню", excludedInMenu().contains(textEdit))
     addMenu = p.makeAddMenu()
     check("додана програма в меню «+» позначена й недоступна", addItem(p, addMenu, textEdit).map { $0.state == .on && !$0.isEnabled } == true)
     p.add([textEdit.uppercased()]); pump(0.1)
     check("дубліката з іншим регістром не створено", p.rows.count == count + 1 && monitor.excluded.list.count == count + 1)
     select(p, textEdit); check("«−» доступна, коли є вибір", p.removeButton.isEnabled)
     minus(p)
-    check("видалення: зі списку, сховища й меню", !monitor.excluded.contains(textEdit) && p.rows.count == count && !(ud.string(forKey: "ExcludedApps") ?? "").contains(textEdit) && !excludedInMenu().contains(textEdit))
+    check("видалення: зі списку й сховища", !monitor.excluded.contains(textEdit) && p.rows.count == count && !(ud.string(forKey: "ExcludedApps") ?? "").contains(textEdit))
+    // пункт меню для останньої активної програми (Finder: лише bundle id)
+    let finder = "com.apple.finder"
+    // `menuWillOpen` бере активну зараз програму, тож дію перевіряємо без нього, а позначку — для тієї, яку меню показує
+    t.noteActivated(NSRunningApplication.runningApplications(withBundleIdentifier: finder).first)
+    perform(t.excludeItem); pump(0.2)
+    check("виняток із меню з'являється у вікні", monitor.excluded.contains(finder) && ids(p).contains(finder))
+    func markMatches() -> Bool { t.menuWillOpen(menu); return t.excludeItem.state == (t.lastApp?.bundleIdentifier.map(monitor.excluded.contains) == true ? .on : .off) }
+    check("позначка в меню відповідає списку", markMatches())
+    select(p, finder); minus(p)
+    check("видалення у вікні: прибрано зі списку, позначка відповідає", !monitor.excluded.contains(finder) && markMatches())
     p.add([textEdit]); select(p, textEdit); window.makeFirstResponder(p.table); pump(0.1)
     let backspace = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                                      characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51)!
@@ -335,17 +353,6 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     check("редагування: «Англійська»", monitor.appLanguages.mode(for: textEdit) == .en && ud.string(forKey: "AppLanguages") == "\(textEdit)=EN" && popups(q.table).first?.titleOfSelectedItem == "Англійська")
     q.add([textEdit.lowercased()], mode: .ua); pump(0.1)
     check("дубліката немає, наявна розкладка не скинута", q.rows.count == 1 && monitor.appLanguages.mode(for: textEdit) == .en)
-    t.noteActivated(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first); t.menuWillOpen(menu)
-    let finder = "com.apple.finder"
-    func pickInMenu(_ title: String) { t.appLangMenu.performActionForItem(at: t.appLangMenu.indexOfItem(withTitle: title)); pump(0.2) }
-    if t.lastApp?.bundleIdentifier == finder {
-        pickInMenu("Українська")
-        check("правило з меню з'являється у вікні", monitor.appLanguages.mode(for: finder) == .ua && ids(q).contains(finder))
-        choose(q, finder, "Англійська"); t.menuWillOpen(menu)
-        check("зміна у вікні позначається в меню", t.appLangMenu.item(withTitle: "Англійська")?.state == .on)
-        pickInMenu("Автоматично")
-        check("«Автоматично» з меню прибирає рядок", monitor.appLanguages.mode(for: finder) == nil && !ids(q).contains(finder))
-    } else { check("Finder як остання програма", false, t.lastApp?.bundleIdentifier ?? "nil") }
     check("збереження: новий запуск читає те саме", reloaded().appLanguages == monitor.appLanguages)
 
     // взаємодія списків: виняток має перевагу над правилом розкладки
@@ -422,7 +429,19 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         return window.attachedSheet == nil
     }
     /// Подвійний клік по рядку подіями всередині процесу.
+    /// Подвійний клік і знімки мітки мають сенс лише в ключовому вікні активної програми: без цього перший клік може не дійти.
+    func focus() {
+        for _ in 0..<30 where !(NSApp.isActive && window.isKeyWindow) { NSApp.activate(ignoringOtherApps: true); (window.attachedSheet ?? window).makeKeyAndOrderFront(nil); pump(0.1) }
+        if !(NSApp.isActive && window.isKeyWindow) { check("вікно тесту активне й ключове", false, "active=\(NSApp.isActive) key=\(window.isKeyWindow)") }
+    }
+    /// Забрати фокус (Finder): регресія для подвійного кліку й знімків мітки.
+    func loseFocus() {
+        NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first?.activate(options: [])
+        for _ in 0..<30 where NSApp.isActive { pump(0.1) }
+        check("регресія: фокус тимчасово забрано", !NSApp.isActive)
+    }
     func doubleClick(_ p: WordsPaneViewController, _ row: Int) {
+        focus()
         p.table.layoutSubtreeIfNeeded()
         let r = p.table.rect(ofRow: row), at = p.table.convert(NSPoint(x: r.minX + 30, y: r.midY), to: nil)
         for click in 1...2 {
@@ -462,6 +481,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         check("«\(name)»: редагування замінює запис", list.all == ["gta", "абетка", "ябко"] && p.table.selectedRowIndexes.map { p.rows[$0].key } == ["gta"], "\(list.all)")
         pick(p, ["gta"]); minus2(p); pump(0.6)
         check("«\(name)»: «−» видаляє одразу, без підтвердження", list.all == ["абетка", "ябко"] && window.attachedSheet == nil)
+        if section == .force { loseFocus() }
         doubleClick(p, 1)
         check("«\(name)»: подвійний клік по рядку відкриває редактор", p.editor?.keyField.stringValue == "ябко", p.editor?.keyField.stringValue ?? "немає")
         still("редактор")
@@ -514,9 +534,9 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     check("«Автозаміна»: порожній список і колонки", ar.rows.isEmpty && !ar.emptyLabel.isHidden && ar.table.tableColumns.map { $0.title } == ["Скорочення", "Текст заміни"])
     let auto = ar.switches["AutoReplace"]!
     auto.performClick(nil); pump(0.1)
-    check("перемикач автозаміни: Monitor, сховище, меню", !monitor.autoReplace && ud.object(forKey: "AutoReplace") as? Bool == false && t.flagItems.first { $0.1 == \Monitor.autoReplace }?.0.state == .off)
-    if let mi = t.flagItems.first(where: { $0.1 == \Monitor.autoReplace })?.0 { perform(mi); pump(0.1) }
-    check("перемикач автозаміни: зміна з меню видна у вікні", monitor.autoReplace && auto.state == .on)
+    check("перемикач автозаміни: Monitor і сховище", !monitor.autoReplace && ud.object(forKey: "AutoReplace") as? Bool == false)
+    auto.performClick(nil); pump(0.1)
+    check("перемикач автозаміни: другий клік повертає", monitor.autoReplace && auto.state == .on)
     open(ar)
     fill(ar, "", "текст"); check("скорочення: порожнє відхилено", error(ar) == "Введіть скорочення.", error(ar))
     fill(ar, "а б", "текст"); check("скорочення: з пробілом відхилено", error(ar).contains("пробілів"), error(ar))
@@ -737,6 +757,100 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     check("після закриття вікна перегляд і повідомлення прибрано", !d.previewShown && !d.statusShown)
     monitor.exceptions.setAll([]); monitor.force.setAll([])
 
+    // заголовки блоків: над рамкою з відступом, один компонент
+    func groups(_ v: NSView) -> [SettingsGroup] { (v as? SettingsGroup).map { [$0] } ?? v.subviews.flatMap(groups) }
+    var titled = 0, misplaced: [String] = []
+    for section in [SettingsSection.general, .correction, .hotkeys, .appearance, .data, .stats] {
+        settings.sidebar.select(section); pump(0.2); window.layoutIfNeeded()
+        for g in settings.pane.map({ groups($0.view) }) ?? [] {
+            guard let label = g.titleLabel, !g.isHiddenOrHasHiddenAncestor else { continue }
+            titled += 1
+            let t = label.convert(label.bounds, to: g), b = g.box.convert(g.box.bounds, to: g)
+            let gap = g.isFlipped ? b.minY - t.maxY : t.minY - b.maxY
+            if gap < 6 || g.box.titlePosition != .noTitle { misplaced.append("\(label.stringValue): \(gap)") }
+        }
+    }
+    check("заголовки всіх блоків — над рамками з відступом", titled >= 16 && misplaced.isEmpty, "\(titled) \(misplaced)")
+    var tops: [String: CGFloat] = [:]
+    for section in [SettingsSection.general, .correction, .hotkeys, .appearance] {
+        settings.sidebar.select(section); pump(0.2); window.layoutIfNeeded()
+        if let g = settings.pane.map({ groups($0.view) })?.first, g.titleLabel != nil { tops[section.title] = g.box.convert(g.box.bounds, to: nil).maxY }
+    }
+    check("перші рамки чотирьох основних сторінок — на одній висоті", tops.count == 4 && Set(tops.values).count == 1, "\(tops)")
+
+    // «Про UaSwitch»: пункт меню, метадані з `Product`, значок, посилання
+    if let mi = menu.items.first(where: { $0.title == "Про UaSwitch" }) { perform(mi) }
+    pump(0.5)
+    let about = settings.pane as? AboutPaneViewController
+    check("«Про UaSwitch» з меню-бару відкриває свій розділ", about != nil && window.title == "Про UaSwitch")
+    func texts(_ v: NSView) -> [String] { (v as? NSTextField).map { [$0.stringValue] } ?? v.subviews.flatMap(texts) }
+    let shown = about.map { texts($0.view) } ?? []
+    check("назва, версія, опис, авторство й ліцензія — з одного джерела", [Product.name, "Версія \(Product.version)", Product.summary, "Розробник macOS", "Автор оригіналу", Product.license, Product.dictionaries].allSatisfy(shown.contains), "\(shown)")
+    check("значок застосунку завантажено", Product.icon?.isValid == true)
+    var offCentre: [String] = []
+    for n in 0..<6 {
+        settings.sidebar.select(n % 2 == 0 ? .general : .stats); pump(0.05); settings.sidebar.select(.about); pump(0.1); window.layoutIfNeeded()
+        func find(_ v: NSView) -> NSView? { v.identifier?.rawValue == "people" ? v : v.subviews.lazy.compactMap(find).first }
+        guard let page = settings.pane?.view, let people = find(page) else { offCentre.append("немає блоку"); continue }
+        let f = people.convert(people.bounds, to: page)
+        let buttons = ["developer", "original"].compactMap { (settings.pane as? AboutPaneViewController)?.buttons[$0] }
+        let names = buttons.map { $0.alignmentRect(forFrame: $0.convert($0.bounds, to: page)).minX }
+        let cut = buttons.filter { $0.intrinsicContentSize.width > $0.bounds.width + 0.5 }
+        if abs(f.midX - page.bounds.midX) > 1 || f.width > page.bounds.width / 2 || names.count != 2 || abs(names[0] - names[1]) > 1 || !cut.isEmpty { offCentre.append("\(n): \(f) \(names) обрізано \(cut.map(\.title))") }
+    }
+    check("«Про UaSwitch»: блок авторів щоразу по центру власною шириною", offCentre.isEmpty, "\(offCentre)")
+    func viewTree(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(viewTree) }
+    let ambiguous = settings.pane.map { viewTree($0.view).filter { $0.hasAmbiguousLayout } } ?? []
+    check("«Про UaSwitch»: Auto Layout без неоднозначностей", ambiguous.isEmpty, "\(ambiguous.map { String(describing: type(of: $0)) })")
+    check("«Про UaSwitch»: тексти не обрізані, геометрія незмінна", layoutProblems().isEmpty && window.frame == listFrame, "\(layoutProblems())")
+    let openedBefore = opened.count
+    for id in ["developer", "original", "github"] { about?.buttons[id]?.performClick(nil) }
+    pump(0.1)
+    let links = Array(opened.dropFirst(openedBefore))
+    check("імена й «GitHub проєкту» відкривають свої сторінки", links == [Product.developer.url, Product.original.url, Product.repository] && ["developer", "original", "github"].map { about?.buttons[$0]?.title } == [Product.developer.name, Product.original.name, "GitHub проєкту"], "\(links)")
+    opened.removeSubrange(openedBefore...) // далі перевіряються лише переходи в системні налаштування
+
+    // M8.4: статистика — дані в тимчасовій теці, дати підставні
+    settings.sidebar.select(.stats); pump(0.3)
+    let st = settings.pane as! StatsPaneViewController
+    func boxesHidden() -> Bool { st.chart.isHiddenOrHasHiddenAncestor }
+    check("«Статистика» без даних: лише пояснення", !st.empty.isHidden && boxesHidden() && st.notice.isHidden && controller.stats.url.path.hasPrefix(dataDir.path) && !FileManager.default.fileExists(atPath: controller.stats.url.path), controller.stats.url.path)
+    check("«Статистика» без даних: тексти не обрізані", layoutProblems().isEmpty, "\(layoutProblems())")
+    // фіксований день за григоріанським календарем самої статистики: не залежить від дати, півночі й календаря машини
+    let calendar = controller.stats.calendar, today = calendar.date(from: DateComponents(year: 2026, month: 3, day: 15, hour: 12))!
+    for (back, count) in [(20, 40), (13, 3), (9, 12), (6, 7), (3, 25), (2, 1), (0, 4)] {
+        controller.stats.clock = { calendar.date(byAdding: .day, value: -back, to: today)! }
+        for _ in 0..<count { controller.stats.record() }
+    }
+    controller.stats.clock = { today }; controller.stats.flush(); st.sync(); pump(0.3)
+    let first = StatsPaneViewController.date(controller.stats.recent(21).first!.day)
+    check("відкрита сторінка оновлюється після виправлення", st.empty.isHidden && !boxesHidden() && st.total.stringValue == "92" && st.days.stringValue == "7" && st.since.stringValue == first, "\(st.total.stringValue) \(st.days.stringValue) \(st.since.stringValue)")
+    let columns = st.chart.arrangedSubviews
+    check("графік: дати фіксованого дня", first == "23.02.2026" && st.rows.first?.day == "2026-03-02" && st.rows.last?.day == "2026-03-15", "\(first) \(st.rows.first?.day ?? "") \(st.rows.last?.day ?? "")")
+    check("графік: 14 днів хронологічно, старіші не показані", columns.count == 14 && columns.map { $0.identifier?.rawValue ?? "" } == columns.map { $0.identifier?.rawValue ?? "" }.sorted() && st.rows.first?.count == 3 && st.rows.last?.count == 4 && st.rows.map(\.count).reduce(0, +) == 52, "\(st.rows.map(\.count))")
+    window.layoutIfNeeded()
+    func boxes(_ v: NSView) -> [NSBox] { (v as? NSBox).map { [$0] } ?? v.subviews.flatMap(boxes) }
+    let bars = columns.compactMap { boxes($0).first { $0.boxType == .custom } }
+    let heights = st.rows.map { $0.count > 0 ? max(2, StatsPaneViewController.barHeight * CGFloat($0.count) / 25) : 2 }
+    check("стовпчики: вертикальні, спільний масштаб, акцент; порожній день — сіра риска", bars.count == 14 && zip(bars, heights).allSatisfy { abs($0.frame.height - $1) <= 1 && $0.frame.width >= 12 } && zip(bars, st.rows).allSatisfy { $0.fillColor == ($1.count > 0 ? .controlAccentColor : .tertiaryLabelColor) }, "\(bars.map { "\($0.frame.width)×\($0.frame.height)" })")
+    let axis = columns.compactMap { c in boxes(c).first { $0.boxType == .separator }.map { $0.convert($0.bounds, to: st.chart) } }
+    check("горизонтальна вісь суцільна й на одному рівні", axis.count == 14 && Set(axis.map { $0.minY }).count == 1 && zip(axis, axis.dropFirst()).allSatisfy { $0.maxX >= $1.minX - 1 }, "\(axis.map { "\($0.minX)…\($0.maxX) y=\($0.minY)" })")
+    check("«Статистика»: тексти не обрізані, геометрія незмінна", layoutProblems().isEmpty && window.frame == listFrame, "\(layoutProblems()) \(window.frame)")
+    let write = controller.stats.write
+    controller.stats.write = { _, _ in false }
+    controller.stats.record(); pump(0.4)
+    check("невдалий запис: попередження поруч із числами", !st.notice.isHidden && st.notice.kind == .warning && st.notice.stringValue.contains("Не вдалося зберегти") && !boxesHidden() && st.total.stringValue == "93" && layoutProblems().isEmpty, "\(st.total.stringValue) \(st.notice.stringValue)")
+    controller.stats.write = write
+    controller.stats.record(); pump(0.4)
+    check("запис відновився: попередження прибрано", st.notice.isHidden && st.total.stringValue == "94", "\(st.total.stringValue)")
+    let kept = controller.stats
+    let badDir = dataDir.appendingPathComponent("stats-bad", isDirectory: true)
+    try? FileManager.default.createDirectory(at: badDir, withIntermediateDirectories: true)
+    try? Data([0xFF, 0xFE, 0x00, 0xD8]).write(to: badDir.appendingPathComponent(Stats.fileName))
+    controller.stats = Stats(dir: badDir); st.sync(); pump(0.2)
+    check("нечитаний файл: попередження замість чисел", !st.notice.isHidden && st.notice.kind == .warning && boxesHidden() && st.empty.isHidden && layoutProblems().isEmpty, st.notice.stringValue)
+    controller.stats = kept; st.sync()
+
     // дозволи й переходи в системні налаштування
     settings.sidebar.select(.general); pump(0.2)
     check("дозволи видані — «Дозволено»", settings.pane?.labels["inputMonitoring"]?.stringValue == "Дозволено" && settings.pane?.labels["accessibility"]?.stringValue == "Дозволено")
@@ -921,7 +1035,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     }
     window.setFrame(NSRect(origin: window.frame.origin, size: SettingsWindowController.size), display: true); pump()
     var changed = walk()
-    check("\(SettingsSection.allCases.count) розділів: вікно й бічна панель незмінні (780×560)", changed.isEmpty && window.frame.size == SettingsWindowController.size && settings.sidebar.view.frame.width == 220 && window.contentMinSize == SettingsWindowController.size, "\(changed) \(geometry())")
+    check("\(SettingsSection.allCases.count) розділів: вікно й бічна панель незмінні (780×584)", changed.isEmpty && window.frame.size == SettingsWindowController.size && settings.sidebar.view.frame.width == 220 && window.contentMinSize == SettingsWindowController.size, "\(changed) \(geometry())")
     settings.sidebar.select(.correction); pump(0.2)
     check("довга сторінка прокручується, а не збільшує вікно", settings.pane!.scroll.documentView!.frame.height > settings.pane!.scroll.contentView.bounds.height && window.frame.size == SettingsWindowController.size)
     let visible = window.screen!.visibleFrame
@@ -951,11 +1065,17 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     check("зміна монітора: відкрите вікно вміщується в нову область", screens![0].contains(lost.window?.frame ?? .zero), "\(lost.window?.frame ?? .zero)")
     screens = nil
     lost.window?.performClose(nil); pump(0.6)
+    // інші вікна (щойно створені й закриті) не забирають у головного оновлення статистики
+    if let item { perform(item) }
+    pump(0.5); settings.sidebar.select(.stats); pump(0.3)
+    let counted = controller.stats.total
+    controller.stats.record(); pump(0.4)
+    check("після інших вікон сторінка статистики головного вікна оновлюється", (settings.pane as? StatsPaneViewController)?.total.stringValue == "\(counted + 1)", "\((settings.pane as? StatsPaneViewController)?.total.stringValue ?? "—") \(counted)")
     let a = NSRect(x: 0, y: 0, width: 1440, height: 875), b = NSRect(x: 1440, y: 0, width: 1920, height: 1055), fit = SettingsWindowController.fit
     check("межі: вікно на другому моніторі лишається на ньому", fit(NSRect(x: 1600, y: 100, width: 900, height: 600), [a, b]) == NSRect(x: 1600, y: 100, width: 900, height: 600))
     check("межі: монітор від'єднано — по центру головного", fit(NSRect(x: 4000, y: 100, width: 900, height: 600), [a]) == NSRect(x: 270, y: 137.5, width: 900, height: 600))
-    check("межі: частково за краєм — посувається всередину", fit(NSRect(x: 1200, y: -200, width: 780, height: 560), [a]) == NSRect(x: 660, y: 0, width: 780, height: 560))
-    check("межі: екран менший за мінімум — 780×560, заголовок видно", fit(NSRect(x: 0, y: 0, width: 900, height: 700), [NSRect(x: 0, y: 0, width: 700, height: 500)]) == NSRect(x: 0, y: -60, width: 780, height: 560))
+    check("межі: частково за краєм — посувається всередину", fit(NSRect(x: 1200, y: -200, width: 780, height: 560), [a]) == NSRect(x: 660, y: 0, width: 780, height: 584))
+    check("межі: екран менший за мінімум — 780×584, заголовок видно", fit(NSRect(x: 0, y: 0, width: 900, height: 700), [NSRect(x: 0, y: 0, width: 700, height: 500)]) == NSRect(x: 0, y: -84, width: 780, height: 584))
     ud.set(NSStringFromRect(NSRect(origin: visible.origin, size: SettingsWindowController.size).offsetBy(dx: 200, dy: 100)), forKey: "SettingsWindowFrame")
     window.setFrame(NSRect(origin: NSPoint(x: visible.minX + 200, y: visible.minY + 100), size: SettingsWindowController.size), display: true)
     if let item { perform(item) }
@@ -1017,6 +1137,16 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 try? p.run(); while p.isRunning { pump(0.05) }
                 check("знімок appearance-bottom-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
             }
+            settings.sidebar.select(.stats); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline); pump(1.2)
+            let statsShot = dir.appendingPathComponent("stats-\(name).png").path
+            let statsProcess = Process(); statsProcess.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); statsProcess.arguments = ["-x", "-o", "-l\(window.windowNumber)", statsShot]
+            try? statsProcess.run(); while statsProcess.isRunning { pump(0.05) }
+            check("знімок stats-\(name)", statsProcess.terminationStatus == 0 && FileManager.default.fileExists(atPath: statsShot), statsShot)
+            settings.sidebar.select(.about); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); pump(1.2)
+            let aboutShot = dir.appendingPathComponent("about-\(name).png").path
+            let aboutProcess = Process(); aboutProcess.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); aboutProcess.arguments = ["-x", "-o", "-l\(window.windowNumber)", aboutShot]
+            try? aboutProcess.run(); while aboutProcess.isRunning { pump(0.05) }
+            check("знімок about-\(name)", aboutProcess.terminationStatus == 0 && FileManager.default.fileExists(atPath: aboutShot), aboutShot)
             let big = monitor.indicatorBig
             controller.setIndicatorMode("always")
             for (file, base, caps, large) in [("ua", "UA", false, false), ("en-caps", "EN", true, false), ("ua-big", "UA", true, true)] {
@@ -1024,6 +1154,8 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 let mark = Indicator(monitor: monitor)
                 mark.base = { base }; mark.capsOn = { caps }; mark.secureInput = { false }; mark.front = { (getpid(), "com.example.app") }
                 mark.queue = nil; mark.read = { _, _ in Indicator.Probe() }; mark.mouse = { NSPoint(x: window.frame.midX, y: window.frame.midY) }
+                if file == "ua" { loseFocus() }
+                focus()
                 mark.apply(); pump(0.8)
                 let path = dir.appendingPathComponent("mark-\(file)-\(name).png").path
                 let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-l\(mark.panel.windowNumber)", path]

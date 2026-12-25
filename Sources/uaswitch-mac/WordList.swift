@@ -157,9 +157,4 @@ final class WordList {
     @discardableResult
     func ensureFile() -> Bool { FileManager.default.fileExists(atPath: url.path) || write([]) }
 
-    /// Відкрити файл у редакторі за замовчуванням (створює порожній зі заголовком, якщо його ще немає).
-    func openInEditor() {
-        ensureFile()
-        NSWorkspace.shared.open(url)
-    }
 }

@@ -33,7 +33,7 @@ struct SettingsEnvironment {
 private final class TopView: NSView { override var isFlipped: Bool { true } }
 
 /// Кнопка з дією-замиканням.
-final class ActionButton: NSButton {
+class ActionButton: NSButton {
     var run: () -> Void = {}
     @objc func fire() { run() }
     static func make(_ title: String, _ run: @escaping () -> Void) -> ActionButton {
@@ -105,9 +105,36 @@ func framed(_ content: NSView) -> NSView {
     return view
 }
 
+/// Заголовок блоку: один вигляд для всіх сторінок.
+func heading(_ title: String) -> NSTextField {
+    let label = NSTextField(labelWithString: title)
+    label.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+    return label
+}
+
+/// Блок налаштувань: заголовок (якщо є) над системною рамкою `NSBox`.
+final class SettingsGroup: NSStackView {
+    let box = NSBox()
+    private(set) var titleLabel: NSTextField?
+    convenience init(_ title: String?, _ content: NSView) {
+        self.init(frame: .zero)
+        orientation = .vertical; alignment = .leading; spacing = 8
+        if let title {
+            let label = heading(title); titleLabel = label
+            addArrangedSubview(label)
+            box.setAccessibilityLabel(title)
+        }
+        box.titlePosition = .noTitle
+        box.contentViewMargins = NSSize(width: 12, height: 8)
+        box.contentView = content
+        addArrangedSubview(box)
+        box.widthAnchor.constraint(equalTo: widthAnchor).isActive = true
+    }
+}
+
 /// Сторінка налаштувань. Власних значень не зберігає: елементи читають `Monitor` у `sync()` і пишуть через `SettingsController`.
 /// «Загальні», «Виправлення», «Гарячі клавіші» — тут; списки програм — `ListPaneViewController`,
-/// списки слів і автозаміна — `WordsPaneViewController`; «Перевірка слова» — `WordCheckPaneViewController`, «Імпорт і експорт» — `DataPaneViewController`.
+/// списки слів і автозаміна — `WordsPaneViewController`; «Перевірка слова» — `WordCheckPaneViewController`, «Статистика» — `StatsPaneViewController`, «Імпорт і експорт» — `DataPaneViewController`.
 class PaneViewController: NSViewController {
     let section: SettingsSection
     let controller: SettingsController
@@ -168,7 +195,7 @@ class PaneViewController: NSViewController {
     // MARK: сторінки
 
     private func buildGeneral() {
-        group(nil, [
+        group("Робота програми", [
             toggle("Enabled", "UaSwitch увімкнено", "Вимкнений UaSwitch нічого не виправляє, а гарячі клавіші не діють."),
             toggle("PauseInGames", "Пауза у повноекранних програмах"),
         ])
@@ -264,7 +291,7 @@ class PaneViewController: NSViewController {
     }
 
     private func buildHotkeys() {
-        group(nil, [
+        group("Подвійне натискання", [
             toggle("DoubleShift", "Подвійний Shift (⇧)", "Виправляє слово чи виділений текст."),
             toggle("DoubleCtrl", "Подвійний Control (⌃)", "Виправляє слово чи виділений текст."),
         ])
@@ -304,19 +331,18 @@ class PaneViewController: NSViewController {
         return l
     }
 
-    /// Системна рамка `NSBox` (із системним заголовком, якщо він потрібен), рядки розділені системними розділювачами.
-    func group(_ title: String?, _ rows: [NSView]) {
-        let box = NSBox()
-        if let title { box.title = title } else { box.titlePosition = .noTitle }
-        box.contentViewMargins = NSSize(width: 12, height: 8)
+    /// Блок із рядками, розділеними системними розділювачами.
+    @discardableResult
+    func group(_ title: String?, _ rows: [NSView]) -> SettingsGroup {
         let list = NSStackView()
         list.orientation = .vertical; list.alignment = .leading; list.spacing = 8
         for (i, r) in rows.enumerated() {
             if i > 0 { let line = NSBox(); line.boxType = .separator; list.addArrangedSubview(line); line.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true }
             list.addArrangedSubview(r); r.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
         }
-        box.contentView = list
-        fill(box)
+        let group = SettingsGroup(title, list)
+        fill(group)
+        return group
     }
 
     func row(_ title: String, _ note: String?, _ controls: [NSView], extra: NSView? = nil) -> NSView {

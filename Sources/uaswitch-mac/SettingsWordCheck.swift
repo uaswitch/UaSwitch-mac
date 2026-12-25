@@ -74,7 +74,7 @@ final class WordCheckPaneViewController: PaneViewController, NSTextFieldDelegate
         for l in [headline, changesLabel, reason, detailsLabel] { list.addArrangedSubview(l); l.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true }
         let result = framed(list)
         resultArea.orientation = .vertical; resultArea.alignment = .leading; resultArea.spacing = 6
-        for v in [NSTextField(labelWithString: "Результат"), result] { resultArea.addArrangedSubview(v) }
+        for v in [heading("Результат"), result] { resultArea.addArrangedSubview(v) }
         result.widthAnchor.constraint(equalTo: resultArea.widthAnchor).isActive = true
         resultArea.isHidden = true
         fill(resultArea)

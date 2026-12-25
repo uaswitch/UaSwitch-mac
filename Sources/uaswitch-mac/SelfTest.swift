@@ -1904,6 +1904,7 @@ func runSelfTest() -> Bool {
     selfTestSettingsController(detector: detector, layouts: layouts, tmp: tmp, check: check)
     selfTestExplain(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("explain", isDirectory: true), check: check) // M7.6
     selfTestTransfer(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("transfer", isDirectory: true), check: check) // M7.7
+    selfTestStats(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("stats", isDirectory: true), check: check) // M8.4
     print("\(total - fail)/\(total) пройдено")
     return fail == 0
 }

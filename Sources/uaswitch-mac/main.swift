@@ -115,7 +115,9 @@ func runMenuBar(_ controller: SettingsController) {
     monitor.onInput = { indicator.input($0, $1) }
     indicator.apply()
     feedback.redraw = refresh
-    monitor.onCorrected = { _ in feedback.corrected() }
+    let stats = controller.stats // читається тут, а не на першому виправленні
+    monitor.onCorrected = { _ in stats.record(); feedback.corrected() }
+    NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in stats.flush() }
     monitor.onAutoPauseChanged = { refresh(); indicator.refresh() }
     monitor.startFullScreenWatch()
     // Негайна доставка: інакше AppKit, щойно UaSwitch побула активною (вікно налаштувань), притримує сповіщення

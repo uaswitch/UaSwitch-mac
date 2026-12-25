@@ -1,8 +1,8 @@
 import Cocoa
 
-/// Розділи вікна налаштувань (M7). Майбутні розділи («Статистика», «Оновлення») додаються сюди ж, коли будуть готові.
+/// Розділи вікна налаштувань (M7). Майбутні розділи («Оновлення») додаються сюди ж, коли будуть готові.
 enum SettingsSection: CaseIterable {
-    case general, correction, hotkeys, appearance, exclusions, appLayouts, exceptions, force, autoReplace, wordCheck, data
+    case general, correction, hotkeys, appearance, exclusions, appLayouts, exceptions, force, autoReplace, wordCheck, stats, data, about
 
     var title: String {
         switch self {
@@ -16,7 +16,9 @@ enum SettingsSection: CaseIterable {
         case .force: return "Примусове виправлення розкладки"
         case .autoReplace: return "Автозаміна"
         case .wordCheck: return "Перевірка слова"
+        case .stats: return "Статистика"
         case .data: return "Імпорт і експорт"
+        case .about: return "Про UaSwitch"
         }
     }
     /// Назва в бічній панелі: коротша там, де повна не вміщується.
@@ -34,19 +36,22 @@ enum SettingsSection: CaseIterable {
         case .force: return "arrow.left.arrow.right"
         case .autoReplace: return "text.badge.plus"
         case .wordCheck: return "text.magnifyingglass"
+        case .stats: return "chart.bar"
         case .data: return "externaldrive"
+        case .about: return "info.circle"
         }
     }
     /// Пояснення під заголовком; `nil` — не потрібне.
     var summary: String? {
         switch self {
-        case .general, .correction, .hotkeys, .appearance: return nil
+        case .general, .correction, .hotkeys, .appearance, .about: return nil
         case .exclusions: return "Програми, у яких UaSwitch нічого не виправляє."
         case .appLayouts: return "Розкладка, яка вмикається при переході в програму."
         case .exceptions: return "Слова, розкладку яких UaSwitch не виправляє автоматично. Скасовані виправлення потрапляють сюди, лише якщо увімкнено «Запам'ятовувати скасовані слова» у «Виправленні». Запис із 4 і більше літер діє й на слова, що з нього починаються."
         case .force: return "Слова, розкладка яких виправляється після пробілу, навіть якщо UaSwitch їх не знає. Вписуйте слово таким, яким воно має стати, наприклад gta. Не діє, коли UaSwitch вимкнено чи на паузі, виправлення після пробілу вимкнене, у полях паролів, програмах-винятках і для слів-винятків."
         case .autoReplace: return "Набране скорочення замінюється текстом після пробілу. Backspace одразу після заміни скасовує її."
         case .wordCheck: return "Що UaSwitch зробить зі словом і чому."
+        case .stats: return "Скільки разів UaSwitch виправив набране. Зберігається лише на цьому Mac: дати й числа, без тексту."
         case .data: return "Експорт, імпорт і скидання налаштувань."
         }
     }
@@ -55,7 +60,8 @@ enum SettingsSection: CaseIterable {
         ("Основні", [.general, .correction, .hotkeys, .appearance]),
         ("Програми", [.exclusions, .appLayouts]),
         ("Слова", [.exceptions, .force, .autoReplace, .wordCheck]),
-        ("Дані", [.data]),
+        ("Дані", [.stats, .data]),
+        ("Довідка", [.about]),
     ]
 }
 
@@ -153,7 +159,7 @@ private final class DetailViewController: NSViewController {
 
 /// Єдине вікно налаштувань. Поки воно відкрите, UaSwitch має значок у Dock і є в ⌘Tab.
 final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDelegate {
-    static let size = NSSize(width: 780, height: 560)
+    static let size = NSSize(width: 780, height: 584)
     static let sidebarWidth: CGFloat = 220
 
     /// Вмістити збережене положення в доступну область екрана (без рядка меню й Dock). Береться екран, з яким вікно
@@ -184,10 +190,16 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         super.init()
         controller.addObserver { [weak self] in self?.pane?.sync() }
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(dayChanged), name: .NSCalendarDayChanged, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(statsChanged), name: Stats.changed, object: nil)
     }
     deinit { NotificationCenter.default.removeObserver(self) }
 
     @objc private func screensChanged() { keepOnScreen() }
+    /// Відкрита статистика оновлюється після виправлення й о півночі. Сповіщення про день приходить не з головного потоку.
+    @objc private func dayChanged() { DispatchQueue.main.async { [weak self] in self?.syncStats() } }
+    @objc private func statsChanged() { syncStats() }
+    private func syncStats() { if window?.isVisible == true, pane?.section == .stats { pane?.sync() } }
     private func keepOnScreen() {
         guard let w = window else { return }
         let fitted = Self.fit(w.frame, into: env.screens())
@@ -209,8 +221,11 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         pane?.sync()
     }
 
+    /// «Про UaSwitch» з меню-бару й меню застосунку — те саме вікно, розділ «Про UaSwitch».
+    @objc func showAbout() { show(); sidebar.select(.about) }
+
     private func build() {
-        NSApp.mainMenu = buildMainMenu(settingsTarget: self, settingsAction: #selector(show))
+        NSApp.mainMenu = buildMainMenu(settingsTarget: self, settingsAction: #selector(show), aboutAction: #selector(showAbout))
         let split = NSSplitViewController()
         let side = NSSplitViewItem(sidebarWithViewController: sidebar)
         side.minimumThickness = Self.sidebarWidth; side.maximumThickness = Self.sidebarWidth; side.canCollapse = false
@@ -245,7 +260,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         case .exclusions, .appLayouts: kind = ListPaneViewController.self
         case .exceptions, .force, .autoReplace: kind = WordsPaneViewController.self
         case .wordCheck: kind = WordCheckPaneViewController.self
+        case .stats: kind = StatsPaneViewController.self
         case .data: kind = DataPaneViewController.self
+        case .about: kind = AboutPaneViewController.self
         default: kind = PaneViewController.self
         }
         let p = kind.init(section, controller: controller, env: env)
@@ -277,6 +294,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
 func attachSettingsWindow(_ t: Target, env: SettingsEnvironment = SettingsEnvironment()) -> SettingsWindowController {
     let w = SettingsWindowController(controller: t.controller, env: env)
     t.openSettings = { w.show() }
+    t.openAbout = { w.showAbout() }
     t.monitor.ownUIActive = { NSApp.isActive }
     return w
 }

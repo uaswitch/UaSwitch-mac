@@ -19,7 +19,6 @@ enum TextTool: CaseIterable {
 
     /// Ключ налаштування гарячої клавіші у Windows (`HotkeyTranslit`, `HotkeyAmount`, `HotkeyCase`).
     var title: String { switch self { case .translit: return "Транслітерація виділеного"; case .amount: return "Сума прописом"; case .cycleCase: return "Зміна регістру"; case .fixLayout: return "Виправити виділений текст" } }
-    var toggleTitle: String { switch self { case .translit: return "Гаряча клавіша: транслітерація"; case .amount: return "Гаряча клавіша: сума прописом"; case .cycleCase: return "Гаряча клавіша: зміна регістру"; case .fixLayout: return "Гаряча клавіша: виправити слово чи виділений текст" } }
     /// Повідомлення, якщо виділеного немає чи воно не підходить (ті самі, що у Windows)
     var failTitle: String { switch self { case .translit: return "Виділіть текст українською"; case .amount: return "Виділіть суму числом"; case .cycleCase: return "Виділіть текст"; case .fixLayout: return "Виділіть текст" } }
     var failText: String {

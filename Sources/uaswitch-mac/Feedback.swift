@@ -1,7 +1,7 @@
 import Cocoa
 
 /// Сигнал виправлення (`OnCorrected` і `Feedback.cs` у Windows): клацання з Windows-версії і зелена позначка біля значка на 450 мс.
-/// Подія одна — `Monitor.onCorrected`; статистика (M8.4) підпишеться тут же, а не заведе власний лічильник.
+/// Подія одна — `Monitor.onCorrected`; статистика (`Stats`, M8.4) рахує ту саму подію, а не заводить власну.
 final class Feedback {
     static let flashTime = 0.45
     private let monitor: Monitor

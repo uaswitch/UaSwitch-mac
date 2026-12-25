@@ -222,9 +222,4 @@ final class AutoReplace {
         return t
     }
 
-    /// Відкрити файл у редакторі за замовчуванням (створює зі заголовком і готовими скороченнями, якщо його ще немає).
-    func openInEditor() {
-        ensureFile()
-        NSWorkspace.shared.open(url)
-    }
 }

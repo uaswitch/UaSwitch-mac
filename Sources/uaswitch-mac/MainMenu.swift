@@ -2,7 +2,7 @@ import Cocoa
 
 /// Стандартне головне меню macOS. Видиме, поки відкрите вікно налаштувань (тоді UaSwitch має значок у Dock); без нього
 /// в полях не працювали б ⌘A, ⌘C, ⌘V, ⌘W.
-func buildMainMenu(settingsTarget: AnyObject, settingsAction: Selector) -> NSMenu {
+func buildMainMenu(settingsTarget: AnyObject, settingsAction: Selector, aboutAction: Selector) -> NSMenu {
     let main = NSMenu()
     func submenu(_ title: String) -> NSMenu {
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: ""), menu = NSMenu(title: title)
@@ -13,7 +13,7 @@ func buildMainMenu(settingsTarget: AnyObject, settingsAction: Selector) -> NSMen
         let mi = NSMenuItem(title: title, action: action, keyEquivalent: key); mi.keyEquivalentModifierMask = mask; menu.addItem(mi); return mi
     }
     let app = submenu("UaSwitch")
-    add(app, "Про UaSwitch", #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
+    add(app, "Про UaSwitch", aboutAction).target = settingsTarget
     app.addItem(.separator())
     add(app, "Налаштування…", settingsAction, ",").target = settingsTarget
     app.addItem(.separator())
