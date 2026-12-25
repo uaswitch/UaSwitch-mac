@@ -200,3 +200,9 @@
 - Незалежний фінальний аудит: PASS, High 0, Medium 0. Змінено лише документацію (README, docs/development.md, цей файл); тести не повторювались.
 - Low: ресурси в `.app` — M9; тести в SelfTestTransfer.swift — без змін; попередження й feedback — M10, пункт 34. Презентаційні PNG — M10, пункт 35 (ще не створювались).
 - Далі: push, merge і M9 — лише за прямим запитом.
+
+## Update: M9.1 пакування .app (HEAD before M9.1: 8118cc7; затверджено 2026-12-26)
+- План M9 погоджено (docs/development.md, «План M9»). Рішення: без Developer ID і нотаризації, ad-hoc + universal DMG + SHA-256; CI — M9.4.
+- M9.1: `tools/package/build-app.sh` → `dist/UaSwitch.app` (dist/ у .gitignore); рядок про значок і клацання в THIRD-PARTY-NOTICES.md.
+- Перевірки й обмеження — docs/development.md, «M9.1: результати». Коміт на прохання; push не робити.
+- Далі: M9.2 лише за прямим запитом.

@@ -1,3 +1,4 @@
 .build/
 tools/*/oracle/bin/
 tools/*/oracle/obj/
+dist/

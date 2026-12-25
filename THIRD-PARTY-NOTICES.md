@@ -12,3 +12,8 @@
 
 - Джерело: український словник hunspell проєкту spell-uk, у складі LibreOffice — <https://github.com/LibreOffice/dictionaries/tree/master/uk_UA>.
 - Ліцензія: [Mozilla Public License 1.1 (MPL 1.1)](https://www.mozilla.org/MPL/1.1/). Вихідні дані доступні за посиланням вище.
+
+## Значок і звук виправлення (`Icon/app.png`, `Sounds/click.wav`)
+
+- Джерело: Windows-версія [UaSwitch](https://github.com/uaswitch/UaSwitch): значок — з `app.ico`, клацання — те, що генерує `Feedback.MakeWav()`.
+- Ліцензія: MIT, © 2026 Ruslan Pichkar (файл `LICENSE`).
