@@ -218,3 +218,8 @@
 - Перевірки й відкрите — docs/development.md, «M9.3». Повний регресійний прогін після зміни назв — M9.5.
 - Фінальний DMG: 3 551 011 байтів, SHA-256 `7201ba0e15f172d7cdcf7a673b0696ebd55e15f40bb8542b2d935f10cac6c2c3`; перелік для M9.5 — docs/development.md, «M9.3».
 - Коміт на прохання; push не робити. M9.4 не починати без прохання.
+
+## Update: M9.4 CI (HEAD before M9.4 commit: c6ea290)
+- `.github/workflows/ci.yml`, `tools/package/verify-dmg.sh`, `tools/ci/enable-layouts.swift`; docs/development.md, «M9.4». Код програми не змінювався.
+- Commit і push дозволено для перевірки CI; результат першого прогону ще не записано. Ручний запуск з'явиться лише після появи файлу в `main`.
+- Далі: розбір прогону CI й затвердження. M9.5 не починати без прохання.

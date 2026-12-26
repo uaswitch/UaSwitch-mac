@@ -1,0 +1,87 @@
+name: CI
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    name: Universal .app і DMG
+    # PR з гілки цього ж репозиторію вже перевірено подією push
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Версії системи й інструментів
+        run: sw_vers && uname -m && xcodebuild -version && swift --version
+      - name: Зібрати UaSwitch.app
+        run: tools/package/build-app.sh
+      - name: Запакувати DMG
+        run: tools/package/build-dmg.sh
+      - name: Перевірити пакет
+        run: tools/package/verify-dmg.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: UaSwitch-dmg
+          path: |
+            dist/UaSwitch-*.dmg
+            dist/UaSwitch-*.dmg.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+
+  selftest:
+    name: Selftest (${{ matrix.arch }})
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, runner: macos-15-intel }
+          - { arch: arm64, runner: macos-15 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: UaSwitch-dmg
+          path: dist
+      - name: Перевірити архітектуру runner і пакет
+        run: |
+          sw_vers
+          test "$(uname -m)" = "${{ matrix.arch }}"
+          tools/package/verify-dmg.sh
+      - name: Увімкнути розкладки US та Ukrainian-PC
+        run: swift tools/ci/enable-layouts.swift
+      - name: --selftest із застосунку в DMG
+        shell: bash
+        run: |
+          mkdir mnt
+          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$PWD/mnt" dist/UaSwitch-*.dmg
+          ./mnt/UaSwitch.app/Contents/MacOS/UaSwitch --selftest 2>&1 | tee selftest.log
+      - name: Непройдені перевірки
+        if: failure()
+        run: test ! -f selftest.log || grep -E '^FAIL' selftest.log || tail -20 selftest.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: selftest-${{ matrix.arch }}
+          path: selftest.log
+          if-no-files-found: ignore
