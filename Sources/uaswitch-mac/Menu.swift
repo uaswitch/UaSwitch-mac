@@ -35,6 +35,7 @@ final class Target: NSObject, NSMenuDelegate {
     /// «Виправити виділене»: те саме, що подвійний Shift без свіжого слова; меню даємо закритись, як і для інших інструментів.
     @objc func fixSelection() { _ = after(0.15) { [self] in tools?.run(.fixLayout, viaMenu: true) } }
     func menuWillOpen(_ menu: NSMenu) {
+        if Permission.undeliverable { _ = Permission.verifyWrite() } // дозвіл могли повернути
         syncStates()
         for (t, mi) in toolItems { mi.title = "\(t.title)  (⌃⌥\(HotkeyCenter.shared.shownLabel(t, in: monitor)))" }
         // Меню статус-рядка не активує UaSwitch: активною лишається програма, в якій людина друкувала
@@ -52,6 +53,20 @@ final class Target: NSObject, NSMenuDelegate {
     @objc func toggleFlag(_ s: NSMenuItem) {
         guard let kp = s.representedObject as? SettingsController.Flag else { return }
         controller.toggle(kp)
+    }
+    /// Пояснення для відсутнього дозволу (пункт-попередження в меню).
+    var explainPermission: (Permission) -> Void = { _ in }
+    @objc func showPermission(_ s: NSMenuItem) { if let p = s.representedObject as? Permission { explainPermission(p) } }
+    private var warningItems: [NSMenuItem] = []
+    /// Попередження вгорі меню — лише поки дозволу немає; інакше меню лишається коротким.
+    func showWarnings(_ missing: [Permission], in menu: NSMenu) {
+        warningItems.forEach(menu.removeItem)
+        warningItems = missing.map { p in
+            let mi = NSMenuItem(title: "⚠︎ \(p.missingTitle)…", action: #selector(showPermission(_:)), keyEquivalent: "")
+            mi.target = self; mi.representedObject = p; return mi
+        }
+        if !warningItems.isEmpty { warningItems.append(.separator()) }
+        for (i, mi) in warningItems.enumerated() { menu.insertItem(mi, at: i) }
     }
     @objc func quit() { NSApp.terminate(nil) }
 }

@@ -2,8 +2,8 @@ import Cocoa
 
 /// Усе системне, до чого звертаються сторінки; у `--uitest` підміняється.
 struct SettingsEnvironment {
-    var inputMonitoring: () -> Bool = { CGPreflightListenEventAccess() }
-    var accessibility: () -> Bool = { AXIsProcessTrusted() }
+    var inputMonitoring: () -> Bool = { Permission.inputMonitoring.granted }
+    var accessibility: () -> Bool = { Permission.accessibility.granted }
     var open: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
     var appInfo: (String) -> AppInfo = AppInfo.system
     var runningApps: () -> [String] = SettingsEnvironment.systemRunningApps
@@ -203,6 +203,11 @@ class PaneViewController: NSViewController {
             permission("inputMonitoring", "Контроль вводу", env.inputMonitoring, SettingsEnvironment.inputMonitoringURL),
             permission("accessibility", "Доступність", env.accessibility, SettingsEnvironment.accessibilityURL),
         ])
+        let hint = secondary(Permission.updateHint)
+        hint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        labels["updateHint"] = hint
+        fill(hint)
+        syncers.append { [weak hint, env] in hint?.isHidden = env.inputMonitoring() && env.accessibility() }
         let keyboard = ActionButton.make("Відкрити…") { [env] in env.open(SettingsEnvironment.keyboardURL) }
         keyboard.setAccessibilityLabel("Відкрити налаштування клавіатури")
         buttons["keyboard"] = keyboard

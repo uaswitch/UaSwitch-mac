@@ -61,10 +61,14 @@ enum StatusIcon {
     }
 
     /// Показати стан на кнопці меню-бару: пауза — «⏸» без мови, «×» — програма-виняток, «⏸» поряд — автопауза.
-    static func show(on button: NSButton, style: String, base: String, paused: Bool, excluded: Bool, autoPaused: Bool, flash: Bool = false) {
+    static func show(on button: NSButton, style: String, base: String, paused: Bool, excluded: Bool, autoPaused: Bool, flash: Bool = false, warning: Bool = false) {
         let mark = excluded ? "×" : (autoPaused ? "⏸" : "")
-        showSignal(flash && !paused, on: button)
-        if !paused, isFlags(style), let image = flag(base) {
+        showSignal(flash && !paused && !warning, on: button)
+        if warning { // бракує дозволу: замість прапора чи паузи — попередження
+            button.image = nil
+            button.imagePosition = .noImage
+            button.title = "⚠︎ " + base
+        } else if !paused, isFlags(style), let image = flag(base) {
             button.image = image
             button.title = mark
             button.imagePosition = mark.isEmpty ? .imageOnly : .imageLeading

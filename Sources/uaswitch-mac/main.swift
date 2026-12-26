@@ -19,6 +19,7 @@ func permissions() -> String {
 
 if args.contains("--status") { _ = loadModel(); print(permissions()); exit(0) }
 if args.contains("--selftest") { exit(runSelfTest() ? 0 : 1) }
+if args.contains("--uitest-quit-probe") { runQuitProbe(held: args.contains("--held")) }
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
@@ -94,16 +95,26 @@ func showRecovery(_ r: Transfer.Recovery, dir: URL) {
 
 func runMenuBar(_ controller: SettingsController) {
     let monitor = controller.monitor
-    var asked = false
+    var asked = false, opened = false // щойно відкрили параметри: наступне вікно не забирає в них фокус
+    func activate() -> Bool { defer { opened = false }; return !opened }
     let started = Startup.awaitInputMonitoring(start: { monitor.start() }, request: { _ = CGRequestListenEventAccess() },
-                                               ask: { asked = true; return Startup.askInputMonitoring() },
-                                               openSettings: { NSWorkspace.shared.open(SettingsEnvironment.inputMonitoringURL) })
+                                               ask: { asked = true; return Startup.askInputMonitoring(activate: activate()) },
+                                               openSettings: { opened = true; NSWorkspace.shared.open(SettingsEnvironment.inputMonitoringURL) })
     if !started {
         log("Немає дозволу Input Monitoring. \(permissions())")
         exit(3)
     }
-    if asked { NSApp.hide(nil) } // вікон немає, а активна UaSwitch вважала б чужий набір власним
-    if !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) }
+    Startup.explainAccessibility(trusted: { Permission.accessibility.granted },
+                                 request: { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) },
+                                 ask: { asked = true; return Startup.askAccessibility(activate: activate()) },
+                                 openSettings: { opened = true; NSWorkspace.shared.open(Permission.accessibility.settingsURL) })
+    if asked { NSApp.setActivationPolicy(.accessory); NSApp.hide(nil) } // вікон немає, а активна UaSwitch вважала б чужий набір власним
+    let watch = PermissionWatch {
+        monitor.syncTap()
+        let missing = Permission.missing
+        // дозвіл ніби є, а слухач не створився: теж попередження, а не мовчазна програма
+        return monitor.listening || missing.contains(.inputMonitoring) ? missing : [.inputMonitoring] + missing
+    }
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let feedback = Feedback(monitor: monitor)
     let indicator = Indicator(monitor: monitor)
@@ -115,13 +126,14 @@ func runMenuBar(_ controller: SettingsController) {
         let c = layouts.current()
         let base = c?.isUa == true ? "UA" : (c?.id == layouts.en?.id ? "EN" : "··")
         if let button = item.button {
-            StatusIcon.show(on: button, style: monitor.iconStyle, base: base, paused: monitor.paused, excluded: monitor.isExcludedAppNow(), autoPaused: monitor.autoPaused, flash: feedback.flashing)
+            StatusIcon.show(on: button, style: monitor.iconStyle, base: base, paused: monitor.paused, excluded: monitor.isExcludedAppNow(), autoPaused: monitor.autoPaused, flash: feedback.flashing, warning: !watch.missing.isEmpty)
+            button.toolTip = watch.missing.first?.missingTitle
         }
     }
     let t = Target(controller)
     // Текстові інструменти: виділений текст, меню й глобальні гарячі клавіші ⌃⌥+літера
     let sel = SelectionTools(monitor: monitor); t.tools = sel
-    sel.onNotify = { title, text in item.button?.image = nil; item.button?.title = "⚠︎ " + title; item.button?.toolTip = text; _ = after(2.5) { refresh(); item.button?.toolTip = nil } }
+    sel.onNotify = { title, text in item.button?.image = nil; item.button?.title = "⚠︎ " + title; item.button?.toolTip = text; _ = after(2.5) { refresh() } }
     HotkeyCenter.shared.handler = { tool in HotkeyCenter.perform(tool, monitor: monitor, tools: sel) }
     monitor.onManualSelection = { sel.run(.fixLayout, viaMenu: false) } // подвійний Shift без свіжого слова
     let hotkeyFailed = HotkeyCenter.shared.apply(to: monitor)
@@ -131,6 +143,20 @@ func runMenuBar(_ controller: SettingsController) {
     attachSettingsWindow(t)
     menu.delegate = t
     item.menu = menu
+    t.explainPermission = { p in
+        guard let open = Startup.explain(p) else { return }
+        if open { NSWorkspace.shared.open(p.settingsURL) }
+        else if !NSApp.windows.contains(where: { $0.isVisible && $0.delegate is SettingsWindowController }) { NSApp.hide(nil) } // налаштування не ховаємо
+    }
+    watch.onChange = { missing in
+        log("Дозволи змінились. \(permissions())")
+        monitor.resetAll()
+        t.showWarnings(missing, in: menu)
+        refresh()
+    }
+    // Перевірка доставки виконується всередині запису: значок і меню оновлюємо вже після нього
+    Permission.onDeliveryChange = { later { watch.check() } }
+    watch.start()
     t.noteActivated(NSWorkspace.shared.frontmostApplication)
     refresh()
     controller.addObserver { t.syncStates(); refresh(); indicator.apply() }
@@ -156,6 +182,7 @@ func runMenuBar(_ controller: SettingsController) {
         indicator.appChanged()
     }
     log("UaSwitch-mac запущено. \(permissions())")
+    objc_setAssociatedObject(app, "watch", watch, .OBJC_ASSOCIATION_RETAIN)
     withExtendedLifetime(t) {}
     objc_setAssociatedObject(app, "t", t, .OBJC_ASSOCIATION_RETAIN)
 }

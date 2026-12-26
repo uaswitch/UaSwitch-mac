@@ -246,7 +246,10 @@ final class Monitor {
 
     // MARK: tap
 
+    /// `false` без «Контролю вводу»: `tapCreate` і без дозволу повертає слухач, який мовчить.
     func start() -> Bool {
+        guard Permission.inputMonitoring.granted else { return false }
+        if tap != nil { return true }
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
             | (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.rightMouseDown.rawValue)
         // listenOnly: програма лише СЛУХАЄ натискання (потрібен «Контроль вводу»); жодну клавішу не змінює і не гальмує.
@@ -269,10 +272,19 @@ final class Monitor {
         paused = true
         fullScreenTimer?.invalidate(); fullScreenTimer = nil; fullScreenWatching = false; pendingLanguage = nil
         earlyTimer?.invalidate(); tailTimer?.invalidate()
+        removeTap()
+        reset()
+    }
+    private func removeTap() {
         if let t = tap { CGEvent.tapEnable(tap: t, enable: false); CFMachPortInvalidate(t) }
         if let s = tapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), s, .commonModes) }
         tap = nil; tapSource = nil
-        reset()
+    }
+    var listening: Bool { tap != nil }
+    /// «Контроль вводу» відкликали — слухач знімається; повернули — створюється знову. Пауза людини не змінюється.
+    func syncTap() {
+        if Permission.inputMonitoring.granted { if tap == nil, start() { resetAll() } }
+        else if tap != nil { removeTap(); resetAll() }
     }
     deinit { stop() }
 
@@ -281,7 +293,8 @@ final class Monitor {
 
     func handle(_ type: CGEventType, _ ev: CGEvent) { // internal: тести подають події напряму, без tap і без HID
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return }
-        if ev.getIntegerValueField(.eventSourceUserData) == Self.magic { return }
+        let mark = ev.getIntegerValueField(.eventSourceUserData)
+        if mark == Self.magic || PostProbe.isProbe(mark) { return }
         onInput?(type, ev.flags)
         if type == .keyDown || type == .flagsChanged { capsOn = ev.flags.contains(.maskAlphaShift) }
         if type == .leftMouseDown || type == .rightMouseDown { inputs &+= 1; reset(); return }
@@ -633,9 +646,10 @@ final class Monitor {
     /// Захист перед будь-яким записом у чуже поле: Secure Input, поле пароля, той самий застосунок і елемент.
     private func canWrite() -> Bool {
         if isExcludedNow() { reset(); stats.skippedExcluded += 1; return false } // програма-виняток: ніколи нічого не пишемо
-        if dryRun != nil { return true } // тест: нічого не пишемо в систему
+        if dryRun != nil { if Permission.verifyWrite() { return true }; reset(); return false } // тест: нічого не пишемо в систему
         guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return false }
         guard focusUnchanged() else { reset(); return false }
+        guard Permission.verifyWrite() else { reset(); return false } // без «Доступності» нічого не пишемо й не перемикаємо
         return true
     }
 

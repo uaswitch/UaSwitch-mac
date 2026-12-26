@@ -5,6 +5,7 @@ import Carbon
 /// не запускається, гарячі клавіші не реєструються, системні клавіатурні події не надсилаються, загальний буфер обміну не
 /// читається й не змінюється. Дії виконуються всередині процесу. Якщо задано теку — знімки вікна у світлій і темній темах.
 func runUITest(_ monitor: Monitor, dataDir: URL, shots: String?) {
+    Permission.delivery = { _ in true } // цей тест нічого не надсилає в систему; справжню доставку перевіряє `--uitest-system`
     Timer.scheduledTimer(withTimeInterval: 0.3, repeats: false) { _ in uiTest(monitor, dataDir: dataDir, shots: shots) }
 }
 
@@ -856,7 +857,9 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     check("дозволи видані — «Дозволено»", settings.pane?.labels["inputMonitoring"]?.stringValue == "Дозволено" && settings.pane?.labels["accessibility"]?.stringValue == "Дозволено")
     granted = false; settings.pane?.sync()
     check("дозволів немає — «Не дозволено»", settings.pane?.labels["inputMonitoring"]?.stringValue == "Не дозволено" && settings.pane?.labels["accessibility"]?.stringValue == "Не дозволено")
+    check("без дозволів — видно пояснення про оновлення", settings.pane?.labels["updateHint"]?.isHidden == false && layoutProblems().isEmpty)
     granted = true; settings.pane?.sync()
+    check("з дозволами пояснення сховане", settings.pane?.labels["updateHint"]?.isHidden == true)
     for id in ["inputMonitoring", "accessibility", "keyboard"] { settings.pane?.buttons[id]?.performClick(nil) }
     check("кнопки «Відкрити…» ведуть у свої системні налаштування", opened == [SettingsEnvironment.inputMonitoringURL, SettingsEnvironment.accessibilityURL, SettingsEnvironment.keyboardURL], "\(opened.map { $0.absoluteString })")
 
@@ -1081,7 +1084,16 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     if let item { perform(item) }
     pump(0.8)
 
-    recoveryChecks(dataDir: dataDir, shots: shots, check: check, pump: { pump($0) })
+    // `UASWITCH_UITEST_ONLY=permissions` — лише перевірки дозволів (M9.6 A)
+    let onlyPermissions = ProcessInfo.processInfo.environment["UASWITCH_UITEST_ONLY"] == "permissions"
+    if !onlyPermissions { recoveryChecks(dataDir: dataDir, shots: shots, check: check, pump: { pump($0) }) }
+    // M9.6 A: вікна дозволів, попередження в меню, значок і «Загальні» без дозволів — в обох темах
+    permissionUIChecks(controller: controller, settings: settings, shots: shots, deny: { granted = !$0; settings.pane?.sync() },
+                       problems: { layoutProblems() }, check: check, pump: { pump($0) })
+    if onlyPermissions {
+        TestDefaults.remove(suite); try? FileManager.default.removeItem(at: dataDir)
+        print("UI-тест (лише дозволи): \(total - fail)/\(total) пройдено"); exit(fail == 0 ? 0 : 1)
+    }
 
     // знімки лише цього вікна (потрібен дозвіл «Запис екрана» для програми, що запустила тест)
     if let shots {
@@ -1386,6 +1398,10 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
         return condition()
     }
     guard CGPreflightPostEventAccess(), !IsSecureEventInputEnabled() else { print("SKIP немає дозволу надсилати події або ввімкнено Secure Input"); exit(2) }
+    let probed = (0..<20).map { _ in PostProbe.shared.delivers() }
+    check("перевірка доставки: позначена подія повертається", probed.allSatisfy { $0 }, "\(probed.filter { $0 }.count)/20")
+    PostProbe.shared.disableTapForTest()
+    check("перевірка доставки: вимкнений слухач вмикається знову", PostProbe.shared.delivers(recheck: true))
     let suite = TestDefaults.suite("uitest-\(ProcessInfo.processInfo.processIdentifier)")
     let ud = UserDefaults(suiteName: suite)!
     let real = NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:])

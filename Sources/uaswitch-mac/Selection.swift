@@ -131,6 +131,7 @@ final class SelectionTools {
     var onNotify: ((String, String) -> Void)?
     /// Поле пароля / Secure Input: у тестах підміняється.
     lazy var isSecure: () -> Bool = { [unowned self] in self.monitor.secureNow() }
+    static let noAccess = "немає дозволу «Доступність»"
     static let maxLength = 100_000 // довші виділення не чіпаємо (захист від випадково виділеного документа)
     private(set) var busy = false
     /// Вікно послідовного виправлення, мс (`ExtendWindowMs` у Windows): повторний тригер у цей час розширює виправлення на слово ліворуч.
@@ -154,6 +155,11 @@ final class SelectionTools {
         guard !busy else { completion?(.busy); return }
         guard !monitor.paused else { extend = nil; stats.blocked += 1; completion?(.blocked("пауза")); return }
         guard !monitor.isExcludedNow() else { extend = nil; stats.blocked += 1; completion?(.blocked("програма-виняток")); return }
+        guard Permission.verifyWrite() else { // нічого не читаємо: ні AX, ні буфера, ні ⌘C
+            extend = nil; stats.blocked += 1
+            onNotify?(Permission.accessibility.missingTitle, Permission.accessibility.explanation)
+            completion?(.blocked(Self.noAccess)); return
+        }
         guard !isSecure() else { extend = nil; stats.blocked += 1; completion?(.blocked("поле пароля")); return }
         // Послідовне виправлення (ConvertSmart → ExtendBackward у Windows): лише для ручного виправлення, не з меню
         if tool != .fixLayout || viaMenu { extend = nil }
@@ -171,7 +177,8 @@ final class SelectionTools {
             guard text.utf16.count <= Self.maxLength else { io.abort(); finish(.blocked("надто довге виділення")); return }
             guard !text.allSatisfy({ $0.isWhitespace }), let applied = tool.apply(text, layouts: monitor.layouts), applied.text != text else { io.abort(); finish(.unchanged, notify: tool.notifies); return }
             let result = applied.text
-            // Перед записом: нічого не змінилось (пауза, виняток, пароль, фокус)
+            // Перед записом: нічого не змінилось (дозвіл, пауза, виняток, пароль, фокус)
+            guard Permission.verifyWrite() else { io.abort(); finish(.blocked(Self.noAccess)); return }
             guard !monitor.paused, !monitor.isExcludedNow(), !isSecure(), f0 != nil ? f0!.same(io.focus()) : true else { io.abort(); finish(.blocked("умови змінились")); return }
             io.write(result, original: text) { [self] ok in
                 monitor.resetAll()
@@ -226,7 +233,7 @@ extension SelectionTools {
                 // інакше це вже правильний текст — не псуємо його
                 let conv = monitor.layouts.convertDirected(newPart)
                 guard !newPart.allSatisfy({ $0.isWhitespace }), conv.toUa == st.toUa, conv.text != newPart else { stop(.unchanged, collapse: true); return }
-                guard !monitor.paused, !monitor.isExcludedNow(), !isSecure(), monitor.inputs == st.inputs, let f0, f0.same(io.focus()), f0.sameWindow(io.focus()) else {
+                guard Permission.verifyWrite(), !monitor.paused, !monitor.isExcludedNow(), !isSecure(), monitor.inputs == st.inputs, let f0, f0.same(io.focus()), f0.sameWindow(io.focus()) else {
                     stop(.blocked("умови змінились"), collapse: true); return
                 }
                 let combined = conv.text + st.tail
@@ -267,6 +274,10 @@ struct PasteboardBackup {
 final class SystemSelectionIO: SelectionIO {
     /// Спершу Accessibility (без буфера обміну); вимкнено в тестах буфера.
     var useAX = true
+    /// Синтетичні клавіші; у тестах підміняються, щоб у систему нічого не пішло.
+    var chord: (CGKeyCode, CGEventFlags) -> Void = { SystemSelectionIO.postChord($0, $1) }
+    var keys: (CGKeyCode, CGEventFlags, Int) -> Void = { SystemSelectionIO.postKey($0, $1, times: $2) }
+    private var allowed: Bool { Permission.verifyWrite() }
     let pasteboard: NSPasteboard
     /// Яким шляхом виконано останнє читання й запис: "ax" чи "pasteboard" (для діагностики й тестів; без тексту)
     private(set) var lastReadPath = "", lastWritePath = ""
@@ -295,6 +306,7 @@ final class SystemSelectionIO: SelectionIO {
     // MARK: читання
 
     func read(_ done: @escaping (SelectionRead) -> Void) {
+        guard allowed else { done(.unavailable); return }
         if useAX, let el = Self.focusSnapshot().el, case .text(let s) = Self.axSelected(el) { lastReadPath = "ax"; done(.text(s)); return }
         lastReadPath = "pasteboard"
         readViaPasteboard(done)
@@ -312,10 +324,10 @@ final class SystemSelectionIO: SelectionIO {
 
     private func readViaPasteboard(_ done: @escaping (SelectionRead) -> Void) {
         Self.waitModifiersReleased(1.0) { [self] ok in
-            guard ok else { done(.unavailable); return }
+            guard ok, allowed else { done(.unavailable); return }
             backup = PasteboardBackup(pasteboard)
             let before = pasteboard.changeCount
-            Self.postChord(8, .maskCommand) // ⌘C
+            chord(8, .maskCommand) // ⌘C
             var waited = 0.0
             func poll() {
                 if pasteboard.changeCount != before {
@@ -332,6 +344,7 @@ final class SystemSelectionIO: SelectionIO {
     // MARK: заміна
 
     func write(_ text: String, original: String, _ done: @escaping (Bool) -> Void) {
+        guard allowed else { abort(); done(false); return }
         if useAX, let el = Self.focusSnapshot().el, Self.axReplace(el, original: original, with: text) { lastWritePath = "ax"; backup = nil; done(true); return }
         lastWritePath = "pasteboard"
         writeViaPasteboard(text, done)
@@ -359,13 +372,13 @@ final class SystemSelectionIO: SelectionIO {
 
     private func writeViaPasteboard(_ text: String, _ done: @escaping (Bool) -> Void) {
         Self.waitModifiersReleased(1.0) { [self] ok in
-            guard ok else { abort(); done(false); return }
+            guard ok, allowed else { abort(); done(false); return }
             if backup == nil { backup = PasteboardBackup(pasteboard) }
             let it = NSPasteboardItem()
             it.setString(text, forType: .string); it.setData(Data(), forType: Self.transientType)
             pasteboard.clearContents(); pasteboard.writeObjects([it])
             let mine = pasteboard.changeCount
-            Self.postChord(9, .maskCommand) // ⌘V
+            chord(9, .maskCommand) // ⌘V
             _ = after(0.25) { [self] in // застосунок має встигнути прочитати буфер
                 if pasteboard.changeCount == mine { backup?.restore(to: pasteboard) } // не чіпаємо, якщо людина за цей час скопіювала щось своє
                 backup = nil; countAfterCopy = nil
@@ -403,8 +416,9 @@ final class SystemSelectionIO: SelectionIO {
     }
 
     func collapseSelection(caret: Int?) {
+        guard allowed else { return }
         if useAX, let c = caret, let el = Self.focusSnapshot().el, Self.axSetRange(el, c, 0) { return }
-        Self.postKey(124, []) // стрілка вправо: каретка в кінець виділення (виділення завжди закінчується в кінці виправленого)
+        keys(124, [], 1) // стрілка вправо: каретка в кінець виділення (виділення завжди закінчується в кінці виправленого)
     }
 
     /// Слово ліворуч у тексті поля: пробіли до нього й саме слово (до наступного пробілу).
@@ -418,6 +432,7 @@ final class SystemSelectionIO: SelectionIO {
     }
 
     func extendLeft(tail: String, caret: Int?, _ done: @escaping (ExtendRead) -> Void) {
+        guard allowed else { done(.failed); return }
         // 1) Accessibility: точний діапазон; виділяємо й перевіряємо, що виділене саме те, що очікуємо
         if useAX, let c = caret, let el = Self.focusSnapshot().el, let v = Self.axValueAndRange(el) {
             if v.range.length > 0 { done(.notCollapsed); return }
@@ -434,8 +449,8 @@ final class SystemSelectionIO: SelectionIO {
         guard caret == nil else { done(.failed); return }
         let words = max(1, tail.split(whereSeparator: { $0.isWhitespace }).count)
         Self.waitModifiersReleased(1.0) { [self] ok in
-            guard ok else { done(.failed); return }
-            Self.postKey(123, [.maskAlternate, .maskShift], times: words + 1)
+            guard ok, allowed else { done(.failed); return }
+            keys(123, [.maskAlternate, .maskShift], words + 1)
             _ = after(0.08) { [self] in
                 lastReadPath = "pasteboard"
                 readViaPasteboard { [self] r in
