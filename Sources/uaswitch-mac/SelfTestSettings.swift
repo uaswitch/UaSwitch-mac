@@ -51,7 +51,7 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     ok("виключення, мови програм і reset стандартного стану гарячі клавіші не чіпають", applied == a0, "\(applied - a0)")
     let gen = { (action: () -> Void) -> Bool in // чи скинуто слово й відкладені дії
         var ran = false; m.hidIdle = { 0 }; m.afterQuiet(0.01) { ran = true }; action(); m.hidIdle = { 1 }
-        let end = Date().addingTimeInterval(0.1); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) }
+        settle(0.1)
         return !ran
     }
     ok("контроль: без змін відкладена дія виконується", !gen({}))
@@ -151,7 +151,7 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
         mm.currentSource = { ua }; mm.selectSource = { _ in }
         mm.primeWord(codes: codes, layout: ua)
         mm.handle(.keyDown, CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)!)
-        let end = Date().addingTimeInterval(0.05); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) }
+        settle(0.05)
         return got
     }
     ok("апостроф увімкнено: мясо → м'ясо", typed("мясо", apostrophe: true, g: true) == ["м'ясо "], "\(typed("мясо", apostrophe: true, g: true))")
@@ -164,7 +164,7 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     guard let en = layouts.en else { ok("переклад EN → UA: пропущено, немає англійської розкладки", false); return }
     final class Out { var got: [(Int, String)] = []; var selected: [String] = []; var cur: Layouts.Source; init(_ c: Layouts.Source) { cur = c } }
     var caseNo = 0
-    func spin() { let end = Date().addingTimeInterval(0.05); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+    func spin() { settle(0.05) }
     /// `word` — як слово читається українською; набирається тими самими клавішами в EN.
     func convert(_ word: String, shiftFirst: Bool = false, _ setup: (Monitor) -> Void = { _ in }) -> (Monitor, Out) {
         caseNo += 1

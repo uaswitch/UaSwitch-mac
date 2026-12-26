@@ -362,7 +362,7 @@ func runSelfTest() -> Bool {
         check("SkipPasswords: reset прибирає запис і повертає стандартне значення", udp.object(forKey: "SkipPasswords") == nil && { let r = fresh(); r.skipPasswords = false; _ = sp.load(into: r); return r.skipPasswords }())
         // Автоматичне й ручне виправлення, як у Windows: евристика лише в AutoCheckCore (wordEnded), не в ConvertSmart (manualConvert)
         if let en = layouts.en {
-            func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+            func spin(_ t: Double) { settle(t) }
             func space() -> CGEvent { CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)! }
             func make(_ skip: Bool) -> (Monitor, () -> [(Int, String)]) {
                 let m = fresh(); m.skipPasswords = skip; m.hidIdle = { 1.0 }; m.frontBundleID = { "com.example.allowed" }
@@ -444,7 +444,7 @@ func runSelfTest() -> Bool {
         }
         // Інтеграція з Monitor: автоматика мовчить під час паузи, відкладене не виконується після відновлення
         if let en = layouts.en {
-            func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+            func spin(_ t: Double) { settle(t) }
             func space() -> CGEvent { CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)! }
             let word: [UInt16] = [5, 4, 11, 2, 1, 45] // «ghbdsn» → «привіт»
             var front: String? = "com.example.allowed"
@@ -510,7 +510,7 @@ func runSelfTest() -> Bool {
         check("AppLanguages: reset прибирає запис, далі порожньо", uda.object(forKey: "AppLanguages") == nil && a4.appLanguages.isEmpty)
         TestDefaults.remove(suite)
         if layouts.ready, let uaL = layouts.ua, let enL = layouts.en {
-            func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+            func spin(_ t: Double) { settle(t) }
             let realBefore = layouts.current()?.id
             var front: String? = "com.example.ua", cur: String? = enL.id, secure = false, calls: [Bool] = []
             func make() -> Monitor {
@@ -611,7 +611,7 @@ func runSelfTest() -> Bool {
     check("налаштування: тести не чіпали справжній домен", SettingsStore.items.map { realDomain.object(forKey: $0.key) as? Bool } == realBefore)
     // 13. Відкладені дії afterQuiet: покоління стану, пауза, stop, перевищення очікування (без жодного вводу, без tap)
     do {
-        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func spin(_ t: Double) { settle(t) }
         func make(idle: @escaping () -> Double) -> Monitor { let m = fresh(); m.hidIdle = idle; return m }
         var fired = 0
         // а) тиша вже є → дія виконується
@@ -628,10 +628,11 @@ func runSelfTest() -> Bool {
         spin(0.4)
         check("afterQuiet: після настання тиші дія виконується", fired == 1, "droppedQuiet=\(b.droppedQuiet)")
         // в) тиша не настає понад 0.3 с → дія скасована
-        fired = 0; let c = make { 0.0 }
+        fired = 0; var polls = 0; let c = make { polls += 1; return 0.0 }
         c.afterQuiet(0.02) { fired += 1 }
-        spin(0.5)
-        check("afterQuiet: тиші немає понад 0.3 с → дію скасовано, не виконано", fired == 0 && c.droppedQuiet == 1)
+        waitFor { c.droppedQuiet > 0 }; spin(0.1)
+        // 13 затримок по 22 мс = 286 мс вміщаються в ліміт, чотирнадцята — ні
+        check("afterQuiet: тиші немає понад 0.3 с → дію скасовано, не виконано", fired == 0 && c.droppedQuiet == 1 && polls == 14, "polls=\(polls)")
         // г) reset до виконання
         fired = 0; let d = make { 0.0 }
         d.afterQuiet(0.02) { fired += 1 }; d.reset(); d.hidIdle = { 1.0 }
@@ -664,12 +665,12 @@ func runSelfTest() -> Bool {
     }
     // 13б. Підтвердження тиші через 2 мс: HID змінився між двома перевірками, або змінились пауза/покоління
     do {
-        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func spin(_ t: Double) { settle(t) }
         // HID: перша перевірка «тихо», друга (через 2 мс) — клавіша щойно натиснута → дію не виконуємо, чекаємо нової тиші
         var calls = 0, fired = 0
         let a = fresh(); a.hidIdle = { calls += 1; return calls == 1 ? 1.0 : (calls == 2 ? 0.0 : 1.0) }
         a.afterQuiet(0.02) { fired += 1 }
-        spin(0.003 + 0.0)
+        waitFor { calls >= 2 }
         check("підтвердження: HID змінився між двома перевірками → дію не виконано", fired == 0 && calls >= 2)
         spin(0.2)
         check("підтвердження: після нової тиші дію виконано рівно раз", fired == 1)
@@ -691,13 +692,14 @@ func runSelfTest() -> Bool {
         // HID змінюється при кожному підтвердженні → за 0.3 с скасовано
         fired = 0; var n = 0
         let e = fresh(); e.hidIdle = { n += 1; return n % 2 == 1 ? 1.0 : 0.0 }
-        e.afterQuiet(0.02) { fired += 1 }; spin(0.5)
-        check("підтвердження: HID постійно «мигає» → дію скасовано за ліміт, не виконано", fired == 0 && e.droppedQuiet == 1, "dropped=\(e.droppedQuiet)")
+        e.afterQuiet(0.02) { fired += 1 }; waitFor { e.droppedQuiet > 0 }; spin(0.1)
+        // пара «2 мс + 22 мс» = 24 мс: дванадцять пар і ще 2 мс = 290 мс, наступні 22 мс уже за лімітом
+        check("підтвердження: HID постійно «мигає» → дію скасовано за ліміт, не виконано", fired == 0 && e.droppedQuiet == 1 && n == 26, "dropped=\(e.droppedQuiet) polls=\(n)")
     }
     // 14. Регресія: пробіл → wordEnded → afterQuiet (негайне й відкладене виконання, захист поколінням). Без tap, без запису в систему
     if let en = layouts.en {
         func space() -> CGEvent { CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)! }
-        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func spin(_ t: Double) { settle(t) }
         func make(_ idle: @escaping () -> Double) -> (Monitor, () -> [(Int, String)]) {
             let m = fresh(); m.autoReplace = true; m.hidIdle = idle
             m.replacements.setAll([(key: "btw", text: "by the way")])
@@ -718,7 +720,7 @@ func runSelfTest() -> Bool {
         m2.primeWord(codes: btw, layout: en)
         m2.handle(.keyDown, space())
         check("регресія: відкладене виконання — одразу нічого", got2().isEmpty)
-        quiet = true; spin(0.1)
+        quiet = true; waitFor { !got2().isEmpty }; spin(0.1)
         check("регресія: відкладене виконання — заміна після тиші, з пробілом", got2().count == 1 && got2()[0].0 == 4 && got2()[0].1 == "by the way ")
         // захист поколінням залишається: нова клавіша до виконання скасовує
         quiet = false
@@ -749,7 +751,7 @@ func runSelfTest() -> Bool {
     }
     // 15. Програми-виключення (IsExcludedApp у Windows → bundle id): список, збереження, поведінка Monitor без жодного вводу
     do {
-        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func spin(_ t: Double) { settle(t) }
         // а) список: розбір, регістр, розділювачі, дублікати, стандартні значення
         let p1 = ExcludedApps.parse(" Com.Apple.Terminal ; org.x.A,,org.x.a , b.c ")
         check("виключення: розбір «,» і «;», обрізання пробілів, дублікати без урахування регістру", p1.list == ["Com.Apple.Terminal", "org.x.A", "b.c"], "\(p1.list)")
@@ -868,13 +870,16 @@ func runSelfTest() -> Bool {
                 check("DoubleShift: повторне ручне виправлення слова повертає назад", ga().count == 2 && ga()[1].1 != ga()[0].1)
                 // вимкнення на льоту: перший тап зроблено, налаштування вимкнули й ввімкнули — незавершений стан скинуто
                 let (b, gb) = make(); b.primeWord(codes: btw, layout: en)
+                // вікна подвійного тапу — за годинником Monitor: підставний, щоб повільна машина не розвела тапи далі, ніж задумано
+                var now = 100.0; b.clock = { now }
+                func pause() { spin(0.05); now += 0.05 }
                 for d in [true, false] { b.handle(.flagsChanged, shiftEv(d)) }
                 b.doubleShift = false; b.doubleShift = true
                 for d in [true, false] { b.handle(.flagsChanged, shiftEv(d)) }
-                spin(0.05)
+                pause()
                 check("DoubleShift: перемикання налаштування скидає незавершений подвійний тап", gb().isEmpty)
                 for d in [true, false] { b.handle(.flagsChanged, shiftEv(d)) }
-                spin(0.05)
+                pause()
                 check("DoubleShift: після скидання повний подвійний тап знову працює", gb().count == 1)
                 // вимкнений DoubleShift не блокує ручні шляхи: меню/колбек виділеного й прямий виклик
                 let (c, gc) = make(); c.doubleShift = false; c.primeWord(codes: btw, layout: en); c.manualConvert()
@@ -1207,7 +1212,7 @@ func runSelfTest() -> Bool {
     }
     // 17. Інструменти для виділеного тексту: логіка й захист (без системних викликів: підробне читання/запис, жодного вводу)
     do {
-        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func spin(_ t: Double) { settle(t) }
         final class FakeIO: SelectionIO {
             var pid: pid_t = 100, read: SelectionRead = .text(""), writeOK = true
             var reads = 0, aborts = 0, writes: [(String, String)] = []
@@ -1769,7 +1774,7 @@ func runSelfTest() -> Bool {
     // M6.4: FixOtherCyrillic і FixUaInRu (TryOtherCyrillic). Розкладки RU/BE — справжні встановлені в системі (навіть вимкнені);
     // нічого не вмикається й не перемикається: поточну розкладку й перемикання підмінено, друк — через dryRun.
     do {
-        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func spin(_ t: Double) { settle(t) }
         let realLayout = layouts.current()?.id
         let data = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-selftest-m64-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: data) }
@@ -1869,7 +1874,7 @@ func runSelfTest() -> Bool {
             check("M6.4: перше слово після ручної зміни не чіпаємо (RespectManual)", b.got.isEmpty)
             type(m, "руддщ", ru); spin(0.05)
             check("M6.4: друге слово вже виправляється", done(b, 6, "hello ")) }
-        do { let (m, b) = make(); m.respectManual = false; b.cur = us; type(m, "hello", us); b.cur = ru; type(m, "руддщ", ru); spin(0.05)
+        do { let (m, b) = make(); m.respectManual = false; b.cur = us; type(m, "hello", us); b.cur = ru; type(m, "руддщ", ru); waitFor { !b.got.isEmpty }; spin(0.05)
             check("M6.4: RespectManual вимкнено — виправляється одразу", done(b, 6, "hello ")) }
         // захисти й відкладені дії
         for (label, set) in [("ручна пауза", { (m: Monitor, _: Box) in m.paused = true }), ("програма-виняток", { _, b in b.front = "com.example.excluded" }),
@@ -1885,11 +1890,11 @@ func runSelfTest() -> Bool {
             set(m, b); idle = 1.0; spin(0.1)
             check("M6.4: відкладене виправлення скасовано: \(label)", b.got.isEmpty && b.selected.isEmpty)
         }
-        do { let (m, b) = make(); m.hidIdle = { 0 }; type(m, "руддщ", ru); spin(0.45)
+        do { let (m, b) = make(); m.hidIdle = { 0 }; type(m, "руддщ", ru); waitFor { m.droppedQuiet > 0 }; spin(0.1)
             check("M6.4: клавіатура не мовчить довше межі — дію відкинуто", b.got.isEmpty && m.droppedQuiet == 1) }
         // M6.5: слова з RU/BE не рахуються англійським контекстом
         do { let (m, b) = make(); m.respectManual = false; m.earlySwitch = false
-            type(m, "привет", ru); type(m, "спасибо", ru); b.cur = us; type(m, "herb", us); spin(0.05)
+            type(m, "привет", ru); type(m, "спасибо", ru); b.cur = us; type(m, "herb", us); waitFor { !b.got.isEmpty }; spin(0.05)
             check("M6.5: після російських слів «herb» → «руки» (кирилиця — український контекст, як у Windows)", done(b, 5, "руки "), "\(b.got)") }
         check("M6.5: контекст RU/BE за літерами", Monitor.cyrillicContext("привет,") == 1 && Monitor.cyrillicContext("прывітанне") == 1 && Monitor.cyrillicContext("да.") == 0 && Monitor.cyrillicContext("123") == nil && Monitor.cyrillicContext("челло") == 1 && Monitor.cyrillicContext("ok") == 2)
         check("M6.5: E2E: неочікуваний SKIP провалює прогін", e2eExitCode(fails: 0, unexpectedSkips: 0) == 0 && e2eExitCode(fails: 0, unexpectedSkips: 1) != 0 && e2eExitCode(fails: 1, unexpectedSkips: 0) != 0)

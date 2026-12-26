@@ -5,7 +5,11 @@ import Cocoa
 func selfTestExplain(detector: Detector, layouts: Layouts, tmp: URL, check: (String, Bool, String) -> Void) {
     func ok(_ name: String, _ v: Bool, _ detail: String = "") { check("M7.6: " + name, v, detail) }
     guard let ua = layouts.ua, let en = layouts.en else { ok("немає української чи англійської розкладки", false); return }
-    func spin(_ t: Double = 0.03) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.003)) } }
+    // швидкий набір (коротший за дебаунс 40 мс) — за годинником: таймер дебаунсу не повинен устигати між літерами
+    func spin(_ t: Double = 0.03) {
+        guard t < 0.02 else { settle(t); return }
+        let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.003)) }
+    }
     var number = 0
     func fresh(_ setup: (Monitor) -> Void) -> Monitor {
         number += 1

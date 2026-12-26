@@ -59,22 +59,21 @@ func selfTestStats(detector: Detector, layouts: Layouts, tmp: URL, check: (Strin
     ok("денний лічильник не виходить за Int32.max і читається знову", s.total == Int(Int32.max) && read(d) == "2026-04-11 \(Int32.max)\r\n" && open(d).total == Int(Int32.max), "\(s.total) \(read(d) ?? "nil")")
 
     // збої вже після запуску: дані лишаються в пам'яті, про збій відомо
-    func settle() { let end = Date().addingTimeInterval(0.1); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
     var told = [0, 0]
     let observers = (0..<2).map { i in NotificationCenter.default.addObserver(forName: Stats.changed, object: nil, queue: nil) { _ in told[i] += 1 } }
-    d = dir(); s = open(d); s.record(); s.flush(); settle()
+    d = dir(); s = open(d); s.record(); s.flush(); settle(0.1)
     try! bytes.write(to: d.appendingPathComponent(Stats.fileName))
-    told = [0, 0]; s.record(); s.flush(); settle()
+    told = [0, 0]; s.record(); s.flush(); settle(0.1)
     ok("файл зіпсували після запуску: про це відомо, файл цілий, рахунок триває", s.problem == .unreadable && !s.unreadable && s.total == 2 && (try? Data(contentsOf: d.appendingPathComponent(Stats.fileName))) == bytes, "\(String(describing: s.problem)) \(s.total)")
     ok("обидва підписники отримують і виправлення, і збій", told[0] >= 2 && told[0] == told[1], "\(told)")
-    try! fm.removeItem(at: d.appendingPathComponent(Stats.fileName)); s.record(); s.flush(); settle()
+    try! fm.removeItem(at: d.appendingPathComponent(Stats.fileName)); s.record(); s.flush(); settle(0.1)
     ok("зіпсований файл прибрали: записано все, попередження знято", s.problem == nil && read(d) == "2026-04-11 3\r\n", "\(String(describing: s.problem)) \(read(d) ?? "nil")")
     observers.forEach { NotificationCenter.default.removeObserver($0) }
     var fails = true
     s.write = { text, url in fails ? false : FileStamp.write(text, to: url) }
-    s.record(); settle()
+    s.record(); settle(0.1)
     ok("запис не вдався: про це відомо, старий файл цілий, число в пам'яті", s.problem == .writeFailed && s.total == 4 && read(d) == "2026-04-11 3\r\n", "\(String(describing: s.problem)) \(read(d) ?? "nil")")
-    fails = false; s.flush(); settle()
+    fails = false; s.flush(); settle(0.1)
     ok("вихід повторює невдалий запис: нічого не загублено", s.problem == nil && read(d) == "2026-04-11 4\r\n", read(d) ?? "nil")
 
     // ліцензія й «Про UaSwitch» називають тих самих правовласників
@@ -103,7 +102,7 @@ func selfTestStats(detector: Detector, layouts: Layouts, tmp: URL, check: (Strin
     let c = SettingsController(monitor: m, store: SettingsStore(defaults: ud), applyHotkeys: { _ in [] }, unregisterHotkeys: {})
     ok("статистика лежить поруч зі списками (тимчасова тека)", c.stats.url == d.appendingPathComponent("stats.txt"))
     if let en = layouts.en {
-        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func spin(_ t: Double) { settle(t) }
         func key(_ code: CGKeyCode) -> CGEvent { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = []; return e }
         let word: [UInt16] = [5, 4, 11, 2, 1, 45] // «ghbdsn» → «привіт»
         m.hidIdle = { 1.0 }; m.frontBundleID = { "com.example.allowed" }; m.excluded = ExcludedApps(["com.example.excluded"])

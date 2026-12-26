@@ -339,7 +339,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     // M8.2: сигнал виправлення — одна подія, ті самі випадки, що `Converter.Corrected` у Windows
     func m82(_ name: String, _ v: Bool, _ detail: String = "") { check("M8.2: " + name, v, detail) }
     if let en = layouts.en {
-        func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
+        func spin(_ t: Double) { settle(t) }
         func key(_ code: CGKeyCode) -> CGEvent { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = []; return e }
         let word: [UInt16] = [5, 4, 11, 2, 1, 45] // «ghbdsn» → «привіт»
         var events = 0, typed = 0
@@ -375,14 +375,21 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     let (f, fc, fs) = fresh()
     var sounds = 0, lit: [Bool] = []
     let feedback = Feedback(monitor: f); feedback.play = { sounds += 1 }; feedback.redraw = { [unowned feedback] in lit.append(feedback.flashing) }
-    func wait(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.01)) } }
+    func wait(_ t: Double) { settle(t) }
     func signal() -> (Int, [Bool]) { sounds = 0; lit = []; feedback.corrected(); wait(0.6); return (sounds, lit) }
     m82("стандартно: звук вимкнений, позначка ввімкнена", !f.sound && f.flash && signal() == (0, [true, false]))
     fc.set(\.sound, true)
     m82("увімкнені обидва: один звук і позначка на 450 мс", signal() == (1, [true, false]))
-    sounds = 0; lit = []; feedback.corrected(); wait(0.3); feedback.corrected(); wait(0.3)
-    let stillLit = lit; wait(0.4)
-    m82("повторне виправлення продовжує позначку на повні 450 мс", stillLit == [true, true] && lit == [true, true, false] && sounds == 2, "\(stillLit) \(lit)")
+    // повтор і обидва зрізи стану — таймерами: порядок дедлайнів із таймером позначки (450 мс) зберігається й тоді, коли таймери запізнюються
+    var stillLit: [Bool] = [], ended: [Bool] = []
+    sounds = 0; lit = []; feedback.corrected()
+    _ = after(0.3) {
+        feedback.corrected()
+        _ = after(0.3) { stillLit = lit } // 600 мс від першого: перша позначка вже згасла б, друга ще горить
+        _ = after(0.6) { ended = lit }    // 600 мс від другого: її 450 мс минули
+    }
+    waitFor { !ended.isEmpty }
+    m82("повторне виправлення продовжує позначку на повні 450 мс", stillLit == [true, true] && ended == [true, true, false] && sounds == 2, "\(stillLit) \(ended)")
     fc.set(\.sound, false)
     m82("без звуку блимає", signal() == (0, [true, false]))
     fc.set(\.sound, true); fc.set(\.flash, false)
@@ -477,7 +484,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     m83("перемикання: у спокої схована, нічого не читає й не підписана", !mark.visible && reads == 0 && mark.activeSources.isEmpty, "\(reads) \(mark.activeSources)")
     mark.input(.keyDown); mark.input(.leftMouseDown); mark.input(.flagsChanged); wait(0.15)
     m83("перемикання: набір, кліки й Shift нічого не запускають", !mark.visible && reads == 0 && mark.activeSources.isEmpty)
-    base = "UA"; mark.layoutChanged(); wait(0.1)
+    base = "UA"; mark.layoutChanged(); waitFor { mark.visible }
     m83("зміна розкладки показує «UA»", mark.visible && mark.panel.label.stringValue == "UA" && mark.panel.isVisible)
     m83("панель не забирає фокус і пропускає кліки", !mark.panel.canBecomeKey && !mark.panel.canBecomeMain && mark.panel.ignoresMouseEvents && mark.panel.styleMask.contains(.nonactivatingPanel) && !mark.panel.isKeyWindow)
     m83("панель не ховається разом із програмою (закриття налаштувань)", !mark.panel.canHide)
@@ -515,7 +522,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
 
     imc.setIndicatorMode("text"); mark.apply()
     m83("у текстових полях: поза полем схована й без таймера", !mark.visible && mark.activeSources.isEmpty, "\(mark.activeSources)")
-    found.inText = true; mark.input(.leftMouseDown); wait(0.15)
+    found.inText = true; mark.input(.leftMouseDown); waitFor { mark.visible }
     m83("у полі тексту — біля курсора", mark.visible && mark.panel.frame.origin.x == found.caret!.maxX + 6)
     found.caret = nil; mark.refresh()
     m83("програма не показує курсор — біля вказівника", mark.visible && mark.panel.frame.origin.x == pointer.x + 14)
@@ -653,7 +660,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
         var base = "UA"
         let p = make(); p.base = { base }; p.apply()
         p.input(.flagsChanged, .maskAlphaShift)
-        wait(0.15)
+        waitFor { p.visible }
         m83("аудит 8: Caps Lock — з прапорів події, а не із загального стану", p.visible && p.panel.label.stringValue == "UA ⇪", p.panel.label.stringValue)
         ac.set(\.paused, true); p.apply()
         base = "EN"; p.layoutChanged(); p.input(.keyDown); p.input(.flagsChanged); p.appChanged()

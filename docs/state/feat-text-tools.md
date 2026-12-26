@@ -223,4 +223,6 @@
 - `.github/workflows/ci.yml`, `tools/package/verify-dmg.sh`, `tools/ci/enable-layouts.swift`; docs/development.md, «M9.4». Код програми не змінювався.
 - Коміт 6586f68 запушено. Прогін 51913772425: package PASS; selftest Intel і ARM64 — аварія в `SelfTest.swift:263` (`suiteName` = власний bundle ID у `.app`). Ручний запуск з'явиться лише після появи файлу в `main`.
 - Виправлено (HEAD before fix commit: 6586f68); локально 1091/1091 з `.app` зі справжнім ID. Commit і push дозволено.
-- Далі: другий прогін CI й затвердження M9.4. M9.5 не починати без прохання.
+- Другий прогін 51915902786 (e3675c7): package PASS, selftest FAIL лише в таймінгових перевірках (Intel 1, ARM64 4); відтворено локально під `taskpolicy -b`. Docs, M9.4.
+- Тести зроблено стійкими до запізнення таймерів (`SelfTestWait.swift`); локально 2 звичайні й 3 під `taskpolicy -b` — 1091/1091. Ліміт 300 мс — M10, пункт 37.
+- Далі: результат CI цього коміту (`gh run list`) і затвердження M9.4. M9.5 не починати без прохання. M9.5 не починати без прохання.
