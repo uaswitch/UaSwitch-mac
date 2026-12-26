@@ -5,6 +5,7 @@ struct SettingsEnvironment {
     var inputMonitoring: () -> Bool = { Permission.inputMonitoring.granted }
     var accessibility: () -> Bool = { Permission.accessibility.granted }
     var open: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
+    var autostart = Autostart.system()
     var appInfo: (String) -> AppInfo = AppInfo.system
     var runningApps: () -> [String] = SettingsEnvironment.systemRunningApps
     var chooseApps: (NSWindow, @escaping ([URL]) -> Void) -> Void = SettingsEnvironment.systemChooseApps
@@ -152,6 +153,10 @@ class PaneViewController: NSViewController {
     private(set) var recording: TextTool?
     private var keyMonitor: Any?
     private var keyError: (tool: TextTool, text: String)?
+    private(set) var autostartSwitch: NSSwitch?
+    private(set) var autostartNotice: NoticeView?
+    /// Останнє перемикання не вдалося; тримається, доки не вдасться чи вікно не закриють.
+    private var autostartError: (text: String, state: AutostartState)?
 
     required init(_ section: SettingsSection, controller: SettingsController, env: SettingsEnvironment) {
         self.section = section; self.controller = controller; self.env = env
@@ -180,7 +185,7 @@ class PaneViewController: NSViewController {
 
     func sync() { syncers.forEach { $0() } }
     /// Вікно закривається: тимчасово введене прибрати.
-    func windowClosed() {}
+    func windowClosed() { autostartError = nil }
 
     func build() {
         switch section {
@@ -198,6 +203,7 @@ class PaneViewController: NSViewController {
         group("Робота програми", [
             toggle("Enabled", "UaSwitch увімкнено", "Вимкнений UaSwitch нічого не виправляє, а гарячі клавіші не діють."),
             toggle("PauseInGames", "Пауза у повноекранних програмах"),
+            autostartRow(),
         ])
         group("Системні дозволи", [
             permission("inputMonitoring", "Контроль вводу", env.inputMonitoring, SettingsEnvironment.inputMonitoringURL),
@@ -391,6 +397,37 @@ class PaneViewController: NSViewController {
     }
 
     private func toggle(_ key: String, _ title: String, _ note: String? = nil) -> NSView { row(title, note, [makeSwitch(key, title)]) }
+
+    private func autostartRow() -> NSView {
+        let title = "Запускати разом із macOS"
+        let toggle = ActionSwitch()
+        toggle.target = toggle; toggle.action = #selector(ActionSwitch.fire)
+        toggle.setAccessibilityLabel(title)
+        toggle.run = { [weak self] on in
+            guard let self else { return }
+            self.autostartError = self.env.autostart.set(on) ? nil
+                : ("Не вдалося \(on ? "увімкнути" : "вимкнути") автозапуск. Подробиці — в журналі.", self.env.autostart.state)
+            self.sync()
+        }
+        let open = ActionButton.make("Відкрити…") { [env] in env.autostart.openSystemSettings() }
+        open.setAccessibilityLabel("Відкрити налаштування об'єктів входу")
+        let notice = NoticeView(small: true)
+        autostartSwitch = toggle; autostartNotice = notice; buttons["autostart"] = open
+        syncers.append { [weak self, weak toggle, weak notice, weak open] in
+            guard let self else { return }
+            let state = self.env.autostart.state
+            toggle?.state = state == .on || state == .requiresApproval ? .on : .off
+            toggle?.isEnabled = true
+            if let e = self.autostartError, e.state != state { self.autostartError = nil } // стан змінили деінде: помилка застаріла
+            open?.isHidden = state != .requiresApproval
+            switch state {
+            case .unavailable(let why): toggle?.isEnabled = false; notice?.show(why, .warning)
+            case .requiresApproval: notice?.show("macOS не запустить UaSwitch, доки ви не дозволите це в «Загальні → Елементи входу».", .warning)
+            case .on, .off: notice?.show(self.autostartError?.text ?? "")
+            }
+        }
+        return row(title, nil, [open, toggle], extra: notice)
+    }
 
     private func permission(_ id: String, _ title: String, _ granted: @escaping () -> Bool, _ url: URL) -> NSView {
         let icon = NSImageView(), status = NSTextField(labelWithString: "")

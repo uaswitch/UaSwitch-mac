@@ -30,6 +30,13 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     var granted = true, opened: [URL] = []
     var env = SettingsEnvironment()
     env.inputMonitoring = { granted }; env.accessibility = { granted }; env.open = { opened.append($0) }
+    // автозапуск — лише підставний: справжні об'єкти входу й LaunchAgents не чіпаються
+    let loginItem = FakeLoginItem()
+    var loginSettings = 0
+    var appLocation = URL(fileURLWithPath: "/Applications/UaSwitch.app")
+    env.autostart = Autostart(app: { appLocation }, service: loginItem,
+                              agent: LaunchAgent(folder: dataDir.appendingPathComponent("LaunchAgents", isDirectory: true)),
+                              openSystemSettings: { loginSettings += 1 })
     var running = ["com.apple.TextEdit", "com.apple.calculator", "com.apple.finder", "com.apple.textedit"]
     var picked: [URL]? // nil — справжній NSOpenPanel
     var screens: [NSRect]? // nil — справжні екрани
@@ -863,6 +870,52 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     for id in ["inputMonitoring", "accessibility", "keyboard"] { settings.pane?.buttons[id]?.performClick(nil) }
     check("кнопки «Відкрити…» ведуть у свої системні налаштування", opened == [SettingsEnvironment.inputMonitoringURL, SettingsEnvironment.accessibilityURL, SettingsEnvironment.keyboardURL], "\(opened.map { $0.absoluteString })")
 
+    // M9.6 D: автозапуск
+    do {
+        settings.sidebar.select(.general); pump(0.2)
+        let p = settings.pane
+        guard let toggle = p?.autostartSwitch, let notice = p?.autostartNotice, let openButton = p?.buttons["autostart"] else { check("M9.6 D: перемикач автозапуску в «Загальних»", false); exit(1) }
+        check("M9.6 D: вимкнено за замовчуванням, без повідомлень", toggle.state == .off && toggle.isEnabled && notice.isHidden && openButton.isHidden && loginItem.registered == 0)
+        toggle.performClick(nil); pump()
+        check("M9.6 D: клік вмикає одну реєстрацію", toggle.state == .on && loginItem.registered == 1 && notice.isHidden)
+        loginItem.state = .off; settings.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        check("M9.6 D: вимкнене в системних параметрах видно після повернення", toggle.state == .off)
+        loginItem.onRegister = (.requiresApproval, true)
+        toggle.performClick(nil); pump()
+        check("M9.6 D: потрібне погодження — попередження й кнопка", toggle.state == .on && !notice.isHidden && notice.kind == .warning && !openButton.isHidden && layoutProblems().isEmpty,
+              "\(notice.stringValue) \(layoutProblems())")
+        openButton.performClick(nil)
+        check("M9.6 D: кнопка веде в налаштування об'єктів входу", loginSettings == 1)
+        toggle.performClick(nil); pump()
+        loginItem.onRegister = (.off, true)
+        toggle.performClick(nil); pump()
+        check("M9.6 D: відмова — перемикач вимкнений і помилка", toggle.state == .off && !notice.isHidden && notice.kind == .error && openButton.isHidden && layoutProblems().isEmpty, notice.stringValue)
+        loginItem.onRegister = (.on, false)
+        toggle.performClick(nil); pump()
+        check("M9.6 D: наступна вдала спроба прибирає помилку", toggle.state == .on && notice.isHidden)
+        toggle.performClick(nil); pump()
+        check("M9.6 D: вимкнення", toggle.state == .off && loginItem.state == .off)
+        // помилка не переживає зовнішнє виправлення стану
+        loginItem.onRegister = (.off, true)
+        toggle.performClick(nil); pump()
+        p?.sync()
+        check("M9.6 D: поки стан не змінився, помилка лишається", !notice.isHidden && notice.kind == .error)
+        loginItem.state = .on; settings.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification))
+        check("M9.6 D: увімкнули в системних параметрах — стара помилка зникає", toggle.state == .on && notice.isHidden, notice.stringValue)
+        loginItem.state = .off; p?.sync()
+        check("M9.6 D: і не повертається", toggle.state == .off && notice.isHidden, notice.stringValue)
+        loginItem.onRegister = (.on, false)
+        // звідси реєструвати не можна
+        appLocation = URL(fileURLWithPath: "/Volumes/UaSwitch/UaSwitch.app"); p?.sync(); pump()
+        let registered = loginItem.registered
+        toggle.performClick(nil); pump()
+        check("M9.6 D: недоступно — перемикач вимкнений і неактивний, клік нічого не реєструє", !toggle.isEnabled && toggle.state == .off && loginItem.registered == registered)
+        check("M9.6 D: недоступно — попередження з поясненням, без кнопки, розкладка без накладень", !notice.isHidden && notice.kind == .warning && notice.stringValue.contains("«Програми»")
+              && openButton.isHidden && layoutProblems().isEmpty, "\(notice.stringValue) \(layoutProblems())")
+        appLocation = URL(fileURLWithPath: "/Applications/UaSwitch.app"); p?.sync()
+        check("M9.6 D: знову доступно", toggle.isEnabled && notice.isHidden)
+    }
+
     // запис гарячих клавіш (події лише всередині процесу)
     settings.sidebar.select(.hotkeys); pump(0.2)
     func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
@@ -1411,6 +1464,8 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
     var granted = true
     var env = SettingsEnvironment()
     env.inputMonitoring = { granted }; env.accessibility = { granted } // відкриття — справжнє
+    env.autostart = Autostart(app: { URL(fileURLWithPath: "/Applications/UaSwitch.app") }, service: FakeLoginItem(),
+                              agent: LaunchAgent(folder: dataDir.appendingPathComponent("LaunchAgents", isDirectory: true)))
     env.runningApps = { ["com.apple.TextEdit"] } // одна відома програма, щоб вибір у меню був передбачуваним
     let t = Target(controller)
     let settings = attachSettingsWindow(t, env: env)

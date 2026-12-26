@@ -2,20 +2,24 @@ import Cocoa
 
 /// `--uitest-quit-probe`: окрема копія показує справжнє вікно дозволу й чекає, чи закриє її запит на вихід (так робить «Quit & Reopen»).
 /// `held` — поведінка без виправлення (AppKit за замовчуванням), контроль: без неї перевірка нічого не доводила б.
-func runQuitProbe(held: Bool) -> Never {
+func runQuitProbe(held: Bool, pressQuit: Bool, logDir: URL?) -> Never {
+    if let logDir { startJournal(dir: logDir) } // той самий журнал, що й у звичайному запуску, але в тестовій теці
     Startup.holdsTermination = held
     Startup.onAlertShown = { window in
-        _ = after(0.5) { print("SHOWN level=\(window.level.rawValue) active=\(NSApp.isActive) key=\(window.isKeyWindow)"); fflush(stdout) }
+        _ = after(0.5) {
+            print("SHOWN level=\(window.level.rawValue) active=\(NSApp.isActive) key=\(window.isKeyWindow)"); fflush(stdout)
+            func all(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(all) }
+            if pressQuit { window.contentView.map(all)?.compactMap { $0 as? NSButton }.first { $0.title == "Вийти" }?.performClick(nil) }
+        }
     }
     _ = after(12) { exit(7) } // вікно не лишається на екрані, навіть якщо тест обірвався
-    _ = Startup.askInputMonitoring()
-    exit(8)
+    exit(Startup.askInputMonitoring() == .quit ? 3 : 8) // «Вийти» під час запуску — як у `runMenuBar`
 }
 
-private func quitRequest(held: Bool) -> (shown: String, exited: Bool) {
+private func quitRequest(held: Bool, log: URL? = nil) -> (shown: String, exited: Bool) {
     let p = Process(), pipe = Pipe()
     p.executableURL = Bundle.main.executableURL
-    p.arguments = ["--uitest-quit-probe"] + (held ? ["--held"] : [])
+    p.arguments = ["--uitest-quit-probe"] + (held ? ["--held"] : []) + (log.map { ["--log", $0.path] } ?? [])
     p.standardOutput = pipe; p.standardError = FileHandle.nullDevice
     let ended = DispatchSemaphore(value: 0)
     p.terminationHandler = { _ in ended.signal() }
@@ -93,6 +97,26 @@ func permissionUIChecks(controller: SettingsController, settings: SettingsWindow
     ok("вікно під час запуску не тримається поверх інших", free.shown.contains("level=0"), free.shown)
     ok("контроль: з поведінкою AppKit за замовчуванням не закриває", !held.exited && held.shown.hasPrefix("SHOWN"), held.shown)
     print("вікно окремої копії: \(free.shown)")
+    // M9.6 E1: «Вихід» і тоді, коли програму завершують із відкритим стартовим вікном, — і рівно один раз
+    let logs = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-quit-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: logs) }
+    func journalLines(_ name: String) -> [String] {
+        ((try? String(contentsOf: logs.appendingPathComponent(name).appendingPathComponent(FileLog.fileName), encoding: .utf8)) ?? "")
+            .split(separator: "\n").map { String($0.dropFirst(25)) }
+    }
+    let asked = LogEvent.permissionWindow(.inputMonitoring).text
+    let request = quitRequest(held: false, log: logs.appendingPathComponent("request"))
+    let requested = journalLines("request")
+    ok("запит на вихід зі стартовим вікном: один «Вихід» у журналі", request.exited && requested.count == 3 && Array(requested.suffix(2)) == [asked, LogEvent.quit.text], "\(requested)")
+    let button = Process()
+    button.executableURL = Bundle.main.executableURL
+    button.arguments = ["--uitest-quit-probe", "--quit-button", "--log", logs.appendingPathComponent("button").path]
+    button.standardOutput = FileHandle.nullDevice; button.standardError = FileHandle.nullDevice
+    let ran = (try? button.run()) != nil
+    if ran { button.waitUntilExit() }
+    let pressed = journalLines("button")
+    ok("«Вийти» у стартовому вікні: один «Вихід» у журналі", ran && button.terminationStatus == 3 && pressed.count == 3 && Array(pressed.suffix(2)) == [asked, LogEvent.quit.text],
+       "\(ran ? button.terminationStatus : -1) \(pressed)")
     for (theme, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
         NSApp.appearance = NSAppearance(named: theme)
 

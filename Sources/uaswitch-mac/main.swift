@@ -25,19 +25,20 @@ func journalPermissions() {
 
 if args.contains("--status") { _ = loadModel(); print(permissions()); exit(0) }
 if args.contains("--selftest") { exit(runSelfTest() ? 0 : 1) }
-if args.contains("--uitest-quit-probe") { runQuitProbe(held: args.contains("--held")) }
+if args.contains("--uitest-quit-probe") {
+    let logDir = args.firstIndex(of: "--log").flatMap { args.indices.contains($0 + 1) ? URL(fileURLWithPath: args[$0 + 1], isDirectory: true) : nil }
+    runQuitProbe(held: args.contains("--held"), pressQuit: args.contains("--quit-button"), logDir: logDir)
+}
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // Звичайний запуск: меню-бар. Лише в ньому причини незапуску показуються вікном
 let isMenuBar = !["--e2e", "--uitest", "--uitest-system", "--uitest-recovery"].contains(where: args.contains)
 
-// Файл журналу — лише в звичайному запуску; `atexit` дописує рядки перед будь-яким виходом
+// Файл журналу — лише в звичайному запуску
 if isMenuBar {
-    appLog = FileLog(dir: WordList.defaultDir)
-    atexit { appLog?.flush() }
+    startJournal(dir: WordList.defaultDir)
     NSSetUncaughtExceptionHandler { e in journal(.uncaughtException(e.name)); appLog?.flush() }
-    journal(.launch)
 }
 
 // Клавіатуру слухає лише одна копія. Замок — до відновлення імпорту й читання налаштувань
@@ -48,6 +49,7 @@ if isMenuBar || args.contains("--e2e") {
     case .unavailable: journal(.instanceLockUnavailable); log("Не вдалося створити замок однієї копії: запуск без нього")
     case .busy:
         journal(.secondInstance)
+        quitJournaled = true
         if isMenuBar { Startup.reportAlreadyRunning() } else { log("UaSwitch уже запущено: E2E не стартує") }
         exit(4)
     }
@@ -188,7 +190,7 @@ func runMenuBar(_ controller: SettingsController) {
     feedback.redraw = refresh
     let stats = controller.stats // читається тут, а не на першому виправленні
     monitor.onCorrected = { _ in stats.record(); feedback.corrected() }
-    NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in stats.flush(); journal(.quit) }
+    NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in stats.flush() }
     monitor.onAutoPauseChanged = { refresh(); indicator.refresh() }
     monitor.startFullScreenWatch()
     // Негайна доставка: інакше AppKit, щойно UaSwitch побула активною (вікно налаштувань), притримує сповіщення
@@ -205,6 +207,7 @@ func runMenuBar(_ controller: SettingsController) {
         indicator.appChanged()
     }
     journalPermissions()
+    Autostart.system().refresh() // лише наявний запис: вимкнений автозапуск не вмикається
     log("UaSwitch-mac запущено. \(permissions())")
     objc_setAssociatedObject(app, "watch", watch, .OBJC_ASSOCIATION_RETAIN)
     withExtendedLifetime(t) {}

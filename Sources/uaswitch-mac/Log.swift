@@ -17,6 +17,7 @@ enum LogEvent {
     case statsUnreadable
     case importRestored, importRecoveryFailed
     case hotkeyRejected(TextTool, status: Int32?)
+    case autostart(Bool), autostartRequiresApproval, autostartRepaired, autostartMigrated, autostartFailed(enable: Bool, NSError)
     case uncaughtException(NSExceptionName)
 
     /// `packaged` — запуск із `.app`; інакше (бінарник зі збірки) це видно в рядку старту.
@@ -51,6 +52,11 @@ enum LogEvent {
         case .importRestored: return "Перерваний імпорт скасовано, попередній стан повернуто"
         case .importRecoveryFailed: return "ПОМИЛКА: не вдалося відновити дані після перерваного імпорту"
         case .hotkeyRejected(let tool, let status): return "Гаряча клавіша «\(tool.title)» не зареєстрована\(status.map { " (код \($0))" } ?? "")"
+        case .autostart(let on): return "Автозапуск \(on ? "увімкнено" : "вимкнено")"
+        case .autostartRequiresApproval: return "Автозапуск чекає на погодження в системних параметрах"
+        case .autostartMigrated: return "Автозапуск перенесено з LaunchAgent в об'єкти входу"
+        case .autostartRepaired: return "Автозапуск спрямовано на нове місце застосунку"
+        case .autostartFailed(let enable, let e): return "ПОМИЛКА: автозапуск не \(enable ? "увімкнено" : "вимкнено") (\(e.domain) \(e.code))"
         case .uncaughtException(let name): return "ПОМИЛКА: необроблений виняток \(name.rawValue)"
         }
     }
@@ -134,3 +140,17 @@ final class FileLog: @unchecked Sendable {
 nonisolated(unsafe) var appLog: FileLog?
 
 func journal(_ event: LogEvent) { appLog?.add(event) }
+
+/// `true` — цей процес уже записав причину виходу (друга копія).
+nonisolated(unsafe) var quitJournaled = false
+
+/// Увімкнути журнал: рядок старту зараз і рівно один «Вихід» на будь-якому шляху `exit`, зокрема з відкритим стартовим
+/// вікном дозволу, коли сповіщення про завершення ще ніхто не слухає.
+func startJournal(dir: URL) {
+    appLog = FileLog(dir: dir)
+    atexit {
+        if !quitJournaled { journal(.quit) }
+        appLog?.flush()
+    }
+    journal(.launch)
+}
