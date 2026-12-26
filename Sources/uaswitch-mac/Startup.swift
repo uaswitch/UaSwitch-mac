@@ -69,6 +69,7 @@ enum Startup {
 
     static func askAccessibility(activate: Bool = true) -> AccessChoice {
         let p = Permission.accessibility
+        journal(.permissionWindow(p))
         let choice = alert("UaSwitch потрібен дозвіл «\(p.title)»", p.explanation,
                            ["Відкрити системні параметри", "Перевірити знову", "Продовжити без виправлень"],
                            permission: true, activate: activate)
@@ -129,6 +130,7 @@ enum Startup {
 
     static func askInputMonitoring(activate: Bool = true) -> PermissionChoice {
         let p = Permission.inputMonitoring
+        journal(.permissionWindow(p))
         let choice = alert("UaSwitch потрібен дозвіл «\(p.title)»",
                            p.explanation + " Потім натисніть «Перевірити знову». Якщо дозвіл уже ввімкнено, а вікно з'являється знову, вийдіть і запустіть UaSwitch ще раз.",
                            ["Відкрити системні параметри", "Перевірити знову", "Вийти"],

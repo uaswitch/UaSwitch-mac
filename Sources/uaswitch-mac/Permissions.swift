@@ -29,7 +29,7 @@ enum Permission: CaseIterable {
         if recheck, clock() - failedAt < retryAfter { return false }
         let lost = !delivery(recheck)
         if lost { failedAt = clock() }
-        if lost != undeliverable { undeliverable = lost; onDeliveryChange() }
+        if lost != undeliverable { undeliverable = lost; journal(.writeDelivery(!lost)); onDeliveryChange() }
         return !lost
     }
     static var missing: [Permission] { allCases.filter { !$0.granted } }

@@ -24,7 +24,10 @@ final class PostProbe: @unchecked Sendable {
 
     /// Колбек слухача (на його потоці). Повідомлення про вимкнення приходять поза маскою подій.
     func handle(_ type: CGEventType, _ event: CGEvent) {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { reenable(self); return }
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            journal(.listenerDisabled(.probe, byTimeout: type == .tapDisabledByTimeout))
+            reenable(self); return
+        }
         let mark = event.getIntegerValueField(.eventSourceUserData)
         guard Self.isProbe(mark) else { return }
         lock.lock(); seen = mark; lock.unlock()

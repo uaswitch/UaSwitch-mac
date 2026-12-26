@@ -14,7 +14,7 @@ struct FileStamp: Equatable {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             try text.write(to: url.resolvingSymlinksInPath(), atomically: true, encoding: .utf8)
             return true
-        } catch { log("не вдалося зберегти \(url.lastPathComponent): \(error.localizedDescription)"); return false }
+        } catch { journal(.saveFailed(LogFile(url), error as NSError)); log("не вдалося зберегти \(url.lastPathComponent): \(error.localizedDescription)"); return false }
     }
 
     /// Переписати список, зберігши все, що записом не є (коментарі, порожні рядки): записи оновлюються на своїх місцях,

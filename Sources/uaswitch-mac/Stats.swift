@@ -33,7 +33,7 @@ final class Stats {
 
     private func load() {
         guard FileManager.default.fileExists(atPath: url.path) else { return }
-        guard var text = try? String(contentsOf: url, encoding: .utf8) else { unreadable = true; log("не вдалося прочитати \(Self.fileName)"); return }
+        guard var text = try? String(contentsOf: url, encoding: .utf8) else { unreadable = true; journal(.statsUnreadable); log("не вдалося прочитати \(Self.fileName)"); return }
         if text.hasPrefix("\u{FEFF}") { text.removeFirst() }
         for line in text.split(whereSeparator: \.isNewline).map(String.init) {
             let parts = line.split(separator: " ", maxSplits: 1, omittingEmptySubsequences: false)
@@ -87,6 +87,7 @@ final class Stats {
         DispatchQueue.main.async { [self] in
             guard new != problem else { return }
             problem = new
+            if new == .unreadable { journal(.statsUnreadable) }
             if let new { log("\(Self.fileName): \(new == .unreadable ? "файл не читається, не перезаписується" : "не вдалося зберегти")") }
             NotificationCenter.default.post(name: Self.changed, object: self)
         }

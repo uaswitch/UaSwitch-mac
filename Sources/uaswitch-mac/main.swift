@@ -7,14 +7,20 @@ let detector = Detector(), layouts = Layouts()
 
 func loadModel() -> Bool {
     let t0 = Date()
-    guard detector.load() else { log("Немає словників (UASWITCH_DICT або Sources/uaswitch-mac/Dictionaries)"); return false }
+    guard detector.load() else { journal(.dictionariesMissing); log("Немає словників (UASWITCH_DICT або Sources/uaswitch-mac/Dictionaries)"); return false }
     layouts.refresh()
+    journal(.dictionaries(ua: detector.ua.rank.count, en: detector.en.rank.count, milliseconds: Int(Date().timeIntervalSince(t0) * 1000)))
+    journal(.layouts(ua: layouts.ua != nil, en: layouts.en != nil))
     log("Словники: UA \(detector.ua.rank.count), EN \(detector.en.rank.count), \(Int(Date().timeIntervalSince(t0) * 1000)) мс; розкладки: UA=\(layouts.ua?.id ?? "—") EN=\(layouts.en?.id ?? "—")")
     return layouts.ready
 }
 
 func permissions() -> String {
     "Accessibility=\(AXIsProcessTrusted()) InputMonitoring=\(CGPreflightListenEventAccess()) PostEvent=\(CGPreflightPostEventAccess()) SecureInput=\(IsSecureEventInputEnabled())"
+}
+
+func journalPermissions() {
+    journal(.permissions(accessibility: AXIsProcessTrusted(), inputMonitoring: CGPreflightListenEventAccess(), postEvent: CGPreflightPostEventAccess(), secureInput: IsSecureEventInputEnabled()))
 }
 
 if args.contains("--status") { _ = loadModel(); print(permissions()); exit(0) }
@@ -26,13 +32,22 @@ app.setActivationPolicy(.accessory)
 // Звичайний запуск: меню-бар. Лише в ньому причини незапуску показуються вікном
 let isMenuBar = !["--e2e", "--uitest", "--uitest-system", "--uitest-recovery"].contains(where: args.contains)
 
+// Файл журналу — лише в звичайному запуску; `atexit` дописує рядки перед будь-яким виходом
+if isMenuBar {
+    appLog = FileLog(dir: WordList.defaultDir)
+    atexit { appLog?.flush() }
+    NSSetUncaughtExceptionHandler { e in journal(.uncaughtException(e.name)); appLog?.flush() }
+    journal(.launch)
+}
+
 // Клавіатуру слухає лише одна копія. Замок — до відновлення імпорту й читання налаштувань
 var instanceLock: Startup.InstanceLock?
 if isMenuBar || args.contains("--e2e") {
     switch Startup.InstanceLock.acquire() {
     case .acquired(let lock): instanceLock = lock
-    case .unavailable: log("Не вдалося створити замок однієї копії: запуск без нього")
+    case .unavailable: journal(.instanceLockUnavailable); log("Не вдалося створити замок однієї копії: запуск без нього")
     case .busy:
+        journal(.secondInstance)
         if isMenuBar { Startup.reportAlreadyRunning() } else { log("UaSwitch уже запущено: E2E не стартує") }
         exit(4)
     }
@@ -52,6 +67,11 @@ let dataDir = recoveryTest?.dir ?? (isTest ? e2eData : WordList.defaultDir)
 let store = recoveryTest.map { SettingsStore(suiteName: $0.suite) } ?? SettingsStore()
 // Перерваний імпорт повертаємо до того, як прочитано списки й налаштування
 let recovery = isTest ? nil : Transfer.recover(dir: dataDir, store: store)
+switch recovery {
+case .restored: journal(.importRestored)
+case .failed: journal(.importRecoveryFailed)
+case nil: break
+}
 let monitor = Monitor(detector: detector, layouts: layouts, dataDir: dataDir)
 monitor.verbose = true
 // Налаштування зберігаються між запусками (UserDefaults); E2E працює зі стандартними значеннями й справжніх налаштувань не чіпає
@@ -101,6 +121,8 @@ func runMenuBar(_ controller: SettingsController) {
                                                ask: { asked = true; return Startup.askInputMonitoring(activate: activate()) },
                                                openSettings: { opened = true; NSWorkspace.shared.open(SettingsEnvironment.inputMonitoringURL) })
     if !started {
+        journalPermissions()
+        journal(.noInputMonitoring)
         log("Немає дозволу Input Monitoring. \(permissions())")
         exit(3)
     }
@@ -149,6 +171,7 @@ func runMenuBar(_ controller: SettingsController) {
         else if !NSApp.windows.contains(where: { $0.isVisible && $0.delegate is SettingsWindowController }) { NSApp.hide(nil) } // налаштування не ховаємо
     }
     watch.onChange = { missing in
+        journalPermissions()
         log("Дозволи змінились. \(permissions())")
         monitor.resetAll()
         t.showWarnings(missing, in: menu)
@@ -165,7 +188,7 @@ func runMenuBar(_ controller: SettingsController) {
     feedback.redraw = refresh
     let stats = controller.stats // читається тут, а не на першому виправленні
     monitor.onCorrected = { _ in stats.record(); feedback.corrected() }
-    NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in stats.flush() }
+    NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil, queue: .main) { _ in stats.flush(); journal(.quit) }
     monitor.onAutoPauseChanged = { refresh(); indicator.refresh() }
     monitor.startFullScreenWatch()
     // Негайна доставка: інакше AppKit, щойно UaSwitch побула активною (вікно налаштувань), притримує сповіщення
@@ -181,6 +204,7 @@ func runMenuBar(_ controller: SettingsController) {
         refresh()
         indicator.appChanged()
     }
+    journalPermissions()
     log("UaSwitch-mac запущено. \(permissions())")
     objc_setAssociatedObject(app, "watch", watch, .OBJC_ASSOCIATION_RETAIN)
     withExtendedLifetime(t) {}

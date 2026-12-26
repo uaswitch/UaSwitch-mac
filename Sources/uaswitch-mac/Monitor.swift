@@ -175,6 +175,7 @@ final class Monitor {
     private var recent: [Int8] = []          // 1 = укр., 2 = англ., 0 = кінець речення
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
+    private var tapFailed = false
     /// Діагностика (лише тести): подія без вмісту — лише номер, затримки й лічильники, жодних клавіш чи тексту.
     var trace: ((String) -> Void)?
     private func ms() -> String { String(format: "%.1f", ProcessInfo.processInfo.systemUptime * 1000) }
@@ -258,7 +259,11 @@ final class Monitor {
             let m = Unmanaged<Monitor>.fromOpaque(ref!).takeUnretainedValue()
             m.handle(type, ev)
             return Unmanaged.passUnretained(ev)
-        }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
+        }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else {
+            if !tapFailed { tapFailed = true; journal(.listenerFailed) } // `syncTap` пробує щодві секунди
+            return false
+        }
+        tapFailed = false
         tap = t
         let src = CFMachPortCreateRunLoopSource(nil, t, 0)
         tapSource = src
@@ -292,7 +297,11 @@ final class Monitor {
     func resetAll() { reset(); recent.removeAll(); lastLayout = nil; lastFocus = nil; ownTarget = nil }
 
     func handle(_ type: CGEventType, _ ev: CGEvent) { // internal: тести подають події напряму, без tap і без HID
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput { if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }; return }
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            journal(.listenerDisabled(.keyboard, byTimeout: type == .tapDisabledByTimeout))
+            if let t = tap { CGEvent.tapEnable(tap: t, enable: true) }
+            return
+        }
         let mark = ev.getIntegerValueField(.eventSourceUserData)
         if mark == Self.magic || PostProbe.isProbe(mark) { return }
         onInput?(type, ev.flags)

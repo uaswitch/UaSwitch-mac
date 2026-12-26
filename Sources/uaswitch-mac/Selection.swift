@@ -558,11 +558,11 @@ final class HotkeyCenter {
         var failed: [TextTool] = []
         var claimed = Set<Int>()
         for (tool, key) in tools {
-            if claimed.contains(key) { failed.append(tool); log("гаряча клавіша ⌃⌥\(Self.label(key)) уже призначена іншому інструменту"); continue }
+            if claimed.contains(key) { failed.append(tool); journal(.hotkeyRejected(tool, status: nil)); log("гаряча клавіша ⌃⌥\(Self.label(key)) уже призначена іншому інструменту"); continue }
             claimed.insert(key)
             if registered[tool]?.key == key { continue } // уже зареєстровано
             guard let code = TextToolKeys.keyCode(key), !Self.systemConflict(keyCode: code) else {
-                failed.append(tool); log("гаряча клавіша ⌃⌥\(Self.label(key)) відхилена (недійсна чи зайнята системною комбінацією)"); continue
+                failed.append(tool); journal(.hotkeyRejected(tool, status: nil)); log("гаряча клавіша ⌃⌥\(Self.label(key)) відхилена (недійсна чи зайнята системною комбінацією)"); continue
             }
             var ref: EventHotKeyRef?
             let id = EventHotKeyID(signature: Self.signature, id: UInt32(TextTool.hotkeyTools.firstIndex(of: tool)! + 1))
@@ -570,7 +570,7 @@ final class HotkeyCenter {
             if st == noErr, let r = ref {
                 if let old = registered[tool] { UnregisterEventHotKey(old.ref) } // стару знімаємо лише після успіху нової
                 registered[tool] = (key, r)
-            } else { failed.append(tool); log("гаряча клавіша ⌃⌥\(Self.label(key)) не зареєстрована (код \(st))") }
+            } else { failed.append(tool); journal(.hotkeyRejected(tool, status: st)); log("гаряча клавіша ⌃⌥\(Self.label(key)) не зареєстрована (код \(st))") }
         }
         if !registered.isEmpty, NSWorkspace.shared.isVoiceOverEnabled { log("VoiceOver увімкнено: його модифікатор ⌃⌥ може перехоплювати гарячі клавіші ⌃⌥+літера") }
         return failed
