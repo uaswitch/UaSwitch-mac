@@ -200,7 +200,7 @@ class PaneViewController: NSViewController {
             toggle("PauseInGames", "Пауза у повноекранних програмах"),
         ])
         group("Системні дозволи", [
-            permission("inputMonitoring", "Моніторинг введення", env.inputMonitoring, SettingsEnvironment.inputMonitoringURL),
+            permission("inputMonitoring", "Контроль вводу", env.inputMonitoring, SettingsEnvironment.inputMonitoringURL),
             permission("accessibility", "Доступність", env.accessibility, SettingsEnvironment.accessibilityURL),
         ])
         let keyboard = ActionButton.make("Відкрити…") { [env] in env.open(SettingsEnvironment.keyboardURL) }

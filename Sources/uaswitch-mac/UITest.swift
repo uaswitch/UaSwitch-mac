@@ -1601,7 +1601,7 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
         AXUIElementCopyAttributeValue(first, kAXTitleAttribute as CFString, &s)
         return s as? String ?? ""
     }
-    for (id, names) in [("inputMonitoring", ["Input Monitoring", "Моніторинг введення"]), ("accessibility", ["Accessibility", "Доступність"]), ("keyboard", ["Keyboard", "Клавіатура"])] {
+    for (id, names) in [("inputMonitoring", ["Input Monitoring", "Контроль вводу"]), ("accessibility", ["Accessibility", "Доступність"]), ("keyboard", ["Keyboard", "Клавіатура"])] {
         settings.sidebar.select(.general); pump()
         granted = true; settings.pane!.sync()
         settings.pane!.buttons[id]!.performClick(nil)

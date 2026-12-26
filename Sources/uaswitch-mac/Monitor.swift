@@ -249,7 +249,7 @@ final class Monitor {
     func start() -> Bool {
         let mask: CGEventMask = (1 << CGEventType.keyDown.rawValue) | (1 << CGEventType.flagsChanged.rawValue)
             | (1 << CGEventType.leftMouseDown.rawValue) | (1 << CGEventType.rightMouseDown.rawValue)
-        // listenOnly: програма лише СЛУХАЄ натискання (потрібен «Моніторинг введення»); жодну клавішу не змінює і не гальмує.
+        // listenOnly: програма лише СЛУХАЄ натискання (потрібен «Контроль вводу»); жодну клавішу не змінює і не гальмує.
         guard let t = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
                                         eventsOfInterest: mask, callback: { _, type, ev, ref in
             let m = Unmanaged<Monitor>.fromOpaque(ref!).takeUnretainedValue()
