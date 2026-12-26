@@ -260,7 +260,9 @@ func runSelfTest() -> Bool {
     check("автозаміна: перемикач за замовчуванням увімкнений, стандартні скорочення додано (як у Windows)", mon.autoReplace && mon.replacements.contains(".дата") && mon.replacements.contains(".час"))
     selfTestListStorage(tmp: tmp.appendingPathComponent("storage", isDirectory: true), check: check) // M7.5
     // 12. Збереження налаштувань (Settings.cs → UserDefaults): окремий домен, справжні налаштування не чіпаємо
-    let realBefore = SettingsStore.items.map { UserDefaults(suiteName: SettingsStore.suiteName)!.object(forKey: $0.key) as? Bool }
+    // у `.app` справжній домен — власний bundle ID: як і `SettingsStore`, читаємо його через `standard`, бо suite з такою назвою дає nil
+    let realDomain = SettingsStore.suiteName == Bundle.main.bundleIdentifier ? UserDefaults.standard : UserDefaults(suiteName: SettingsStore.suiteName)!
+    let realBefore = SettingsStore.items.map { realDomain.object(forKey: $0.key) as? Bool }
     let suite = TestDefaults.suite("selftest-\(ProcessInfo.processInfo.processIdentifier)")
     let ud = UserDefaults(suiteName: suite)!
     ud.removePersistentDomain(forName: suite)
@@ -606,7 +608,7 @@ func runSelfTest() -> Bool {
             check("AppLanguages: справжню розкладку машини не змінено", layouts.current()?.id == realBefore)
         }
     }
-    check("налаштування: тести не чіпали справжній домен", SettingsStore.items.map { UserDefaults(suiteName: SettingsStore.suiteName)!.object(forKey: $0.key) as? Bool } == realBefore)
+    check("налаштування: тести не чіпали справжній домен", SettingsStore.items.map { realDomain.object(forKey: $0.key) as? Bool } == realBefore)
     // 13. Відкладені дії afterQuiet: покоління стану, пауза, stop, перевищення очікування (без жодного вводу, без tap)
     do {
         func spin(_ t: Double) { let end = Date().addingTimeInterval(t); while Date() < end { RunLoop.main.run(mode: .default, before: Date().addingTimeInterval(0.005)) } }
