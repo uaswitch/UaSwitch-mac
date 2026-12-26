@@ -24,10 +24,8 @@ final class Feedback {
     }
 
     /// `Sounds/click.wav` — байти, які генерує `Feedback.MakeWav()` у Windows (35 мс, 22050 Гц, моно). Гучність не змінюється.
-    /// Шукається там само, де й словники: пакет поруч із програмою → Resources застосунку → вихідники.
-    static let soundURL: URL? = [Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("uaswitch-mac_uaswitch-mac.bundle"),
-                                 Bundle.main.resourceURL, URL(fileURLWithPath: #filePath).deletingLastPathComponent()]
-        .compactMap { $0?.appendingPathComponent("Sounds/click.wav") }.first { FileManager.default.fileExists(atPath: $0.path) }
+    /// Шукається там само, де й словники (`Resources`).
+    static let soundURL: URL? = Resources.file("Sounds/click.wav")
     static let sample: NSSound? = soundURL.flatMap { NSSound(contentsOf: $0, byReference: false) }
     /// `play()` блокує потік на десятки (перший раз — сотні) мілісекунд, тому не з головного, де обробляються клавіші.
     private static let queue = DispatchQueue(label: "ua.uaswitch.feedback", qos: .userInitiated)

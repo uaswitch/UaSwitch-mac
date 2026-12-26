@@ -206,3 +206,9 @@
 - M9.1: `tools/package/build-app.sh` → `dist/UaSwitch.app` (dist/ у .gitignore); рядок про значок і клацання в THIRD-PARTY-NOTICES.md.
 - Перевірки й обмеження — docs/development.md, «M9.1: результати». Коміт на прохання; push не робити.
 - Далі: M9.2 лише за прямим запитом.
+
+## Update: M9.2 поведінка в .app (HEAD before M9.2 commit: 65f5834; затверджено 2026-12-26)
+- Зроблено: ресурси без шляхів вихідників, `Startup.swift` (вікна замість тихого виходу, одна копія), `standard` при bundle ID = домен, `strip -S` у build-app.sh. Подробиці — docs/development.md, «M9.2».
+- selftest 1091/1091; uitest 384/384; паритет PASS; uitest-system 33/33 (третій прогін, без користувача; два перші зупинились через втрату фокуса).
+- Залишкові перевірки — docs/development.md: «M9.2» (M9.5) і M10, пункт 36.
+- Коміт на прохання; push не робити. M9.3 не починати без прохання.

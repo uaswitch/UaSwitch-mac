@@ -51,7 +51,10 @@ final class SettingsStore {
     private let defaults: UserDefaults
 
     init(defaults: UserDefaults) { self.defaults = defaults }
-    convenience init(suiteName: String = SettingsStore.suiteName) { self.init(defaults: UserDefaults(suiteName: suiteName) ?? .standard) }
+    /// У `.app` домен збігається з bundle ID: тоді це `standard` (власне ім'я як suite система не приймає).
+    convenience init(suiteName: String = SettingsStore.suiteName) {
+        self.init(defaults: suiteName == Bundle.main.bundleIdentifier ? .standard : UserDefaults(suiteName: suiteName) ?? .standard)
+    }
 
     /// Булеве значення запису або nil, якщо його немає чи тип не той («true»/«false» текстом теж приймаємо: `defaults write -string`).
     private func stored(_ key: String) -> Bool? {

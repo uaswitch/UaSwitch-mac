@@ -13,8 +13,6 @@ enum Product {
     static let dictionaries = "Словники: CC BY-SA 4.0 (wordfreq), MPL 1.1 (spell-uk)"
     static let repository = URL(string: "https://github.com/uaswitch/UaSwitch-mac")!
 
-    /// Значок з Windows-версії (`app.ico`, 256×256). Шукається там само, де й словники: пакет поруч із програмою → Resources → вихідники.
-    static let icon: NSImage? = [Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent().appendingPathComponent("uaswitch-mac_uaswitch-mac.bundle"),
-                                 Bundle.main.resourceURL, URL(fileURLWithPath: #filePath).deletingLastPathComponent()]
-        .compactMap { $0?.appendingPathComponent("Icon/app.png") }.lazy.compactMap { NSImage(contentsOf: $0) }.first
+    /// Значок з Windows-версії (`app.ico`, 256×256). Шукається там само, де й словники (`Resources`).
+    static let icon: NSImage? = Resources.file("Icon/app.png").flatMap { NSImage(contentsOf: $0) }
 }

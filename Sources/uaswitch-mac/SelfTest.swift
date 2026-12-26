@@ -6,6 +6,10 @@ import CoreGraphics
 func runSelfTest() -> Bool {
     guard loadModel() else { return false }
     if let spec = ProcessInfo.processInfo.environment["UASWITCH_CRASH_IMPORT"] { crashImportChild(spec, detector: detector, layouts: layouts) }
+    // дочірній процес перевірки замка: лише пробує його взяти
+    if let path = ProcessInfo.processInfo.environment["UASWITCH_LOCK_PROBE"] {
+        if case .busy = Startup.InstanceLock.acquire(URL(fileURLWithPath: path)) { exit(0) } else { exit(1) }
+    }
     var fail = 0, total = 0
     func check(_ name: String, _ ok: Bool, _ detail: String = "") { total += 1; if !ok { fail += 1 }; print("\(ok ? "OK  " : "FAIL") \(name) \(detail)") }
 
@@ -1904,7 +1908,45 @@ func runSelfTest() -> Bool {
     selfTestSettingsController(detector: detector, layouts: layouts, tmp: tmp, check: check)
     selfTestExplain(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("explain", isDirectory: true), check: check) // M7.6
     selfTestTransfer(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("transfer", isDirectory: true), check: check) // M7.7
+    selfTestStartup(tmp: tmp.appendingPathComponent("startup", isDirectory: true), check: check) // M9.2
     selfTestStats(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("stats", isDirectory: true), check: check) // M8.4
     print("\(total - fail)/\(total) пройдено")
     return fail == 0
+}
+
+/// M9.2: замок однієї копії, чекання дозволу без мовчазного виходу, ресурси.
+private func selfTestStartup(tmp: URL, check: (String, Bool, String) -> Void) {
+    let url = tmp.appendingPathComponent("instance.lock")
+    func busy() -> Bool { if case .busy = Startup.InstanceLock.acquire(url) { return true }; return false }
+    func otherProcessSeesBusy() -> Bool {
+        let child = Process()
+        child.executableURL = Bundle.main.executableURL; child.arguments = ["--selftest"]
+        child.environment = ProcessInfo.processInfo.environment.merging(["UASWITCH_LOCK_PROBE": url.path]) { _, new in new }
+        child.standardOutput = FileHandle.nullDevice; child.standardError = FileHandle.nullDevice
+        guard (try? child.run()) != nil else { return false }
+        child.waitUntilExit()
+        return child.terminationStatus == 0
+    }
+    var lock: Startup.InstanceLock?
+    if case .acquired(let l) = Startup.InstanceLock.acquire(url) { lock = l }
+    check("одна копія: замок взято", lock != nil, "")
+    check("одна копія: другий замок і другий процес його не отримують", busy() && otherProcessSeesBusy(), "")
+    lock = nil
+    check("одна копія: після завершення першої замок вільний", !busy() && !otherProcessSeesBusy(), "")
+    check("одна копія: замок лежить поза $UASWITCH_DATA", Startup.InstanceLock.defaultURL.path.hasSuffix("/Library/Application Support/UaSwitch/instance.lock"), Startup.InstanceLock.defaultURL.path)
+
+    func wait(starts: [Bool], answers: [Startup.PermissionChoice]) -> (Bool, [String]) {
+        var starts = starts, answers = answers, seen: [String] = []
+        let ok = Startup.awaitInputMonitoring(start: { seen.append("start"); return starts.removeFirst() }, request: { seen.append("request") },
+                                              ask: { seen.append("ask"); return answers.removeFirst() }, openSettings: { seen.append("open") })
+        return (ok, seen)
+    }
+    var r = wait(starts: [true], answers: [])
+    check("дозвіл є: жодних запитів і вікон", r.0 && r.1 == ["start"], "\(r.1)")
+    r = wait(starts: [false, false, true], answers: [.openSettings, .retry, .retry])
+    check("дозволу немає: запит, вікно, параметри, повтор; програма не виходить сама", r.0 && r.1 == ["start", "request", "ask", "open", "ask", "start", "ask", "start"], "\(r.1)")
+    r = wait(starts: [false], answers: [.quit])
+    check("дозволу немає: вихід лише за вибором людини", !r.0 && r.1 == ["start", "request", "ask"], "\(r.1)")
+
+    check("ресурси: словники, звук і значок знайдено", Dictionaries.directory() != nil && Feedback.soundURL != nil && Product.icon?.isValid == true, "")
 }

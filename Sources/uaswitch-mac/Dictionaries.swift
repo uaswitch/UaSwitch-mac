@@ -1,23 +1,36 @@
 import Foundation
 import Compression
 
+/// Де лежать `Dictionaries`, `Sounds`, `Icon`.
+enum Resources {
+    /// Пакет SwiftPM поруч із програмою → Resources застосунку → (лише debug) вихідники.
+    /// У release шляхів машини, на якій збирали, у бінарнику немає.
+    static let roots: [URL] = {
+        var roots: [URL] = []
+        if let exe = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent() {
+            roots.append(exe.appendingPathComponent("uaswitch-mac_uaswitch-mac.bundle"))
+        }
+        if let resources = Bundle.main.resourceURL { roots.append(resources) }
+        #if DEBUG
+        roots.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent())
+        #endif
+        return roots
+    }()
+
+    static func file(_ path: String) -> URL? {
+        roots.map { $0.appendingPathComponent(path) }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+}
+
 /// Читає п'ять спільних словників `*.txt.gz` (ті самі файли, що й у Windows-версії, без змін; один рядок = одне слово/ключ).
 enum Dictionaries {
-    /// Шукає каталог зі словниками: $UASWITCH_DICT → ресурси пакета поруч із програмою → Resources застосунку → каталог у вихідниках.
-    /// Від жодного зовнішнього репозиторію чи старого каталогу не залежить.
+    /// Шукає каталог зі словниками: $UASWITCH_DICT → ресурси програми (`Resources.roots`). Від зовнішніх репозиторіїв не залежить.
     static func directory() -> URL? {
-        let fm = FileManager.default
         var candidates: [URL] = []
         if let env = ProcessInfo.processInfo.environment["UASWITCH_DICT"] { candidates.append(URL(fileURLWithPath: env)) }
-        // SwiftPM кладе ресурси в «<пакет>_<ціль>.bundle» поруч зі зібраною програмою
-        if let exe = Bundle.main.executableURL?.resolvingSymlinksInPath().deletingLastPathComponent() {
-            candidates.append(exe.appendingPathComponent("uaswitch-mac_uaswitch-mac.bundle/Dictionaries"))
-        }
-        candidates.append(Bundle.main.resourceURL?.appendingPathComponent("Dictionaries") ?? URL(fileURLWithPath: "/nonexistent"))
-        candidates.append(Bundle.main.resourceURL ?? URL(fileURLWithPath: "/nonexistent"))
-        // .../Sources/uaswitch-mac/Dictionaries.swift → .../Sources/uaswitch-mac/Dictionaries (запуск з вихідників)
-        candidates.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Dictionaries"))
-        return candidates.first { fm.fileExists(atPath: $0.appendingPathComponent("uk.txt.gz").path) }
+        candidates += Resources.roots.map { $0.appendingPathComponent("Dictionaries") }
+        candidates += Bundle.main.resourceURL.map { [$0] } ?? []
+        return candidates.first { FileManager.default.fileExists(atPath: $0.appendingPathComponent("uk.txt.gz").path) }
     }
 
     static func words(_ name: String, in dir: URL) -> [String] {

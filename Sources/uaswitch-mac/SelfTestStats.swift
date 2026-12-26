@@ -78,7 +78,10 @@ func selfTestStats(detector: Detector, layouts: Layouts, tmp: URL, check: (Strin
     ok("вихід повторює невдалий запис: нічого не загублено", s.problem == nil && read(d) == "2026-04-11 4\r\n", read(d) ?? "nil")
 
     // ліцензія й «Про UaSwitch» називають тих самих правовласників
-    let license = (try? String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../LICENSE").standardized, encoding: .utf8)) ?? ""
+    // LICENSE: у `.app` — з Resources, інакше вгору від програми до кореня репозиторію
+    var places = [Bundle.main.resourceURL].compactMap { $0 }, parent = Bundle.main.executableURL?.resolvingSymlinksInPath()
+    while let p = parent, p.path != "/" { parent = p.deletingLastPathComponent(); places.append(parent!) }
+    let license = places.lazy.compactMap { try? String(contentsOf: $0.appendingPathComponent("LICENSE"), encoding: .utf8) }.first ?? ""
     let holders = license.split(separator: "\n").filter { $0.hasPrefix("Copyright (c) 2026 ") }.map { String($0.dropFirst("Copyright (c) 2026 ".count)) }
     ok("правовласники в LICENSE і «Про UaSwitch» збігаються", holders == ["Ruslan Pichkar", "uaswitch"] && Product.license.hasSuffix("© 2026 " + holders.joined(separator: ", ")) && Product.original.name == holders.first, "\(holders)")
 

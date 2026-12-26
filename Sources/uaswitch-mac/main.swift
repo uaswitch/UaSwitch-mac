@@ -20,10 +20,28 @@ func permissions() -> String {
 if args.contains("--status") { _ = loadModel(); print(permissions()); exit(0) }
 if args.contains("--selftest") { exit(runSelfTest() ? 0 : 1) }
 
-guard loadModel() else { exit(2) }
-
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
+// Звичайний запуск: меню-бар. Лише в ньому причини незапуску показуються вікном
+let isMenuBar = !["--e2e", "--uitest", "--uitest-system", "--uitest-recovery"].contains(where: args.contains)
+
+// Клавіатуру слухає лише одна копія. Замок — до відновлення імпорту й читання налаштувань
+var instanceLock: Startup.InstanceLock?
+if isMenuBar || args.contains("--e2e") {
+    switch Startup.InstanceLock.acquire() {
+    case .acquired(let lock): instanceLock = lock
+    case .unavailable: log("Не вдалося створити замок однієї копії: запуск без нього")
+    case .busy:
+        if isMenuBar { Startup.reportAlreadyRunning() } else { log("UaSwitch уже запущено: E2E не стартує") }
+        exit(4)
+    }
+}
+
+guard loadModel() else {
+    if isMenuBar { Startup.reportModelFailure(dictionaries: detector.ready) }
+    exit(2)
+}
+
 // E2E працює з тимчасовою текою списків: справжні exceptions.txt / force.txt користувача не чіпаємо
 let e2eData = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-e2e-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
 let isTest = args.contains("--e2e") || args.contains("--uitest") || args.contains("--uitest-system")
@@ -76,11 +94,15 @@ func showRecovery(_ r: Transfer.Recovery, dir: URL) {
 
 func runMenuBar(_ controller: SettingsController) {
     let monitor = controller.monitor
-    if !monitor.start() {
-        _ = CGRequestListenEventAccess() // штатний системний запит «Моніторинг введення»
-        log("Немає дозволу Input Monitoring: Системні налаштування → Конфіденційність → Моніторинг введення. \(permissions())")
+    var asked = false
+    let started = Startup.awaitInputMonitoring(start: { monitor.start() }, request: { _ = CGRequestListenEventAccess() },
+                                               ask: { asked = true; return Startup.askInputMonitoring() },
+                                               openSettings: { NSWorkspace.shared.open(SettingsEnvironment.inputMonitoringURL) })
+    if !started {
+        log("Немає дозволу Input Monitoring. \(permissions())")
         exit(3)
     }
+    if asked { NSApp.hide(nil) } // вікон немає, а активна UaSwitch вважала б чужий набір власним
     if !AXIsProcessTrusted() { _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue(): true] as CFDictionary) }
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     let feedback = Feedback(monitor: monitor)

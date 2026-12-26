@@ -29,6 +29,12 @@ BIN="$BUILD/apple/Products/Release/uaswitch-mac"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$NAME"
+# Таблиця налагоджувальних символів містить шляхи до .o на машині збірки; символи лишаються в .build (dSYM)
+strip -S "$APP/Contents/MacOS/$NAME"
+if LC_ALL=C grep -qaF "$PWD" "$APP/Contents/MacOS/$NAME"; then
+    echo "У бінарнику лишився шлях репозиторію" >&2
+    exit 1
+fi
 # Теки лежать напряму в Resources: саме там їх шукає програма
 cp -R "$SRC/Dictionaries" "$SRC/Sounds" "$SRC/Icon" "$APP/Contents/Resources/"
 cp LICENSE THIRD-PARTY-NOTICES.md "$APP/Contents/Resources/"
