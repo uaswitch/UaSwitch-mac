@@ -192,6 +192,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         NotificationCenter.default.addObserver(self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(dayChanged), name: .NSCalendarDayChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(statsChanged), name: Stats.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(updatesChanged), name: Updates.changed, object: nil)
     }
     deinit { NotificationCenter.default.removeObserver(self) }
 
@@ -199,6 +200,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
     /// Відкрита статистика оновлюється після виправлення й о півночі. Сповіщення про день приходить не з головного потоку.
     @objc private func dayChanged() { DispatchQueue.main.async { [weak self] in self?.syncStats() } }
     @objc private func statsChanged() { syncStats() }
+    @objc private func updatesChanged() { if window?.isVisible == true, pane?.section == .general { pane?.sync() } }
     private func syncStats() { if window?.isVisible == true, pane?.section == .stats { pane?.sync() } }
     private func keepOnScreen() {
         guard let w = window else { return }
@@ -224,8 +226,12 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
     /// «Про UaSwitch» з меню-бару й меню застосунку — те саме вікно, розділ «Про UaSwitch».
     @objc func showAbout() { show(); sidebar.select(.about) }
 
-    private func build() {
+    /// Головне меню потрібне з самого запуску, а не лише після відкриття налаштувань: без нього у вікні «Що нового» не працюють ⌘C і ⌘W.
+    func installMainMenu() {
         NSApp.mainMenu = buildMainMenu(settingsTarget: self, settingsAction: #selector(show), aboutAction: #selector(showAbout))
+    }
+
+    private func build() {
         let split = NSSplitViewController()
         let side = NSSplitViewItem(sidebarWithViewController: sidebar)
         side.minimumThickness = Self.sidebarWidth; side.maximumThickness = Self.sidebarWidth; side.canCollapse = false
@@ -285,6 +291,8 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         NSApp.hide(nil)
     }
 
+    /// Власних пунктів немає (лише системний роздільник, його AppKit створює сам), але без цього методу AppKit вважає делегата непридатним.
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier, willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? { nil }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.sidebarTrackingSeparator] }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] { [.sidebarTrackingSeparator] }
 }
@@ -296,5 +304,6 @@ func attachSettingsWindow(_ t: Target, env: SettingsEnvironment = SettingsEnviro
     t.openSettings = { w.show() }
     t.openAbout = { w.showAbout() }
     t.monitor.ownUIActive = { NSApp.isActive }
+    w.installMainMenu()
     return w
 }

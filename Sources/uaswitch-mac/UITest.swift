@@ -37,6 +37,14 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     env.autostart = Autostart(app: { appLocation }, service: loginItem,
                               agent: LaunchAgent(folder: dataDir.appendingPathComponent("LaunchAgents", isDirectory: true)),
                               openSystemSettings: { loginSettings += 1 })
+    // M9.6 C: перевірка оновлень — підставний транспорт і повідомлення: у мережу тест не ходить
+    let net = FakeTransport()
+    let updates = Updates(controller: controller, transport: net.send, today: { "2026-01-01" }, onMain: { $0() })
+    let updateUI = UpdateUI(updates)
+    var updateAlerts: [(title: String, text: String, buttons: [String])] = [], updateAnswer = 1
+    updateUI.alert = { updateAlerts.append(($0, $1, $2)); return updateAnswer }
+    updateUI.open = { opened.append($0) }
+    env.updates = updates
     var running = ["com.apple.TextEdit", "com.apple.calculator", "com.apple.finder", "com.apple.textedit"]
     var picked: [URL]? // nil — справжній NSOpenPanel
     var screens: [NSRect]? // nil — справжні екрани
@@ -50,6 +58,9 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     env.chooseApps = { w, done in if let picked { done(picked) } else { SettingsEnvironment.systemChooseApps(w, done) } }
     let t = Target(controller)
     let menu = buildMenu(t)
+    t.checkForUpdates = { updates.check(manual: true) }
+    t.openAvailableUpdate = { updateUI.showAvailable() }
+    updates.onChange = { t.showAvailable(updates.available?.version, in: menu) }
     // M7.7: вибір файлів і підтвердження скидання — підставні (nil — скасовано)
     var importSource: URL?, exportTarget: URL?, resetAnswer = false, asked: [String] = []
     env.chooseImportFile = { _, done in done(importSource) }
@@ -61,6 +72,27 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
 
     // меню-бар і відкриття
     check("до відкриття: без значка в Dock", NSApp.activationPolicy() == .accessory && windows().isEmpty)
+    // M9.6 C: «Що нового» ще до першого відкриття налаштувань — ⌘C і ⌘W уже працюють
+    do {
+        updateUI.releaseWindow.show(Release(version: AppVersion("9.0.0")!, notes: "перевірка abc", url: UpdateCheck.releasesPage)); pump(0.8)
+        let w = updateUI.releaseWindow.window, notes = updateUI.releaseWindow.notes!
+        let menuItems: [NSMenuItem] = (NSApp.mainMenu?.items ?? []).flatMap { (top: NSMenuItem) -> [NSMenuItem] in top.submenu?.items ?? [] }
+        let copy: NSMenuItem? = menuItems.first { (mi: NSMenuItem) -> Bool in mi.keyEquivalent == "c" && mi.keyEquivalentModifierMask == NSEvent.ModifierFlags.command }
+        w?.makeFirstResponder(notes); notes.selectAll(nil); pump(0.1)
+        let bound: Bool = copy?.action == #selector(NSText.copy(_:))
+        let target = NSApp.target(forAction: #selector(NSText.copy(_:))) as? NSTextView
+        check("M9.6 C: без налаштувань ⌘C прив'язане й дія доходить до опису релізу", settings.window == nil && bound && target === notes)
+        // власний буфер замість загального
+        let board = NSPasteboard(name: NSPasteboard.Name(suite + "-notes"))
+        board.clearContents(); board.declareTypes([.string], owner: nil)
+        _ = notes.writeSelection(to: board, types: notes.writablePasteboardTypes)
+        check("M9.6 C: виділений опис копіюється (тестовий буфер)", board.string(forType: .string) == "перевірка abc", board.string(forType: .string) ?? "nil")
+        board.releaseGlobally()
+        let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w?.windowNumber ?? 0,
+                                 context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)!
+        let handled = NSApp.mainMenu?.performKeyEquivalent(with: e) ?? false; pump(0.5)
+        check("M9.6 C: без налаштувань ⌘W закриває «Що нового»", handled && updateUI.releaseWindow.window == nil && w?.isVisible == false)
+    }
     let item = menu.items.first { $0.title == "Налаштування…" }
     check("пункт «Налаштування…» (⌘,) у меню-барі", item?.keyEquivalent == ",")
     // остання стороння програма: лише читається
@@ -71,6 +103,8 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     guard let window = settings.window else { check("вікно відкрилось", false); exit(1) }
     check("вікно відкрилось, видиме й активне", window.isVisible && NSApp.isActive && window.isKeyWindow, "visible=\(window.isVisible) active=\(NSApp.isActive) key=\(window.isKeyWindow)")
     check("поки вікно відкрите — значок у Dock і ⌘Tab", NSApp.activationPolicy() == .regular)
+    check("панель інструментів: делегат повний, у ній лише системний роздільник", settings.responds(to: #selector(NSToolbarDelegate.toolbar(_:itemForItemIdentifier:willBeInsertedIntoToolbar:)))
+          && window.toolbar?.items.map { $0.itemIdentifier } == [.sidebarTrackingSeparator])
     if let item { perform(item) }
     pump()
     check("повторне відкриття — те саме єдине вікно", windows().count == 1 && settings.window === window)
@@ -916,6 +950,59 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         check("M9.6 D: знову доступно", toggle.isEnabled && notice.isHidden)
     }
 
+    // M9.6 C: перевірка оновлень
+    do {
+        settings.sidebar.select(.general); pump(0.2)
+        guard let p = settings.pane, let auto = p.switches["CheckUpdates"], let button = p.buttons["checkUpdates"], let menuItem = menu.items.first(where: { $0.title == "Перевірити оновлення…" })
+        else { check("M9.6 C: перемикач, кнопка й пункт меню", false); exit(1) }
+        check("M9.6 C: автоперевірка стандартно вимкнена, запитів немає", auto.state == .off && !monitor.checkUpdates && net.requests.isEmpty && button.title == "Перевірити оновлення" && button.isEnabled && layoutProblems().isEmpty, "\(layoutProblems())")
+        auto.performClick(nil); pump(0.1)
+        let on = monitor.checkUpdates && ud.object(forKey: "CheckUpdates") as? Bool == true
+        auto.performClick(nil); pump(0.1)
+        check("M9.6 C: перемикач зберігається й сам запиту не робить", on && !monitor.checkUpdates && net.requests.isEmpty)
+
+        perform(menuItem); pump(0.2)
+        check("M9.6 C: пункт меню — один запит; кнопка «Перевіряємо…», вікно відповідає", net.requests.count == 1 && !button.isEnabled && button.title == "Перевіряємо…" && updateAlerts.isEmpty)
+        perform(menuItem); pump(0.1)
+        check("M9.6 C: повторний запит під час поточного не стартує", net.requests.count == 1)
+        net.reply(fakeRelease("v\(Product.version)")); pump(0.2)
+        check("M9.6 C: та сама версія — повідомлення «остання», браузер не відкривається", updateAlerts.count == 1 && updateAlerts[0].title == "Оновлень немає" && button.isEnabled && button.title == "Перевірити оновлення")
+        let openedBefore = opened.count
+        updateAnswer = 0
+        button.performClick(nil); net.reply(HTTPReply(error: NSError(domain: NSURLErrorDomain, code: NSURLErrorNotConnectedToInternet))); pump(0.2)
+        check("M9.6 C: немає інтернету — причина й сторінка релізів за кнопкою", updateAlerts.last?.text == "Немає з'єднання з інтернетом." && opened.count == openedBefore + 1 && opened.last == UpdateCheck.releasesPage)
+        updateAnswer = 1
+        button.performClick(nil); net.reply(HTTPReply(status: 404)); pump(0.2)
+        check("M9.6 C: релізів ще немає — без помилки", updateAlerts.last?.text.contains("ще немає") == true && opened.count == openedBefore + 1)
+
+        let notes = "## Що нового\n" + (1...30).map { "- Зміна номер \($0): довгий рядок опису, щоб було що прокрутити й перенести" }.joined(separator: "\n")
+        button.performClick(nil); net.reply(fakeRelease("v9.0.0", body: notes)); pump(0.6)
+        let release = updateUI.releaseWindow
+        guard let w = release.window, let content = w.contentView else { check("M9.6 C: вікно «Що нового»", false); exit(1) }
+        content.layoutSubtreeIfNeeded()
+        check("M9.6 C: вікно «Що нового»: версії, опис без Markdown, лише читання", w.isVisible && w.title == "UaSwitch 9.0.0 — що нового" && release.headline?.stringValue == "Вийшла нова версія 9.0.0. У вас — \(Product.version)."
+              && release.notes?.string.hasPrefix("Що нового\n•  Зміна номер 1:") == true && release.notes?.isEditable == false)
+        let views = content.subviews, inside = views.allSatisfy { content.bounds.contains($0.frame) }
+        let apart = views.indices.allSatisfy { i in views.indices.allSatisfy { j in i == j || !views[i].alignmentRect(forFrame: views[i].frame).intersects(views[j].alignmentRect(forFrame: views[j].frame)) } }
+        check("M9.6 C: вікно «Що нового»: розкладка без накладень, Return — «Відкрити сторінку релізу», Esc — «Пізніше»", inside && apart && release.buttons.values.allSatisfy { $0.intrinsicContentSize.width <= $0.frame.width + 0.5 }
+              && release.buttons["download"]?.title == "Відкрити сторінку релізу" && content.frame.width == 640 && release.buttons["download"]?.keyEquivalent == "\r" && release.buttons["later"]?.keyEquivalent == "\u{1b}", "\(views.map(\.frame))")
+        func available() -> NSMenuItem? { menu.items.first { $0.title == "Доступна версія 9.0.0…" } }
+        release.buttons["later"]?.performClick(nil); pump(0.2)
+        check("M9.6 C: «Нагадати пізніше» закриває вікно, пункт меню лишається", release.window == nil && !w.isVisible && available() != nil)
+        if let mi = available() { perform(mi) }
+        pump(0.3)
+        if let mi = available() { perform(mi) }
+        pump(0.3)
+        check("M9.6 C: пункт меню знову відкриває одне вікно", release.window?.isVisible == true && NSApp.windows.filter { $0.isVisible && $0.delegate is ReleaseWindowController }.count == 1)
+        release.buttons["download"]?.performClick(nil); pump(0.2)
+        check("M9.6 C: кнопка лише відкриває сторінку релізу", opened.last?.absoluteString == "https://github.com/uaswitch/UaSwitch-mac/releases/tag/v9.0.0" && release.window == nil && available() != nil)
+        if let mi = available() { perform(mi) }
+        pump(0.3)
+        release.buttons["skip"]?.performClick(nil); pump(0.2)
+        check("M9.6 C: «Пропустити цю версію» прибирає нагадування", release.window == nil && available() == nil && controller.skippedVersion == "9.0.0")
+        controller.skippedVersion = ""
+    }
+
     // запис гарячих клавіш (події лише всередині процесу)
     settings.sidebar.select(.hotkeys); pump(0.2)
     func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
@@ -1154,7 +1241,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for (theme, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
             NSApp.appearance = NSAppearance(named: theme)
-            for (section, file, bottom, data) in [(SettingsSection.general, "general", false, true), (.correction, "correction", false, true), (.correction, "correction-bottom", true, true), (.hotkeys, "hotkeys", false, true), (.exclusions, "exclusions", false, true), (.appLayouts, "layouts", false, true), (.exclusions, "exclusions-empty", false, false), (.appLayouts, "layouts-empty", false, false)] {
+            for (section, file, bottom, data) in [(SettingsSection.general, "general", false, true), (.general, "general-bottom", true, true), (.correction, "correction", false, true), (.correction, "correction-bottom", true, true), (.hotkeys, "hotkeys", false, true), (.exclusions, "exclusions", false, true), (.appLayouts, "layouts", false, true), (.exclusions, "exclusions-empty", false, false), (.appLayouts, "layouts-empty", false, false)] {
                 // тестові дані в ізольованому домені
                 for id in monitor.excluded.list { controller.setExcluded(id, false) }
                 for key in monitor.appLanguages.map.keys { controller.setAppLanguage(key, nil) }
@@ -1202,6 +1289,25 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 try? p.run(); while p.isRunning { pump(0.05) }
                 check("знімок appearance-bottom-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
             }
+            // M9.6 C: вікно «Що нового» та справжнє повідомлення про невдалу перевірку
+            func capture(_ number: Int, _ file: String) -> Bool {
+                let path = dir.appendingPathComponent("\(file)-\(name).png").path
+                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(number)", path]
+                try? p.run(); p.waitUntilExit()
+                return p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path)
+            }
+            updates.check(manual: true)
+            net.reply(fakeRelease("v9.0.0", body: "## Що нового\n- Перевірка оновлень у меню-барі\n- **Автозапуск** разом із macOS\n- Файловий журнал")); pump(1.0)
+            check("знімок whatsnew-\(name)", updateUI.releaseWindow.window.map { capture($0.windowNumber, "whatsnew") } == true)
+            updateUI.releaseWindow.window?.close(); updates.skip(updates.available!); controller.skippedVersion = ""
+            var alertShot = false
+            Startup.onAlertShown = { w in
+                RunLoop.main.add(Timer(timeInterval: 0.8, repeats: false) { _ in alertShot = capture(w.windowNumber, "update-failed"); NSApp.abortModal() }, forMode: .modalPanel)
+            }
+            let failed = UpdateText.message(.failed(.offline), current: updates.current)
+            _ = Startup.alert(failed.title, failed.text, failed.buttons)
+            Startup.onAlertShown = { _ in }
+            check("знімок update-failed-\(name)", alertShot)
             settings.sidebar.select(.stats); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline); pump(1.2)
             let statsShot = dir.appendingPathComponent("stats-\(name).png").path
             let statsProcess = Process(); statsProcess.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); statsProcess.arguments = ["-x", "-o", "-l\(window.windowNumber)", statsShot]

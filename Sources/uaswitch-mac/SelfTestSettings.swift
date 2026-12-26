@@ -17,7 +17,7 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     let windows: [String: Bool] = ["Enabled": true, "AutoMode": true, "EarlySwitch": true, "AutoComma": true, "SpaceAfterPunct": true, "FixApostrophe": true, "FixG": true,
         "FixCaps": true, "FixTwoCaps": true, "SentenceCaps": true, "SkipPasswords": true, "PauseInGames": true, "AutoReplace": true, "RespectManual": true,
         "FixOtherCyrillic": true, "FixUaInRu": false, "HotkeyTranslit": true, "HotkeyAmount": true, "HotkeyCase": true, "DoubleShift": true, "DoubleCtrl": true, "Sound": false /* рішення для macOS; у Windows — true */, "Flash": true,
-        "IndicatorBig": false, "IndicatorHideFullScreen": true]
+        "IndicatorBig": false, "IndicatorHideFullScreen": true, "CheckUpdates": false]
     let macOnly: Set<String> = ["HotkeyConvert", "BackspaceUndo", "UndoAddsException"]
     let diff = SettingsStore.items.filter { macOnly.contains($0.key) ? !$0.standard : windows[$0.key] != $0.standard }.map { $0.key }
     ok("стандартні значення збігаються з Windows", diff.isEmpty && Set(SettingsStore.items.map { $0.key }) == Set(windows.keys).union(macOnly), "\(diff)")
@@ -113,7 +113,7 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     let menu = buildMenu(t)
     func synced() -> Bool { t.flagItems.allSatisfy { $0.0.state == (m[keyPath: $0.1] ? .on : .off) } }
     let titles = menu.items.map { $0.isSeparatorItem ? "—" : $0.title.components(separatedBy: "  (").first! }
-    ok("M8.4: коротке меню — склад і порядок", titles == ["Автоматичне виправлення", "Пауза", "—", "Виправити виділений текст", "Текстові інструменти", "—", "Не виправляти в цій програмі", "—", "Налаштування…", "Про UaSwitch", "Вийти"], "\(titles)")
+    ok("M8.4: коротке меню — склад і порядок", titles == ["Автоматичне виправлення", "Пауза", "—", "Виправити виділений текст", "Текстові інструменти", "—", "Не виправляти в цій програмі", "—", "Налаштування…", "Про UaSwitch", "Перевірити оновлення…", "Вийти"], "\(titles)")
     let sub = menu.items.first { $0.title == "Текстові інструменти" }?.submenu?.items ?? []
     ok("M8.4: у підменю лише три інструменти, без налаштувань", sub.map { $0.title.components(separatedBy: "  (").first! } == TextTool.selectionTools.map { $0.title })
     ok("M8.4: перемикачі меню — лише автоматичне виправлення й пауза", t.flagItems.map { $0.1 } == [\Monitor.autoMode, \Monitor.paused])

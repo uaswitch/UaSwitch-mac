@@ -164,7 +164,20 @@ func runMenuBar(_ controller: SettingsController) {
     controller.noteHotkeyFailures(hotkeyFailed)
     if !hotkeyFailed.isEmpty { sel.onNotify?("Гаряча клавіша недоступна", hotkeyFailed.map { "⌃⌥\(monitor.toolKeys.label($0)) — \($0.title)" }.joined(separator: "; ")) }
     let menu = buildMenu(t)
-    attachSettingsWindow(t)
+    // M9.6 C: перевірка оновлень — лише вручну або, якщо людина ввімкнула, раз на добу
+    let updates = Updates(controller: controller)
+    let updateUI = UpdateUI(updates)
+    var environment = SettingsEnvironment(); environment.updates = updates
+    t.checkForUpdates = { updates.check(manual: true) }
+    t.openAvailableUpdate = { updateUI.showAvailable() }
+    updates.onChange = { t.showAvailable(updates.available?.version, in: menu) }
+    _ = after(Updates.firstDelay) {
+        updates.automaticTick()
+        let hourly = Timer(timeInterval: Updates.interval, repeats: true) { _ in updates.automaticTick() }
+        RunLoop.main.add(hourly, forMode: .common)
+    }
+    objc_setAssociatedObject(app, "updates", updateUI, .OBJC_ASSOCIATION_RETAIN)
+    attachSettingsWindow(t, env: environment)
     menu.delegate = t
     item.menu = menu
     t.explainPermission = { p in

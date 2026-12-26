@@ -6,6 +6,8 @@ struct SettingsEnvironment {
     var accessibility: () -> Bool = { Permission.accessibility.granted }
     var open: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
     var autostart = Autostart.system()
+    /// M9.6 C: перевірка оновлень; задається меню-баром і `--uitest`.
+    var updates: Updates?
     var appInfo: (String) -> AppInfo = AppInfo.system
     var runningApps: () -> [String] = SettingsEnvironment.systemRunningApps
     var chooseApps: (NSWindow, @escaping ([URL]) -> Void) -> Void = SettingsEnvironment.systemChooseApps
@@ -204,6 +206,10 @@ class PaneViewController: NSViewController {
             toggle("Enabled", "UaSwitch увімкнено", "Вимкнений UaSwitch нічого не виправляє, а гарячі клавіші не діють."),
             toggle("PauseInGames", "Пауза у повноекранних програмах"),
             autostartRow(),
+        ])
+        group("Оновлення", [
+            toggle("CheckUpdates", "Перевіряти оновлення автоматично", "Раз на добу запитує GitHub про нову версію. Нічого не завантажує й не встановлює."),
+            updatesRow(),
         ])
         group("Системні дозволи", [
             permission("inputMonitoring", "Контроль вводу", env.inputMonitoring, SettingsEnvironment.inputMonitoringURL),
@@ -427,6 +433,17 @@ class PaneViewController: NSViewController {
             }
         }
         return row(title, nil, [open, toggle], extra: notice)
+    }
+
+    private func updatesRow() -> NSView {
+        let button = ActionButton.make("Перевірити оновлення") { [env] in env.updates?.check(manual: true) }
+        buttons["checkUpdates"] = button
+        syncers.append { [weak button, env] in
+            let busy = env.updates?.checking == true
+            button?.title = busy ? "Перевіряємо…" : "Перевірити оновлення"
+            button?.isEnabled = !busy && env.updates != nil
+        }
+        return row("Версія \(Product.version)", nil, [button])
     }
 
     private func permission(_ id: String, _ title: String, _ granted: @escaping () -> Bool, _ url: URL) -> NSView {

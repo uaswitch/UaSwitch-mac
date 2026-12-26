@@ -68,6 +68,19 @@ final class Target: NSObject, NSMenuDelegate {
         if !warningItems.isEmpty { warningItems.append(.separator()) }
         for (i, mi) in warningItems.enumerated() { menu.insertItem(mi, at: i) }
     }
+    // M9.6 C: ручна перевірка й нагадування про знайдену версію (задає `runMenuBar`)
+    var checkForUpdates: () -> Void = {}
+    var openAvailableUpdate: () -> Void = {}
+    @objc func checkUpdates() { checkForUpdates() }
+    @objc func showUpdate() { openAvailableUpdate() }
+    private var updateItem: NSMenuItem?
+    /// Пункт «Доступна версія…» з'являється над «Перевірити оновлення…», лише поки є що пропонувати; фокус не забирає.
+    func showAvailable(_ version: AppVersion?, in menu: NSMenu) {
+        if let mi = updateItem { menu.removeItem(mi); updateItem = nil }
+        guard let version, let at = menu.items.firstIndex(where: { $0.action == #selector(checkUpdates) }) else { return }
+        let mi = NSMenuItem(title: "Доступна версія \(version)…", action: #selector(showUpdate), keyEquivalent: ""); mi.target = self
+        menu.insertItem(mi, at: at); updateItem = mi
+    }
     @objc func quit() { NSApp.terminate(nil) }
 }
 
@@ -89,6 +102,7 @@ func buildMenu(_ t: Target) -> NSMenu {
     menu.addItem(.separator())
     let prefs = NSMenuItem(title: "Налаштування…", action: #selector(Target.showSettings), keyEquivalent: ","); prefs.target = t; menu.addItem(prefs)
     let about = NSMenuItem(title: "Про UaSwitch", action: #selector(Target.showAbout), keyEquivalent: ""); about.target = t; menu.addItem(about)
+    let updates = NSMenuItem(title: "Перевірити оновлення…", action: #selector(Target.checkUpdates), keyEquivalent: ""); updates.target = t; menu.addItem(updates)
     let q = NSMenuItem(title: "Вийти", action: #selector(Target.quit), keyEquivalent: "q"); q.target = t; menu.addItem(q)
     return menu
 }

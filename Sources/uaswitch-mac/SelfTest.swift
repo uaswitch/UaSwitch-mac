@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Carbon
 import CoreGraphics
 
 /// Перевірка без дозволів і без клавіатури: словники, детектор, таблиці розкладок.
@@ -280,14 +281,14 @@ func runSelfTest() -> Bool {
     let store = SettingsStore(defaults: ud)
     let m0 = fresh()
     check("налаштування: стандартні значення Monitor збігаються зі стандартними в сховищі", SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
-    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 28 && Set(SettingsStore.items.map { $0.key }).count == 28)
+    check("налаштування: у сховищі всі перемикачі меню з унікальними ключами", SettingsStore.items.count == 29 && Set(SettingsStore.items.map { $0.key }).count == 29)
     check("налаштування: без запису лишаються стандартні, нічого не застосовано", store.load(into: m0) == 0 && SettingsStore.items.allSatisfy { m0[keyPath: $0.path] == ($0.inverted ? !$0.standard : $0.standard) })
     check("налаштування: завантаження нічого не пише у сховище", SettingsStore.items.allSatisfy { ud.object(forKey: $0.key) == nil })
     // усе вимкнено (і пауза увімкнена) → «перезапуск» → відновлено
     for i in SettingsStore.items { m0[keyPath: i.path] = i.inverted ? true : false }
     store.save(from: m0)
     let m1 = fresh()
-    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 36 /* 28 перемикачів + список виключень + 4 літери гарячих клавіш + вигляд значка + режим мітки */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl && !m1.fixOtherCyrillic && !m1.fixUaInRu && !m1.fixApostrophe && !m1.fixG && !m1.sound && !m1.flash && !m1.indicatorBig && !m1.indicatorHideFullScreen)
+    check("налаштування: після перезапуску вимкнене лишається вимкненим (пауза — увімкненою)", store.load(into: m1) == 37 /* 29 перемикачів + список виключень + 4 літери гарячих клавіш + вигляд значка + режим мітки */ && m1.paused && !m1.autoMode && !m1.earlySwitch && !m1.autoComma && !m1.spaceAfterPunct && !m1.fixCaps && !m1.fixTwoCaps && !m1.sentenceCaps && !m1.autoReplace && !m1.respectManual && !m1.backspaceUndo && !m1.undoAddsException && !m1.hotkeyTranslit && !m1.hotkeyAmount && !m1.hotkeyCase && !m1.hotkeyConvert && !m1.doubleShift && !m1.doubleCtrl && !m1.fixOtherCyrillic && !m1.fixUaInRu && !m1.fixApostrophe && !m1.fixG && !m1.sound && !m1.flash && !m1.indicatorBig && !m1.indicatorHideFullScreen && !m1.checkUpdates)
     check("налаштування: «Enabled» у сховищі — протилежне до паузи (як у Windows)", ud.object(forKey: "Enabled") as? Bool == false && ud.object(forKey: "AutoMode") as? Bool == false)
     // один перемикач
     m1.autoReplace = true; store.save(from: m1)
@@ -313,9 +314,9 @@ func runSelfTest() -> Bool {
     ud.set("FALSE", forKey: "AutoMode"); ud.set("true", forKey: "FixCaps"); ud.set(0, forKey: "FixTwoCaps")
     let m6 = fresh()
     check("налаштування: текст true/false приймається, число 0 — ні (не булеве)", store.load(into: m6) == 2 && !m6.autoMode && m6.fixCaps && m6.fixTwoCaps)
-    ud.set(true, forKey: "НевідомийКлюч"); ud.set(false, forKey: "CheckUpdates")
+    ud.set(true, forKey: "НевідомийКлюч"); ud.set(false, forKey: "Theme")
     let m7 = fresh()
-    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 28)
+    check("налаштування: невідомі ключі (з Windows) ігноруються", store.load(into: m7) == 2 && flags(m7).count == 29)
     // M5.3: DoubleShift / DoubleCtrl (стандартно true, як у Windows) — збереження, відновлення, пошкоджені значення
     do {
         store.reset()
@@ -704,17 +705,23 @@ func runSelfTest() -> Bool {
         func spin(_ t: Double) { settle(t) }
         func make(_ idle: @escaping () -> Double) -> (Monitor, () -> [(Int, String)]) {
             let m = fresh(); m.autoReplace = true; m.hidIdle = idle
+            m.frontBundleID = { "ua.uaswitch.selftest" } // не залежати від того, яка програма зараз попереду: серед них є винятки
             m.replacements.setAll([(key: "btw", text: "by the way")])
             var got: [(Int, String)] = []
             m.dryRun = { got.append(($0, $1)) }
             return (m, { got })
         }
         let btw: [UInt16] = [11, 17, 13]
+        // `handle` читає справжній Secure Input: поки він увімкнений (поле пароля в будь-якій програмі), монітор за задумом нічого не заміняє
+        check("регресія: Secure Input вимкнено (умова перевірок заміни нижче)", waitFor { !IsSecureEventInputEnabled() })
         for (name, idle) in [("HID мовчить 1 с", 1.0), ("HID мовчить рівно 20 мс", 0.020), ("HID мовчить 25 мс", 0.025)] {
-            let (m, got) = make { idle }
+            var polls = 0
+            let (m, got) = make { polls += 1; return idle }
             m.primeWord(codes: btw, layout: en)
-            m.handle(.keyDown, space()); spin(0.05) // 2 мс підтвердження тиші
-            check("регресія пробіл+автозаміна, негайно (\(name)): заміна виконана одразу", got().count == 1 && got()[0].0 == 4 && got()[0].1 == "by the way ")
+            m.handle(.keyDown, space())
+            waitFor { !got().isEmpty }; spin(0.05) // чекаємо саму заміну; пауза після неї ловить повтор
+            // «негайно» = без відкладання: лише два опитування HID (перше й 2 мс підтвердження)
+            check("регресія пробіл+автозаміна, негайно (\(name)): заміна виконана одразу", polls == 2 && got().count == 1 && got()[0].0 == 4 && got()[0].1 == "by the way ", "polls=\(polls) got=\(got().count)")
         }
         // відкладене: спершу HID не мовчить, потім затихає
         var quiet = false
@@ -743,7 +750,7 @@ func runSelfTest() -> Bool {
         // другий пробіл: слово вже не міняємо
         let (m6, got6) = make { 1.0 }
         m6.primeWord(codes: btw, layout: en)
-        m6.handle(.keyDown, space()); spin(0.05); let after1 = got6().count; m6.handle(.keyDown, space())
+        m6.handle(.keyDown, space()); waitFor { !got6().isEmpty }; let after1 = got6().count; m6.handle(.keyDown, space())
         check("регресія: другий пробіл не повторює заміну", after1 == 1 && got6().count == 1)
         // вимкнена автозаміна не спрацьовує
         let (m7, got7) = make { 1.0 }
@@ -1921,6 +1928,7 @@ func runSelfTest() -> Bool {
     selfTestPermissions(tmp: tmp.appendingPathComponent("permissions", isDirectory: true), check: check) // M9.6 A
     selfTestLog(tmp: tmp.appendingPathComponent("log", isDirectory: true), check: check) // M9.6 E1
     selfTestAutostart(tmp: tmp.appendingPathComponent("autostart", isDirectory: true), check: check) // M9.6 D
+    selfTestUpdates(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("updates", isDirectory: true), check: check) // M9.6 C
     selfTestStats(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("stats", isDirectory: true), check: check) // M8.4
     print("\(total - fail)/\(total) пройдено")
     return fail == 0

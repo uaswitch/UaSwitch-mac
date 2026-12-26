@@ -1,0 +1,124 @@
+import Cocoa
+
+/// Тексти повідомлень ручної перевірки.
+enum UpdateText {
+    static func message(_ outcome: UpdateOutcome, current: AppVersion) -> (title: String, text: String, buttons: [String]) {
+        switch outcome {
+        case .current, .newer: return ("Оновлень немає", "У вас остання версія — \(current).", ["Гаразд"])
+        case .noReleases: return ("Оновлень немає", "Опублікованих версій ще немає. У вас — \(current).", ["Гаразд"])
+        case .failed(let why):
+            let reason: String
+            switch why {
+            case .offline: reason = "Немає з'єднання з інтернетом."
+            case .timeout: reason = "GitHub не відповів за \(Int(UpdateCheck.timeout)) секунд."
+            case .rateLimited: reason = "GitHub тимчасово обмежив кількість запитів. Спробуйте пізніше."
+            case .badResponse: reason = "Відповідь GitHub не вдалося розібрати."
+            case .network: reason = "Не вдалося з'єднатися з GitHub."
+            case .http(let status): reason = "GitHub відповів помилкою (код \(status))."
+            }
+            return ("Не вдалося перевірити оновлення", reason, ["Відкрити сторінку релізів", "Закрити"])
+        }
+    }
+}
+
+/// Вікно «Що нового»: немодальне, нічого не завантажує — «Відкрити сторінку релізу» показує її в браузері.
+final class ReleaseWindowController: NSObject, NSWindowDelegate {
+    private(set) var window: NSWindow?
+    private(set) var release: Release?
+    private(set) var notes: NSTextView?
+    private(set) var buttons: [String: ActionButton] = [:]
+    private(set) var headline: NSTextField?
+    private let current: AppVersion
+    var open: (URL) -> Void = { _ = NSWorkspace.shared.open($0) }
+    var skip: (Release) -> Void = { _ in }
+    /// Вікно закрилось (меню-бар повертає фокус попередній програмі).
+    var onClose: () -> Void = {}
+
+    init(current: AppVersion) { self.current = current }
+
+    func show(_ r: Release) {
+        window?.delegate = nil; window?.close()
+        release = r
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        w.title = "UaSwitch \(r.version) — що нового"
+        w.isReleasedWhenClosed = false
+        w.contentMinSize = NSSize(width: 640, height: 300)
+        w.delegate = self
+
+        let head = NSTextField(wrappingLabelWithString: "Вийшла нова версія \(r.version). У вас — \(current).")
+        head.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold); head.isSelectable = false
+        headline = head
+        let scroll = NSTextView.scrollableTextView()
+        scroll.borderType = .bezelBorder
+        let text = scroll.documentView as! NSTextView
+        text.isEditable = false; text.isRichText = false
+        text.font = .systemFont(ofSize: NSFont.systemFontSize); text.textColor = .labelColor
+        text.textContainerInset = NSSize(width: 6, height: 6)
+        text.string = r.notes.isEmpty ? "Опис змін — на сторінці релізу." : r.notes
+        text.setAccessibilityLabel("Опис змін")
+        notes = text
+
+        let skipButton = ActionButton.make("Пропустити цю версію") { [weak self] in self?.skip(r); self?.window?.close() }
+        let later = ActionButton.make("Нагадати пізніше") { [weak self] in self?.window?.close() }
+        later.keyEquivalent = "\u{1b}"
+        let download = ActionButton.make("Відкрити сторінку релізу") { [weak self] in self?.open(r.url); self?.window?.close() }
+        download.keyEquivalent = "\r"
+        buttons = ["skip": skipButton, "later": later, "download": download]
+
+        let content = NSView()
+        for v in [head, scroll, skipButton, later, download] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(v) }
+        NSLayoutConstraint.activate([
+            head.topAnchor.constraint(equalTo: content.topAnchor, constant: 20), head.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20), head.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            scroll.topAnchor.constraint(equalTo: head.bottomAnchor, constant: 12), scroll.leadingAnchor.constraint(equalTo: head.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: head.trailingAnchor),
+            scroll.bottomAnchor.constraint(equalTo: download.topAnchor, constant: -16),
+            download.trailingAnchor.constraint(equalTo: head.trailingAnchor), download.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
+            later.trailingAnchor.constraint(equalTo: download.leadingAnchor, constant: -12), later.firstBaselineAnchor.constraint(equalTo: download.firstBaselineAnchor),
+            skipButton.leadingAnchor.constraint(equalTo: head.leadingAnchor), skipButton.firstBaselineAnchor.constraint(equalTo: download.firstBaselineAnchor),
+            later.leadingAnchor.constraint(greaterThanOrEqualTo: skipButton.trailingAnchor, constant: 12)])
+        w.contentView = content
+        w.setContentSize(NSSize(width: 640, height: 400))
+        w.center()
+        window = w
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        window = nil; release = nil
+        onClose()
+    }
+}
+
+/// Усе видиме разом: вікно «Що нового» та повідомлення про ручну перевірку. Те саме в меню-барі й `--uitest`.
+final class UpdateUI {
+    let updates: Updates
+    let releaseWindow: ReleaseWindowController
+    /// Системне вікно повідомлення; повертає номер кнопки. У тестах підміняється.
+    var alert: (String, String, [String]) -> Int = { Startup.alert($0, $1, $2) }
+    var open: (URL) -> Void = { _ = NSWorkspace.shared.open($0) } { didSet { releaseWindow.open = open } }
+
+    init(_ updates: Updates) {
+        self.updates = updates
+        releaseWindow = ReleaseWindowController(current: updates.current)
+        releaseWindow.skip = { [weak updates] in updates?.skip($0) }
+        releaseWindow.onClose = { UpdateUI.giveFocusBack() }
+        updates.showRelease = { [weak self] in self?.releaseWindow.show($0) }
+        updates.showResult = { [weak self] in self?.report($0) }
+    }
+
+    /// Пункт меню «Доступна версія…».
+    func showAvailable() { if let r = updates.available { releaseWindow.show(r) } }
+
+    private func report(_ outcome: UpdateOutcome) {
+        // інше вікно повідомлення вже відкрите (меню доступне й поверх нього) — друге не створюється
+        if let open = NSApp.modalWindow { NSApp.activate(ignoringOtherApps: true); open.makeKeyAndOrderFront(nil); return }
+        let m = UpdateText.message(outcome, current: updates.current)
+        if alert(m.title, m.text, m.buttons) == 0, case .failed = outcome { open(UpdateCheck.releasesPage) }
+        Self.giveFocusBack()
+    }
+
+    /// Без власних вікон UaSwitch не має лишатися активною, інакше не виправляла б набране.
+    private static func giveFocusBack() {
+        later { if !NSApp.windows.contains(where: { $0.isVisible && ($0.delegate is SettingsWindowController || $0.delegate is ReleaseWindowController) }) { NSApp.hide(nil) } }
+    }
+}

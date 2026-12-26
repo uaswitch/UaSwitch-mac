@@ -43,6 +43,7 @@ final class SettingsStore {
         Item(key: "Flash", path: \.flash, standard: true, inverted: false),
         Item(key: "IndicatorBig", path: \.indicatorBig, standard: false, inverted: false),
         Item(key: "IndicatorHideFullScreen", path: \.indicatorHideFullScreen, standard: true, inverted: false),
+        Item(key: "CheckUpdates", path: \.checkUpdates, standard: false, inverted: false),
         // Лише macOS-меню: у Settings.cs окремих ключів для них немає
         Item(key: "BackspaceUndo", path: \.backspaceUndo, standard: true, inverted: false),
         Item(key: "UndoAddsException", path: \.undoAddsException, standard: true, inverted: false),
@@ -67,7 +68,7 @@ final class SettingsStore {
     }
 
     /// Ключі, які імпорт M7.7 ще вважав «лише для Windows» і міг запам'ятати рядком.
-    private static let adopted: Set<String> = [StatusIcon.key, "Sound", "Flash", IndicatorMode.key, "IndicatorBig", "IndicatorHideFullScreen"]
+    private static let adopted: Set<String> = [StatusIcon.key, "Sound", "Flash", IndicatorMode.key, "IndicatorBig", "IndicatorHideFullScreen", "CheckUpdates"]
     private func legacy(_ key: String) -> String? {
         guard Self.adopted.contains(key) else { return nil }
         return defaults.stringArray(forKey: Self.windowsLinesKey)?.last { $0.hasPrefix(key + "=") }.map { String($0.dropFirst(key.count + 1)) }
@@ -153,6 +154,17 @@ final class SettingsStore {
     var windowFrame: NSRect? {
         get { defaults.string(forKey: Self.windowFrameKey).map(NSRectFromString).flatMap { $0.width > 0 && $0.height > 0 ? $0 : nil } }
         set { if let newValue { defaults.set(NSStringFromRect(newValue), forKey: Self.windowFrameKey) } }
+    }
+
+    /// M9.6 C: стан перевірки оновлень. Не налаштування, в експорт не входить. Ключі власні: `SkippedVersion` із Windows
+    /// стосується іншої нумерації версій і лишається рядком «лише для Windows».
+    var skippedVersion: String {
+        get { defaults.string(forKey: "MacSkippedVersion") ?? "" }
+        set { defaults.set(newValue, forKey: "MacSkippedVersion") }
+    }
+    var lastUpdateCheck: String {
+        get { defaults.string(forKey: "MacLastUpdateCheck") ?? "" }
+        set { defaults.set(newValue, forKey: "MacLastUpdateCheck") }
     }
 
     /// Рядки налаштувань, які розуміє лише Windows (прийшли з імпортом): повертаються в наступний експорт.

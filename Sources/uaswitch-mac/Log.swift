@@ -18,6 +18,8 @@ enum LogEvent {
     case importRestored, importRecoveryFailed
     case hotkeyRejected(TextTool, status: Int32?)
     case autostart(Bool), autostartRequiresApproval, autostartRepaired, autostartMigrated, autostartFailed(enable: Bool, NSError)
+    /// `latest == nil` — новішої немає. Версії — лише числа, тож тексту з відповіді тут бути не може.
+    case updateChecked(latest: AppVersion?, current: AppVersion), updateNoReleases, updateFailed(UpdateFailure, NSError?)
     case uncaughtException(NSExceptionName)
 
     /// `packaged` — запуск із `.app`; інакше (бінарник зі збірки) це видно в рядку старту.
@@ -57,6 +59,19 @@ enum LogEvent {
         case .autostartMigrated: return "Автозапуск перенесено з LaunchAgent в об'єкти входу"
         case .autostartRepaired: return "Автозапуск спрямовано на нове місце застосунку"
         case .autostartFailed(let enable, let e): return "ПОМИЛКА: автозапуск не \(enable ? "увімкнено" : "вимкнено") (\(e.domain) \(e.code))"
+        case .updateChecked(let latest, let current): return "Перевірка оновлень: \(latest.map { "є версія \($0)" } ?? "нових версій немає"), у вас \(current)"
+        case .updateNoReleases: return "Перевірка оновлень: опублікованих релізів немає"
+        case .updateFailed(let why, let e):
+            let reason: String
+            switch why {
+            case .offline: reason = "немає з'єднання"
+            case .timeout: reason = "тайм-аут"
+            case .rateLimited: reason = "обмеження запитів GitHub"
+            case .badResponse: reason = "незрозуміла відповідь"
+            case .network: reason = "помилка мережі"
+            case .http(let status): reason = "відповідь \(status)"
+            }
+            return "ПОМИЛКА: оновлення не перевірено — \(reason)\(e.map { " (\($0.domain) \($0.code))" } ?? "")"
         case .uncaughtException(let name): return "ПОМИЛКА: необроблений виняток \(name.rawValue)"
         }
     }

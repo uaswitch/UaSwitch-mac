@@ -27,6 +27,15 @@ final class SettingsController {
         set { store.windowFrame = newValue }
     }
 
+    var skippedVersion: String {
+        get { store.skippedVersion }
+        set { store.skippedVersion = newValue }
+    }
+    var lastUpdateCheck: String {
+        get { store.lastUpdateCheck }
+        set { store.lastUpdateCheck = newValue }
+    }
+
     /// Викликається після кожної зміни (позначки меню, значок у меню-барі).
     func addObserver(_ f: @escaping () -> Void) { observers.append(f) }
     private func notify() { observers.forEach { $0() } }

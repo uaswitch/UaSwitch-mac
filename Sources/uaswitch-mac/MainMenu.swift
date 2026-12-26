@@ -1,7 +1,7 @@
 import Cocoa
 
-/// Стандартне головне меню macOS. Видиме, поки відкрите вікно налаштувань (тоді UaSwitch має значок у Dock); без нього
-/// в полях не працювали б ⌘A, ⌘C, ⌘V, ⌘W.
+/// Стандартне головне меню macOS, ставиться під час запуску. Видиме, поки відкрите вікно налаштувань (тоді UaSwitch має значок
+/// у Dock); без нього в полях і у вікні «Що нового» не працювали б ⌘A, ⌘C, ⌘V, ⌘W.
 func buildMainMenu(settingsTarget: AnyObject, settingsAction: Selector, aboutAction: Selector) -> NSMenu {
     let main = NSMenu()
     func submenu(_ title: String) -> NSMenu {

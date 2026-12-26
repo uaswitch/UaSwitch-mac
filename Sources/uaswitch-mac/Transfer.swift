@@ -14,7 +14,7 @@ enum Transfer {
     static let maxBytes = 4 * 1024 * 1024
     static let excludedKey = "MacExcludedApps", languagesKey = "MacAppLanguages"
     /// Ключі `Settings.cs`, яких немає на macOS.
-    static let windowsKeys: Set<String> = ["PauseHotkeys", "PauseKey", "CapsSwitch", "Theme", "WelcomeShown", "CheckUpdates", "SkippedVersion",
+    static let windowsKeys: Set<String> = ["PauseHotkeys", "PauseKey", "CapsSwitch", "Theme", "WelcomeShown", "SkippedVersion",
         "LastUpdateCheck", "IndicatorNumLock", "NoStickyPrompt",
         "AppLanguages", "ReplaceDefaultsAdded", "ExcludedApps"]
 
@@ -167,7 +167,7 @@ enum Transfer {
         "Enabled": "UaSwitch увімкнено", "AutoMode": "Виправляти слова після пробілу", "EarlySwitch": "Виправлення під час введення",
         "AutoComma": "Коми перед сполучниками", "SpaceAfterPunct": "Пробіл після розділових знаків", "FixApostrophe": "Апостроф", "FixG": "Літера «ґ»",
         "FixCaps": "Випадковий Caps Lock", "FixTwoCaps": "Дві великі літери на початку", "SentenceCaps": "Велика літера на початку речення",
-        "SkipPasswords": "Не виправляти слова, схожі на паролі", "Sound": "Тихий звук при виправленні", "Flash": "Підсвічувати значок при виправленні", "IndicatorBig": "Більша мітка біля курсора", "IndicatorHideFullScreen": "Ховати мітку в повноекранному режимі", "PauseInGames": "Пауза у повноекранних програмах", "AutoReplace": "Автозаміна",
+        "SkipPasswords": "Не виправляти слова, схожі на паролі", "Sound": "Тихий звук при виправленні", "Flash": "Підсвічувати значок при виправленні", "IndicatorBig": "Більша мітка біля курсора", "IndicatorHideFullScreen": "Ховати мітку в повноекранному режимі", "PauseInGames": "Пауза у повноекранних програмах", "CheckUpdates": "Перевіряти оновлення автоматично", "AutoReplace": "Автозаміна",
         "RespectManual": "Не виправляти перше слово після ручної зміни розкладки", "FixOtherCyrillic": "Виправляти англійські слова (RU/BE)",
         "FixUaInRu": "Виправляти українські слова (RU/BE, бета)", "HotkeyTranslit": "Гаряча клавіша транслітерації", "HotkeyAmount": "Гаряча клавіша суми прописом",
         "HotkeyCase": "Гаряча клавіша регістру", "HotkeyConvert": "Гаряча клавіша виправлення", "DoubleShift": "Подвійний Shift", "DoubleCtrl": "Подвійний Control",
