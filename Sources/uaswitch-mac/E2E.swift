@@ -157,7 +157,14 @@ func runE2E(_ m: Monitor) {
         }
         guard ok() else { log("e2e: фокус не повернувся в tv за 2 с (firstResponder=\(String(describing: win.firstResponder))) — зупиняюсь без введення"); exit(5) }
     }
-    func fresh(_ s: Layouts.Source, keepLists: Bool = false) { if !keepLists { m.exceptions.setAll([]); m.force.setAll([]); m.replacements.setAll([]); m.autoReplace = true; m.undoAddsException = true; m.respectManual = true; m.backspaceUndo = true }; m.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv); setLayout(s); requireFocusInTv(); pump(0.1) }
+    func fresh(_ s: Layouts.Source, keepLists: Bool = false) {
+        let leavingSecure = secure.currentEditor() != nil
+        if !keepLists { m.exceptions.setAll([]); m.force.setAll([]); m.replacements.setAll([]); m.autoReplace = true; m.undoAddsException = true; m.respectManual = true; m.backspaceUndo = true };
+        m.resetAll(); tv.string = ""; tv2.string = ""; win.makeFirstResponder(tv)
+        // Після поля пароля macOS асинхронно повертає розкладку й перебиває щойно вибрану: чекаємо, перш ніж вибирати
+        if leavingSecure { let end = Date().addingTimeInterval(2); while IsSecureEventInputEnabled(), Date() < end { pump(0.05) }; pump(0.5) }
+        setLayout(s); requireFocusInTv(); pump(0.1)
+    }
 
     var fails = 0
     func expect(_ name: String, _ got: String, _ want: String, layout wantLayout: Layouts.Source? = nil) {
@@ -593,7 +600,9 @@ func runE2E(_ m: Monitor) {
         type(" "); pump(0.5)
         expect("виняток-префікс блокує й виправлення після пробілу", tv.string, "ghbdsn ", layout: us)
         fresh(us); m.exceptions.add("ghbdtn"); type("ghbd"); pump(0.5)
-        expect("виняток довший за префікс не зупиняє раннє виправлення (як Blocks у Windows)", tv.string, "прив", layout: ua)
+        expect("раннє виправлення чекає, поки набране є початком винятку (M9.6 G)", tv.string, "ghbd", layout: us)
+        type("sn"); pump(0.5)
+        expect("набране розійшлось із винятком — раннє виправлення діє", tv.string, "привіт", layout: ua)
         fresh(ua); m.exceptions.add("добре"); typeUa("Як справи. добре "); pump(0.7)
         expect("виняток не забороняє велику літеру на початку речення", tv.string, "Як справи. Добре ", layout: ua)
         fresh(ua); m.exceptions.add("що"); typeUa("знаю що "); pump(0.7)
