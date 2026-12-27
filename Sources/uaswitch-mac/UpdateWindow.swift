@@ -21,7 +21,8 @@ enum UpdateText {
     }
 }
 
-/// Вікно «Що нового»: немодальне, нічого не завантажує — «Відкрити сторінку релізу» показує її в браузері.
+/// Вікно «Що нового»: немодальне, саме нічого не завантажує — «Завантажити DMG» і «Відкрити сторінку релізу» передають
+/// адресу браузеру.
 final class ReleaseWindowController: NSObject, NSWindowDelegate {
     private(set) var window: NSWindow?
     private(set) var release: Release?
@@ -39,13 +40,14 @@ final class ReleaseWindowController: NSObject, NSWindowDelegate {
     func show(_ r: Release) {
         window?.delegate = nil; window?.close()
         release = r
-        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 400), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 400), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         w.title = "UaSwitch \(r.version) — що нового"
         w.isReleasedWhenClosed = false
-        w.contentMinSize = NSSize(width: 640, height: 300)
+        w.contentMinSize = NSSize(width: 720, height: 300)
         w.delegate = self
 
-        let head = NSTextField(wrappingLabelWithString: "Вийшла нова версія \(r.version). У вас — \(current).")
+        let head = NSTextField(wrappingLabelWithString: "Вийшла нова версія \(r.version). У вас — \(current)."
+            + (r.dmg == nil ? "\nDMG цієї версії в релізі не знайдено — перегляньте сторінку релізу." : ""))
         head.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold); head.isSelectable = false
         headline = head
         let scroll = readOnlyText(r.notes.isEmpty ? "Опис змін — на сторінці релізу." : r.notes, label: "Опис змін")
@@ -54,22 +56,29 @@ final class ReleaseWindowController: NSObject, NSWindowDelegate {
         let skipButton = ActionButton.make("Пропустити цю версію") { [weak self] in self?.skip(r); self?.window?.close() }
         let later = ActionButton.make("Нагадати пізніше") { [weak self] in self?.window?.close() }
         later.keyEquivalent = "\u{1b}"
-        let download = ActionButton.make("Відкрити сторінку релізу") { [weak self] in self?.open(r.url); self?.window?.close() }
-        download.keyEquivalent = "\r"
-        buttons = ["skip": skipButton, "later": later, "download": download]
+        let page = ActionButton.make("Відкрити сторінку релізу") { [weak self] in self?.open(r.url); self?.window?.close() }
+        let download = ActionButton.make("Завантажити DMG") { [weak self] in
+            guard let dmg = r.dmg else { return }
+            self?.open(dmg); self?.window?.close()
+        }
+        download.isEnabled = r.dmg != nil
+        // одна акцентна дія: без DMG нею стає сторінка релізу
+        (r.dmg != nil ? download : page).keyEquivalent = "\r"
+        buttons = ["skip": skipButton, "later": later, "page": page, "download": download]
 
         let content = NSView()
-        for v in [head, scroll, skipButton, later, download] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(v) }
+        for v in [head, scroll, skipButton, later, page, download] as [NSView] { v.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(v) }
         NSLayoutConstraint.activate([
             head.topAnchor.constraint(equalTo: content.topAnchor, constant: 20), head.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20), head.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             scroll.topAnchor.constraint(equalTo: head.bottomAnchor, constant: 12), scroll.leadingAnchor.constraint(equalTo: head.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: head.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: download.topAnchor, constant: -16),
             download.trailingAnchor.constraint(equalTo: head.trailingAnchor), download.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -20),
-            later.trailingAnchor.constraint(equalTo: download.leadingAnchor, constant: -12), later.firstBaselineAnchor.constraint(equalTo: download.firstBaselineAnchor),
+            page.trailingAnchor.constraint(equalTo: download.leadingAnchor, constant: -12), page.firstBaselineAnchor.constraint(equalTo: download.firstBaselineAnchor),
+            later.trailingAnchor.constraint(equalTo: page.leadingAnchor, constant: -12), later.firstBaselineAnchor.constraint(equalTo: download.firstBaselineAnchor),
             skipButton.leadingAnchor.constraint(equalTo: head.leadingAnchor), skipButton.firstBaselineAnchor.constraint(equalTo: download.firstBaselineAnchor),
             later.leadingAnchor.constraint(greaterThanOrEqualTo: skipButton.trailingAnchor, constant: 12)])
         w.contentView = content
-        w.setContentSize(NSSize(width: 640, height: 400))
+        w.setContentSize(NSSize(width: 720, height: 400))
         w.center()
         window = w
         NSApp.activate(ignoringOtherApps: true)

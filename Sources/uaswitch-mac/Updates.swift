@@ -22,6 +22,8 @@ struct Release: Equatable {
     let notes: String
     /// Лише сторінка в офіційному репозиторії.
     let url: URL
+    /// Пряме посилання на універсальний DMG цього релізу; `nil` — перевіреного файла в релізі немає.
+    var dmg: URL? = nil
 }
 
 enum UpdateFailure: Equatable {
@@ -44,7 +46,7 @@ struct HTTPReply {
 }
 
 /// Лише перевірка наявності нової версії (еталон — `Updater.cs`): один запит опису останнього релізу. Нічого не
-/// завантажує й не встановлює.
+/// завантажує й не встановлює: DMG за посиланням з `assets` отримує браузер.
 enum UpdateCheck {
     static let releasesPage = Product.repository.appendingPathComponent("releases/latest")
     static let api = URL(string: "https://api.github.com/repos/uaswitch/UaSwitch-mac/releases/latest")!
@@ -87,7 +89,7 @@ enum UpdateCheck {
         if json["draft"] as? Bool == true || json["prerelease"] as? Bool == true { return .noReleases }
         guard let version = AppVersion(tag) else { return .failed(.badResponse) }
         guard version > current else { return .current }
-        return .newer(Release(version: version, notes: plainText(json["body"] as? String ?? ""), url: page(json["html_url"] as? String)))
+        return .newer(Release(version: version, notes: plainText(json["body"] as? String ?? ""), url: page(json["html_url"] as? String), dmg: dmg(json["assets"], tag: tag)))
     }
 
     /// Чужа адреса з відповіді не відкривається: замість неї — сторінка релізів репозиторію.
@@ -95,6 +97,20 @@ enum UpdateCheck {
         guard let text, let url = URL(string: text), url.scheme == "https", url.host == "github.com", url.user == nil, url.port == nil,
               url.path.hasPrefix(Product.repository.path + "/releases/"), !url.pathComponents.contains("..") else { return releasesPage }
         return url
+    }
+
+    /// Пряме посилання на DMG з `assets`: рівно один файл `UaSwitch-<версія>.dmg`, повністю вивантажений (`state` —
+    /// «uploaded», `size` — ціле понад нуль), адреса якого — HTTPS-завантаження саме з цього релізу офіційного
+    /// репозиторію. Будь-яка інша відповідь — `nil`, інші файли замість нього не вибираються.
+    static func dmg(_ assets: Any?, tag: String) -> URL? {
+        guard AppVersion(tag) != nil else { return nil } // тег стає частиною адреси: лише `vX.Y[.Z[.W]]`
+        let name = "UaSwitch-\(tag.hasPrefix("v") || tag.hasPrefix("V") ? String(tag.dropFirst()) : tag).dmg"
+        let named = (assets as? [Any] ?? []).compactMap { $0 as? [String: Any] }.filter { $0["name"] as? String == name }
+        let address = "\(Product.repository.absoluteString)/releases/download/\(tag)/\(name)"
+        // `true` у JSON інакше читався б як 1
+        guard named.count == 1, named[0]["browser_download_url"] as? String == address, named[0]["state"] as? String == "uploaded",
+              let size = named[0]["size"] as? NSNumber, CFGetTypeID(size) != CFBooleanGetTypeID(), let bytes = size as? Int, bytes > 0 else { return nil }
+        return URL(string: address)
     }
 
     /// Markdown опису релізу → звичайний текст для вікна.

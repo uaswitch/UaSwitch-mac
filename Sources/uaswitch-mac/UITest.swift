@@ -10,11 +10,19 @@ func runUITest(_ monitor: Monitor, dataDir: URL, shots: String?) {
 }
 
 private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
+    setlinebuf(stdout) // після аварії видно останню перевірку, а не те, що встигло вийти з буфера
     var total = 0, fail = 0
     func check(_ name: String, _ ok: Bool, _ detail: String = "") { total += 1; if !ok { fail += 1 }; print("\(ok ? "OK  " : "FAIL") \(name) \(detail)") }
     func pump(_ s: Double = 0.3) {
         let end = Date().addingTimeInterval(s)
         while Date() < end { if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.01), inMode: .default, dequeue: true) { NSApp.sendEvent(e) } }
+    }
+    /// Для діагностики передумов: `pump` роздає й справжні події, тож ввід людини під час прогону змінює стан вікон.
+    /// HID-стан враховує лише фізичні пристрої, а не події, створені самим тестом.
+    func humanInput() -> String {
+        let types: [CGEventType] = [.leftMouseDown, .rightMouseDown, .keyDown]
+        let idle = types.map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? 0
+        return String(format: "останній клік чи клавіша людини %.1f с тому, попереду «%@»", idle, NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")
     }
     let clipboard = NSPasteboard.general.changeCount
     let real = NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:])
@@ -80,6 +88,9 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         let w = updateUI.releaseWindow.window, notes = updateUI.releaseWindow.notes!
         let menuItems: [NSMenuItem] = (NSApp.mainMenu?.items ?? []).flatMap { (top: NSMenuItem) -> [NSMenuItem] in top.submenu?.items ?? [] }
         let copy: NSMenuItem? = menuItems.first { (mi: NSMenuItem) -> Bool in mi.keyEquivalent == "c" && mi.keyEquivalentModifierMask == NSEvent.ModifierFlags.command }
+        // ⌘C і ⌘W ідуть у ключове вікно: активація на старті тестового процесу не гарантована, тож чекаємо на неї явно
+        for _ in 0..<30 where !(NSApp.isActive && w?.isKeyWindow == true) { NSApp.activate(ignoringOtherApps: true); w?.makeKeyAndOrderFront(nil); pump(0.1) }
+        check("M9.6 C: передумова — «Що нового» ключове, застосунок активний", NSApp.isActive && w?.isKeyWindow == true, humanInput())
         w?.makeFirstResponder(notes); notes.selectAll(nil); pump(0.1)
         let bound: Bool = copy?.action == #selector(NSText.copy(_:))
         let target = NSApp.target(forAction: #selector(NSText.copy(_:))) as? NSTextView
@@ -273,8 +284,15 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         if !visited.contains(where: { $0 === settings.sidebar.outline }) { missed.append("\(section): не повертається в бічну панель") }
     }
     check("Tab із бічної панелі доходить до полів і таблиць сторінки й повертається", missed.isEmpty, "\(missed)")
-    settings.sidebar.select(.autoReplace); pump(0.2)
-    (settings.pane as! WordsPaneViewController).addButton.performClick(nil); pump(0.8)
+    /// Відкрити розділ і переконатися, що відкрита саме його сторінка.
+    func page<T: PaneViewController>(_ section: SettingsSection) -> T {
+        settings.sidebar.select(section); pump(0.2)
+        if let p = settings.pane as? T, p.section == section { return p }
+        check("передумова — відкрита сторінка «\(section.title)»", false, "відкрита «\(settings.pane?.section.title ?? "жодна")»; \(humanInput())")
+        exit(1)
+    }
+    let tabPage: WordsPaneViewController = page(.autoReplace)
+    tabPage.addButton.performClick(nil); pump(0.8)
     if let sheet = window.attachedSheet, let e = (settings.pane as! WordsPaneViewController).editor {
         let visited = tabbed(e.keyField, sheet)
         check("аркуш редактора: Tab переходить від скорочення до тексту заміни", visited.contains { $0 === e.textView })
@@ -291,7 +309,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     }
 
     // M7.4: програми-винятки та розкладки програм
-    func list(_ section: SettingsSection) -> ListPaneViewController { settings.sidebar.select(section); pump(0.2); return settings.pane as! ListPaneViewController }
+    func list(_ section: SettingsSection) -> ListPaneViewController { page(section) }
     func ids(_ p: ListPaneViewController) -> [String] { p.rows.map { $0.app.id } }
     func select(_ p: ListPaneViewController, _ id: String) { p.table.selectRowIndexes(IndexSet(p.rows.indices.filter { p.rows[$0].app.id == id }), byExtendingSelection: false) }
     func minus(_ p: ListPaneViewController) { p.removeButton.performClick(nil); pump(0.1) }
@@ -441,7 +459,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     controller.resetExcluded(); running = SettingsEnvironment.systemRunningApps()
 
     // M7.5: слова-винятки, примусове виправлення, автозаміна — списки в тимчасовій теці
-    func words(_ section: SettingsSection) -> WordsPaneViewController { settings.sidebar.select(section); pump(0.2); return settings.pane as! WordsPaneViewController }
+    func words(_ section: SettingsSection) -> WordsPaneViewController { page(section) }
     func keys(_ p: WordsPaneViewController) -> [String] { p.rows.map { $0.key } }
     func pick(_ p: WordsPaneViewController, _ names: [String]) { p.table.selectRowIndexes(IndexSet(p.rows.indices.filter { names.contains(p.rows[$0].key) }), byExtendingSelection: false) }
     func file(_ u: URL) -> String { (try? String(contentsOf: u, encoding: .utf8)) ?? "" }
@@ -681,7 +699,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
 
     // M7.6: «Перевірка слова»
     monitor.exceptions.setAll([]); monitor.force.setAll([]); monitor.replacements.setAll([])
-    func checker() -> WordCheckPaneViewController { settings.sidebar.select(.wordCheck); pump(0.2); return settings.pane as! WordCheckPaneViewController }
+    func checker() -> WordCheckPaneViewController { page(.wordCheck) }
     var w = checker()
     let source = layouts.current()?.id, stats = "\(monitor.stats)"
     let files = { (try? FileManager.default.contentsOfDirectory(atPath: dataDir.path))?.sorted().map { $0 + ((try? String(contentsOf: dataDir.appendingPathComponent($0), encoding: .utf8)) ?? "") } ?? [] }
@@ -978,16 +996,27 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         check("M9.6 C: релізів ще немає — без помилки", updateAlerts.last?.text.contains("ще немає") == true && opened.count == openedBefore + 1)
 
         let notes = "## Що нового\n" + (1...30).map { "- Зміна номер \($0): довгий рядок опису, щоб було що прокрутити й перенести" }.joined(separator: "\n")
-        button.performClick(nil); net.reply(fakeRelease("v9.0.0", body: notes)); pump(0.6)
+        let dmgAsset = fakeAsset("UaSwitch-9.0.0.dmg", tag: "v9.0.0")
+        button.performClick(nil); net.reply(fakeRelease("v9.0.0", body: notes, assets: [dmgAsset])); pump(0.6)
         let release = updateUI.releaseWindow
         guard let w = release.window, let content = w.contentView else { check("M9.6 C: вікно «Що нового»", false); exit(1) }
         content.layoutSubtreeIfNeeded()
         check("M9.6 C: вікно «Що нового»: версії, опис без Markdown, лише читання", w.isVisible && w.title == "UaSwitch 9.0.0 — що нового" && release.headline?.stringValue == "Вийшла нова версія 9.0.0. У вас — \(Product.version)."
               && release.notes?.string.hasPrefix("Що нового\n•  Зміна номер 1:") == true && release.notes?.isEditable == false)
-        let views = content.subviews, inside = views.allSatisfy { content.bounds.contains($0.frame) }
-        let apart = views.indices.allSatisfy { i in views.indices.allSatisfy { j in i == j || !views[i].alignmentRect(forFrame: views[i].frame).intersects(views[j].alignmentRect(forFrame: views[j].frame)) } }
-        check("M9.6 C: вікно «Що нового»: розкладка без накладень, Return — «Відкрити сторінку релізу», Esc — «Пізніше»", inside && apart && release.buttons.values.allSatisfy { $0.intrinsicContentSize.width <= $0.frame.width + 0.5 }
-              && release.buttons["download"]?.title == "Відкрити сторінку релізу" && content.frame.width == 640 && release.buttons["download"]?.keyEquivalent == "\r" && release.buttons["later"]?.keyEquivalent == "\u{1b}", "\(views.map(\.frame))")
+        /// Компоненти в межах вікна й без накладень, написи кнопок і заголовок не обрізані.
+        func newsLayout(_ content: NSView) -> Bool {
+            content.layoutSubtreeIfNeeded()
+            let views = content.subviews, inside = views.allSatisfy { content.bounds.contains($0.frame) }
+            let apart = views.indices.allSatisfy { i in views.indices.allSatisfy { j in i == j || !views[i].alignmentRect(forFrame: views[i].frame).intersects(views[j].alignmentRect(forFrame: views[j].frame)) } }
+            let buttons = release.buttons.values.allSatisfy { $0.intrinsicContentSize.width <= $0.frame.width + 0.5 }
+            guard let head = release.headline, let cell = head.cell else { return false }
+            let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: head.frame.width, height: 1000)).height
+            return inside && apart && buttons && needed <= head.frame.height + 0.5
+        }
+        let layout = newsLayout(content), oneLine = release.headline?.frame.height ?? 0
+        check("M9.6 C: вікно «Що нового»: розкладка без накладень, чотири дії, Return — «Завантажити DMG», Esc — «Нагадати пізніше»", layout && release.buttons.count == 4 && release.buttons["download"]?.title == "Завантажити DMG" && release.buttons["download"]?.isEnabled == true
+              && release.buttons["page"]?.title == "Відкрити сторінку релізу" && release.buttons["page"]?.keyEquivalent == "" && content.frame.width == 720
+              && release.buttons["download"]?.keyEquivalent == "\r" && release.buttons["later"]?.keyEquivalent == "\u{1b}", "\(content.subviews.map(\.frame))")
         func available() -> NSMenuItem? { menu.items.first { $0.title == "Доступна версія 9.0.0…" } }
         release.buttons["later"]?.performClick(nil); pump(0.2)
         check("M9.6 C: «Нагадати пізніше» закриває вікно, пункт меню лишається", release.window == nil && !w.isVisible && available() != nil)
@@ -997,7 +1026,29 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         pump(0.3)
         check("M9.6 C: пункт меню знову відкриває одне вікно", release.window?.isVisible == true && NSApp.windows.filter { $0.isVisible && $0.delegate is ReleaseWindowController }.count == 1)
         release.buttons["download"]?.performClick(nil); pump(0.2)
-        check("M9.6 C: кнопка лише відкриває сторінку релізу", opened.last?.absoluteString == "https://github.com/uaswitch/UaSwitch-mac/releases/tag/v9.0.0" && release.window == nil && available() != nil)
+        check("M9.6 C: «Завантажити DMG» передає браузеру пряме посилання", opened.last?.absoluteString == "https://github.com/uaswitch/UaSwitch-mac/releases/download/v9.0.0/UaSwitch-9.0.0.dmg"
+              && release.window == nil && available() != nil)
+        if let mi = available() { perform(mi) }
+        pump(0.3)
+        release.buttons["page"]?.performClick(nil); pump(0.2)
+        check("M9.6 C: «Відкрити сторінку релізу» відкриває сторінку", opened.last?.absoluteString == "https://github.com/uaswitch/UaSwitch-mac/releases/tag/v9.0.0" && release.window == nil && available() != nil)
+        // той самий реліз без DMG: кнопка неактивна, акцент переходить на сторінку релізу
+        button.performClick(nil); net.reply(fakeRelease("v9.0.0", body: notes, assets: [])); pump(0.6)
+        let openedWithout = opened.count
+        release.buttons["download"]?.performClick(nil); pump(0.2)
+        check("M9.6 C: без DMG кнопка неактивна й нічого не відкриває", release.window?.isVisible == true && release.buttons["download"]?.isEnabled == false
+              && release.buttons["download"]?.keyEquivalent == "" && release.buttons["page"]?.keyEquivalent == "\r" && opened.count == openedWithout
+              && release.headline?.stringValue.contains("DMG цієї версії в релізі не знайдено") == true)
+        if let w = release.window, let content = w.contentView {
+            let normal = newsLayout(content), twoLines = release.headline?.frame.height ?? 0
+            check("M9.6 C: без DMG: дворівневий заголовок, компоненти в межах і без накладень", normal && oneLine > 0 && twoLines >= oneLine * 2 - 1
+                  && content.frame.size == NSSize(width: 720, height: 400), "\(oneLine) → \(twoLines) \(content.subviews.map(\.frame))")
+            w.setContentSize(w.contentMinSize); pump(0.3)
+            let small = newsLayout(content), scrollHeight = release.notes?.enclosingScrollView?.frame.height ?? 0
+            check("M9.6 C: без DMG: те саме в найменшому вікні, опис лишається видимим", small && content.frame.size == NSSize(width: 720, height: 300) && scrollHeight >= 100,
+                  "\(content.frame.size) опис \(scrollHeight) \(content.subviews.map(\.frame))")
+        } else { check("M9.6 C: без DMG: вікно для перевірки геометрії", false) }
+        release.window?.close(); pump(0.2)
         if let mi = available() { perform(mi) }
         pump(0.3)
         release.buttons["skip"]?.performClick(nil); pump(0.2)
@@ -1379,7 +1430,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 return p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path)
             }
             updates.check(manual: true)
-            net.reply(fakeRelease("v9.0.0", body: "## Що нового\n- Перевірка оновлень у меню-барі\n- **Автозапуск** разом із macOS\n- Файловий журнал")); pump(1.0)
+            net.reply(fakeRelease("v9.0.0", body: "## Що нового\n- Перевірка оновлень у меню-барі\n- **Автозапуск** разом із macOS\n- Файловий журнал", assets: [fakeAsset("UaSwitch-9.0.0.dmg", tag: "v9.0.0")])); pump(1.0)
             check("знімок whatsnew-\(name)", updateUI.releaseWindow.window.map { capture($0.windowNumber, "whatsnew") } == true)
             updateUI.releaseWindow.window?.close(); updates.skip(updates.available!); controller.skippedVersion = ""
             var alertShot = false

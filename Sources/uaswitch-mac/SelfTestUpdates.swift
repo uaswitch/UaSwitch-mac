@@ -1,9 +1,15 @@
 import Cocoa
 
 /// Відповідь `releases/latest`, складена вручну: у мережу тести не ходять.
-func fakeRelease(_ tag: String, body: String = "", url: String? = nil, draft: Bool = false, prerelease: Bool = false, status: Int = 200) -> HTTPReply {
-    let json: [String: Any] = ["tag_name": tag, "body": body, "html_url": url ?? "https://github.com/uaswitch/UaSwitch-mac/releases/tag/\(tag)", "draft": draft, "prerelease": prerelease]
+func fakeRelease(_ tag: String, body: String = "", url: String? = nil, draft: Bool = false, prerelease: Bool = false, status: Int = 200, assets: [[String: Any]]? = nil) -> HTTPReply {
+    var json: [String: Any] = ["tag_name": tag, "body": body, "html_url": url ?? "https://github.com/uaswitch/UaSwitch-mac/releases/tag/\(tag)", "draft": draft, "prerelease": prerelease]
+    json["assets"] = assets // без значення ключа у відповіді немає
     return HTTPReply(data: try? JSONSerialization.data(withJSONObject: json), status: status)
+}
+
+/// Запис `assets` з тим самим виглядом, що у відповіді GitHub.
+func fakeAsset(_ name: String, tag: String, url: String? = nil) -> [String: Any] {
+    ["name": name, "browser_download_url": url ?? "https://github.com/uaswitch/UaSwitch-mac/releases/download/\(tag)/\(name)", "state": "uploaded", "size": 3_551_011]
 }
 
 /// Підставний транспорт: запити накопичуються, відповідь дає тест.
@@ -55,6 +61,54 @@ func selfTestUpdates(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
                    "https://github.com/uaswitch/UaSwitch-mac/releases/../../../x", "file:///Applications/Calculator.app", "x-apple.systempreferences:", ""]
     ok("відкривається лише сторінка релізу офіційного репозиторію", UpdateCheck.page(good).absoluteString == good && UpdateCheck.page(nil) == UpdateCheck.releasesPage
        && foreign.allSatisfy { UpdateCheck.page($0) == UpdateCheck.releasesPage }, "\(foreign.filter { UpdateCheck.page($0) != UpdateCheck.releasesPage })")
+    // пряме посилання на DMG
+    func dmg(_ assets: [[String: Any]]?, tag: String = "v1.2.0") -> String? {
+        if case .newer(let r) = outcome(fakeRelease(tag, assets: assets)) { return r.dmg?.absoluteString }
+        return "не новіша"
+    }
+    let name = "UaSwitch-1.2.0.dmg", direct = "https://github.com/uaswitch/UaSwitch-mac/releases/download/v1.2.0/UaSwitch-1.2.0.dmg"
+    let file = fakeAsset(name, tag: "v1.2.0")
+    ok("DMG з assets: рівно потрібний файл серед інших", dmg([fakeAsset(name + ".sha256", tag: "v1.2.0"), fakeAsset("UaSwitch-1.1.0.dmg", tag: "v1.2.0"), file]) == direct)
+    ok("DMG: тег без «v»", dmg([fakeAsset(name, tag: "1.2.0")], tag: "1.2.0") == direct.replacingOccurrences(of: "/v1.2.0/", with: "/1.2.0/"))
+    let otherNames = ["UaSwitch.dmg", "UaSwitch-1.2.dmg", "UaSwitch-v1.2.0.dmg", "uaswitch-1.2.0.dmg", "UaSwitch-1.1.0.dmg", "UaSwitch-1.2.0-arm64.dmg", "UaSwitch-1.2.0.zip"]
+    ok("DMG: немає assets чи назва не тієї версії — немає посилання", dmg(nil) == nil && dmg([]) == nil && dmg([["name": name]]) == nil
+       && otherNames.allSatisfy { dmg([fakeAsset($0, tag: "v1.2.0")]) == nil })
+    let wrong = [direct.replacingOccurrences(of: "https", with: "http"), direct.replacingOccurrences(of: "github.com", with: "example.org"),
+                 direct.replacingOccurrences(of: "github.com", with: "github.com.example.org"), direct.replacingOccurrences(of: "github.com", with: "github.com:8443"),
+                 direct.replacingOccurrences(of: "github.com", with: "a@github.com"), direct.replacingOccurrences(of: "uaswitch/", with: "other/"),
+                 direct.replacingOccurrences(of: "/v1.2.0/", with: "/v1.1.0/"), direct.replacingOccurrences(of: "/v1.2.0/", with: "/v1.2.0/../v1.1.0/"),
+                 direct + "?x=1", direct + "#x", "file:///tmp/" + name, ""]
+    let accepted = wrong.filter { dmg([fakeAsset(name, tag: "v1.2.0", url: $0)]) != nil }
+    ok("DMG: лише HTTPS-завантаження з цього релізу офіційного репозиторію", accepted.isEmpty, "\(accepted)")
+    ok("DMG: два файли з тією самою назвою — не вибирається жоден", dmg([file, file]) == nil && dmg([fakeAsset(name, tag: "v1.2.0", url: "https://example.org/x.dmg"), file]) == nil)
+
+    let disguised = [direct.replacingOccurrences(of: "https://github.com", with: "HTTPS://GitHub.com"), direct.replacingOccurrences(of: "uaswitch/", with: "UaSwitch/"),
+                     direct.replacingOccurrences(of: name, with: "%55aSwitch-1.2.0.dmg"), direct.replacingOccurrences(of: "github.com/", with: "github.com@example.org/"),
+                     direct.replacingOccurrences(of: "github.com/", with: "github.com\\@example.org/"), direct + "/", " " + direct, direct + "\n",
+                     "//github.com/uaswitch/UaSwitch-mac/releases/download/v1.2.0/" + name]
+    let passed = disguised.filter { dmg([fakeAsset(name, tag: "v1.2.0", url: $0)]) != nil }
+    ok("DMG: замаскована адреса не приймається", passed.isEmpty, "\(passed)")
+    let junk: [Any] = [1, "x", NSNull(), ["name": 5], file]
+    ok("DMG: зайві записи в assets не заважають, а неправильні типи не дають посилання", UpdateCheck.dmg(junk, tag: "v1.2.0")?.absoluteString == direct
+       && UpdateCheck.dmg("x", tag: "v1.2.0") == nil && UpdateCheck.dmg(file, tag: "v1.2.0") == nil && UpdateCheck.dmg(NSNull(), tag: "v1.2.0") == nil
+       && UpdateCheck.dmg([["name": name, "browser_download_url": 5]], tag: "v1.2.0") == nil)
+    // повністю вивантажений файл: без цих полів чи з іншими значеннями посилання немає
+    func changed(_ key: String, _ value: Any?) -> [String: Any] { var a = file; a[key] = value; return a }
+    let states: [Any?] = [nil, "open", "starter", "new", "Uploaded", "uploaded ", "", 1, true, NSNull()]
+    let badStates = states.filter { dmg([changed("state", $0)]) != nil }
+    ok("DMG: state лише «uploaded»", badStates.isEmpty, "\(badStates)")
+    let sizes: [Any?] = [nil, 0, -1, "5", "", true, false, 1.5, 1e30, NSNull()]
+    let badSizes = sizes.filter { dmg([changed("size", $0)]) != nil }
+    ok("DMG: size лише ціле понад нуль", badSizes.isEmpty && dmg([changed("size", 1)]) == direct && dmg([changed("size", 5_000_000_000)]) == direct, "\(badSizes)")
+    // формат тега перевіряє сама функція: файл і адреса під такий тег складені «правильно»
+    func own(_ tag: String) -> URL? {
+        let file = "UaSwitch-\(tag.hasPrefix("v") || tag.hasPrefix("V") ? String(tag.dropFirst()) : tag).dmg"
+        return UpdateCheck.dmg([fakeAsset(file, tag: tag)], tag: tag)
+    }
+    let tags = ["", "v", "1", "nightly", "v1.2.0-beta", "v1.2.0+5", "v1.2.0/..", "../v1.2.0", "v1.2.0?x=1", "v1.2.0#x", " v1.2.0", "v1.2.0\n", "vv1.2.0"]
+    let badTags = tags.filter { own($0) != nil }
+    ok("DMG: тег не у форматі версії відхиляється", badTags.isEmpty && own("v1.2.0") != nil && own("V1.2") != nil && own("1.2.3.4") != nil, "\(badTags)")
+
     let plain = UpdateCheck.plainText("## Що нового\r\n- **Перше** `x`\r\n  * [друге](https://example.org)\r\n")
     ok("Markdown → текст", plain == "Що нового\n•  Перше x\n•  друге", plain)
 
