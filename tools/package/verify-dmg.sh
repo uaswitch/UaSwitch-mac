@@ -1,11 +1,12 @@
 #!/bin/bash
 # Перевіряє готовий dist/UaSwitch-<версія>.dmg (або заданий шлях; поруч має лежати .sha256): суму, образ, склад,
-# Info.plist, ресурси, ліцензії, архітектури, мінімальну macOS і ad-hoc підпис. Нічого не збирає й не змінює.
+# оформлення вікна (фон і .DS_Store), Info.plist, ресурси, ліцензії, архітектури, мінімальну macOS і ad-hoc підпис. Нічого не збирає й не змінює.
 # Ресурси звіряються з вихідниками репозиторію. Запуск з будь-якої теки: tools/package/verify-dmg.sh [файл.dmg]
 set -euo pipefail
 export LC_ALL=en_US.UTF-8
 START=$PWD
 cd "$(dirname "$0")/../.."
+source tools/package/dmg-common.sh
 
 SRC=Sources/uaswitch-mac
 VERSION=$(sed -nE 's/^ *static let version = "([^"]*)".*/\1/p' "$SRC/Product.swift")
@@ -33,9 +34,12 @@ BIN=$APP/Contents/MacOS/UaSwitch
 RES=$APP/Contents/Resources
 PLIST=$APP/Contents/Info.plist
 
-[ "$(ls -A "$MNT" | sort | tr '\n' ' ')" = "Applications UaSwitch.app " ] || fail "склад образу: $(ls -A "$MNT" | tr '\n' ' ')"
-[ "$(readlink "$MNT/Applications")" = /Applications ] || fail "ярлик Applications"
+dmg_check_contents "$MNT" || fail "склад образу"
 ok "склад образу"
+
+dmg_venv
+dmg_check_layout "$MNT" || fail "оформлення вікна"
+ok "оформлення вікна"
 
 plutil -lint -s "$PLIST" || fail "Info.plist"
 plist() { plutil -extract "$1" raw "$PLIST"; }

@@ -36,7 +36,7 @@ swift build -c release
 .build/release/uaswitch-mac            # запуск у рядку меню
 ```
 
-Застосунок `dist/UaSwitch.app` (universal, ad-hoc підпис, для локальної перевірки; потрібен Xcode): `tools/package/build-app.sh`. DMG із нього й SHA-256: `tools/package/build-dmg.sh`; інструкція встановлення — [docs/install.md](docs/install.md). Опублікованих збірок поки немає.
+Застосунок `dist/UaSwitch.app` (universal, ad-hoc підпис, для локальної перевірки; потрібен Xcode): `tools/package/build-app.sh`. DMG із нього (оформлене вікно; інструменти пакування ставляться в `.build/`, у застосунок не входять) й SHA-256: `tools/package/build-dmg.sh`; інструкція встановлення — [docs/install.md](docs/install.md). Опублікованих збірок поки немає.
 
 Додаткові режими: `--status` (які дозволи видано), `--selftest` (внутрішні перевірки без дозволів), `--e2e` (наскрізний тест у власному вікні, потребує дозволів і активного вікна), `--uitest` (вікно налаштувань в ізольованому домені).
 
