@@ -1929,6 +1929,7 @@ func runSelfTest() -> Bool {
     selfTestLog(tmp: tmp.appendingPathComponent("log", isDirectory: true), check: check) // M9.6 E1
     selfTestAutostart(tmp: tmp.appendingPathComponent("autostart", isDirectory: true), check: check) // M9.6 D
     selfTestUpdates(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("updates", isDirectory: true), check: check) // M9.6 C
+    selfTestHelp(tmp: tmp, check: check) // M9.6 E2
     selfTestStats(detector: detector, layouts: layouts, tmp: tmp.appendingPathComponent("stats", isDirectory: true), check: check) // M8.4
     print("\(total - fail)/\(total) пройдено")
     return fail == 0

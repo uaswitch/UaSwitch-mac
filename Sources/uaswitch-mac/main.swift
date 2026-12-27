@@ -183,7 +183,7 @@ func runMenuBar(_ controller: SettingsController) {
     t.explainPermission = { p in
         guard let open = Startup.explain(p) else { return }
         if open { NSWorkspace.shared.open(p.settingsURL) }
-        else if !NSApp.windows.contains(where: { $0.isVisible && $0.delegate is SettingsWindowController }) { NSApp.hide(nil) } // налаштування не ховаємо
+        else if !ownWindowVisible() { NSApp.hide(nil) } // налаштування й довідку не ховаємо
     }
     watch.onChange = { missing in
         journalPermissions()

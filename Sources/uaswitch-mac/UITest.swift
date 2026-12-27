@@ -45,6 +45,8 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     updateUI.alert = { updateAlerts.append(($0, $1, $2)); return updateAnswer }
     updateUI.open = { opened.append($0) }
     env.updates = updates
+    var logShown = 0, logProblem: String?
+    env.showLog = { logShown += 1; return logProblem } // справжній журнал і програма перегляду не чіпаються
     var running = ["com.apple.TextEdit", "com.apple.calculator", "com.apple.finder", "com.apple.textedit"]
     var picked: [URL]? // nil — справжній NSOpenPanel
     var screens: [NSRect]? // nil — справжні екрани
@@ -1003,6 +1005,86 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         controller.skippedVersion = ""
     }
 
+    // M9.6 E2: довідка, повідомлення про проблему, журнал
+    do {
+        func entry(_ title: String) -> NSMenuItem? { menu.items.first { $0.title == title } }
+        func helpWindows() -> [NSWindow] { NSApp.windows.filter { $0.isVisible && $0.delegate is HelpWindowController } }
+        let before = opened.count
+        if let mi = entry("Повідомити про проблему…") { perform(mi) }
+        pump(0.2)
+        check("M9.6 E2: «Повідомити про проблему…» лише відкриває новий Issue", opened.count == before + 1 && opened.last == Help.issueURL && helpWindows().isEmpty)
+        if let mi = entry("Довідка") { perform(mi) }
+        pump(0.6)
+        guard let w = helpWindows().first, let help = w.delegate as? HelpWindowController, let content = w.contentView else { check("M9.6 E2: вікно довідки", false); exit(1) }
+        content.layoutSubtreeIfNeeded()
+        check("M9.6 E2: вікно довідки: текст лише для читання, нічого не відкрито", w.isKeyWindow && w.title == "Довідка UaSwitch" && help.notes?.string == Help.text && help.notes?.isEditable == false && opened.count == before + 1)
+        let views = content.subviews, inside = views.allSatisfy { content.bounds.contains($0.frame) }
+        let apart = views.indices.allSatisfy { i in views.indices.allSatisfy { j in i == j || !views[i].alignmentRect(forFrame: views[i].frame).intersects(views[j].alignmentRect(forFrame: views[j].frame)) } }
+        let fitted = help.buttons.values.allSatisfy { $0.intrinsicContentSize.width <= $0.frame.width + 0.5 }
+        check("M9.6 E2: вікно довідки: розкладка без накладень, Esc — «Закрити»", inside && apart && fitted && help.buttons["close"]?.keyEquivalent == "\u{1b}", "\(views.map(\.frame))")
+        let size = content.frame.size
+        w.setContentSize(w.contentMinSize); content.layoutSubtreeIfNeeded()
+        func edge(_ id: String) -> NSRect { let b = help.buttons[id]!; return b.alignmentRect(forFrame: b.frame) }
+        check("M9.6 E2: між «Конфіденційність» і «Закрити» не менше 12 pt і за найменшого вікна", edge("close").minX - edge("privacy").maxX >= 12, "\(edge("close").minX - edge("privacy").maxX)")
+        w.setContentSize(size)
+        if let mi = entry("Довідка") { perform(mi) }
+        pump(0.3)
+        check("M9.6 E2: повторний виклик — те саме єдине вікно", helpWindows() == [w])
+        help.buttons["guide"]?.performClick(nil); help.buttons["privacy"]?.performClick(nil); pump(0.2)
+        check("M9.6 E2: кнопки ведуть на інструкцію та конфіденційність", opened.suffix(2) == [Help.guide, Help.privacy])
+        let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                                 context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)!
+        let handled = NSApp.mainMenu?.performKeyEquivalent(with: e) ?? false; pump(0.4)
+        check("M9.6 E2: ⌘W закриває довідку, налаштування лишаються", handled && helpWindows().isEmpty && settings.window?.isVisible == true)
+        // фокус і закриття: застосунок ховається лише після останнього вікна
+        func shown() -> String { NSApp.windows.filter { $0.isVisible && $0.canHide && $0.styleMask.contains(.titled) }.map { "«\($0.title)»" }.joined(separator: " ") + " hidden=\(NSApp.isHidden) active=\(NSApp.isActive)" }
+        func front(_ target: NSWindow?) {
+            for _ in 0..<30 where !(NSApp.isActive && target?.isKeyWindow == true) { NSApp.activate(ignoringOtherApps: true); target?.makeKeyAndOrderFront(nil); pump(0.1) }
+            check("M9.6 E2: передумова — вікно ключове, застосунок активний", NSApp.isActive && target?.isKeyWindow == true && !NSApp.isHidden, shown())
+        }
+        func focusReturned() -> Bool { NSApp.isHidden && !NSApp.isActive }
+        func openSettings() { if let mi = entry("Налаштування…") { perform(mi) }; pump(0.6) }
+        func openHelp() -> NSWindow? { if let mi = entry("Довідка") { perform(mi) }; pump(0.5); return helpWindows().first }
+        func openNews() -> NSWindow? { updateUI.releaseWindow.show(Release(version: AppVersion("9.0.0")!, notes: "перевірка", url: UpdateCheck.releasesPage)); pump(0.6); return updateUI.releaseWindow.window }
+
+        front(window); window.performClose(nil); pump(0.6)
+        check("M9.6 E2: налаштування — останнє вікно: фокус повернуто", !window.isVisible && focusReturned(), shown())
+        var helpWindow = openHelp()
+        front(helpWindow); helpWindow?.performClose(nil); pump(0.6)
+        check("M9.6 E2: довідка — останнє вікно: фокус повернуто", helpWindows().isEmpty && focusReturned(), shown())
+
+        openSettings(); helpWindow = openHelp(); var news = openNews()
+        front(window); window.performClose(nil); pump(0.6)
+        check("M9.6 E2: закриття налаштувань не ховає довідку й «Що нового»", !window.isVisible && helpWindow?.isVisible == true && news?.isVisible == true && !NSApp.isHidden, shown())
+        front(helpWindow); helpWindow?.performClose(nil); pump(0.6)
+        check("M9.6 E2: закриття довідки не ховає «Що нового»", news?.isVisible == true && !NSApp.isHidden, shown())
+        front(news); news?.performClose(nil); pump(0.6)
+        check("M9.6 E2: «Що нового» — останнє вікно: фокус повернуто", updateUI.releaseWindow.window == nil && focusReturned(), shown())
+
+        openSettings(); news = openNews()
+        front(window); window.performClose(nil); pump(0.6)
+        check("M9.6 E2: закриття налаштувань не ховає «Що нового»", !window.isVisible && news?.isVisible == true && !NSApp.isHidden, shown())
+        news?.performClose(nil); pump(0.6)
+        // будь-яке інше вікно з заголовком (повідомлення, панель) так само лишається
+        openSettings()
+        let extra = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 240, height: 120), styleMask: [.titled], backing: .buffered, defer: false)
+        extra.isReleasedWhenClosed = false; extra.orderFront(nil)
+        front(window); window.performClose(nil); pump(0.6)
+        check("M9.6 E2: закриття налаштувань не ховає інші вікна UaSwitch", !window.isVisible && extra.isVisible && !NSApp.isHidden, shown())
+        extra.orderOut(nil)
+        openSettings()
+        settings.sidebar.select(.general); pump(0.3)
+        let logButton = settings.pane?.buttons["openLog"]
+        logButton?.performClick(nil); pump(0.2)
+        check("M9.6 E2: «Загальні → Діагностика → Відкрити журнал»", window.isVisible && logButton?.title == "Відкрити журнал" && logShown == 1 && settings.pane?.logNotice?.isHidden == true && layoutProblems().isEmpty, "\(layoutProblems())")
+        logProblem = "Журналу ще немає, як і теки даних ~/Library/Application Support/UaSwitch."
+        logButton?.performClick(nil); pump(0.3)
+        let notice = settings.pane?.logNotice
+        check("M9.6 E2: журнал не відкрився — повідомлення під кнопкою, розкладка ціла", notice?.isHidden == false && notice?.stringValue == logProblem && layoutProblems().isEmpty, "\(layoutProblems())")
+        logProblem = nil; logButton?.performClick(nil); pump(0.2)
+        check("M9.6 E2: після успіху повідомлення зникає", notice?.isHidden == true)
+    }
+
     // запис гарячих клавіш (події лише всередині процесу)
     settings.sidebar.select(.hotkeys); pump(0.2)
     func press(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) {
@@ -1308,6 +1390,11 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
             _ = Startup.alert(failed.title, failed.text, failed.buttons)
             Startup.onAlertShown = { _ in }
             check("знімок update-failed-\(name)", alertShot)
+            // M9.6 E2: вікно довідки
+            t.showHelp(); pump(1.0)
+            let helpWindow = NSApp.windows.first { $0.isVisible && $0.delegate is HelpWindowController }
+            check("знімок help-\(name)", helpWindow.map { capture($0.windowNumber, "help") } == true)
+            helpWindow?.close(); pump(0.3)
             settings.sidebar.select(.stats); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline); pump(1.2)
             let statsShot = dir.appendingPathComponent("stats-\(name).png").path
             let statsProcess = Process(); statsProcess.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); statsProcess.arguments = ["-x", "-o", "-l\(window.windowNumber)", statsShot]

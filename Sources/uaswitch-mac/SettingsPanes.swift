@@ -21,6 +21,8 @@ struct SettingsEnvironment {
     var chooseExportFile: (NSWindow, String, @escaping (URL?) -> Void) -> Void = SettingsEnvironment.systemChooseExportFile
     /// «Показати файл» у Finder.
     var revealFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    /// `nil` — журнал відкрито; інакше повідомлення під кнопкою.
+    var showLog: () -> String? = { Help.openLog(in: WordList.defaultDir) }
     /// Розкладки для «Перевірки слова»: англійська, українська, увімкнені RU/BE.
     var wordCheckSources: (Layouts) -> [Layouts.Source] = { [$0.en, $0.ua].compactMap { $0 } + $0.otherCyrillic }
 
@@ -157,6 +159,7 @@ class PaneViewController: NSViewController {
     private var keyError: (tool: TextTool, text: String)?
     private(set) var autostartSwitch: NSSwitch?
     private(set) var autostartNotice: NoticeView?
+    private(set) var logNotice: NoticeView?
     /// Останнє перемикання не вдалося; тримається, доки не вдасться чи вікно не закриють.
     private var autostartError: (text: String, state: AutostartState)?
 
@@ -187,7 +190,7 @@ class PaneViewController: NSViewController {
 
     func sync() { syncers.forEach { $0() } }
     /// Вікно закривається: тимчасово введене прибрати.
-    func windowClosed() { autostartError = nil }
+    func windowClosed() { autostartError = nil; logNotice?.show("") }
 
     func build() {
         switch section {
@@ -224,6 +227,10 @@ class PaneViewController: NSViewController {
         keyboard.setAccessibilityLabel("Відкрити налаштування клавіатури")
         buttons["keyboard"] = keyboard
         group("Клавіатура", [row("Перемикання розкладки через Caps Lock", "Вмикається в macOS: Клавіатура → Джерела введення → Редагувати…", [keyboard])])
+        let problem = NoticeView(small: true)
+        let log = ActionButton.make("Відкрити журнал") { [env, weak problem] in problem?.show(env.showLog() ?? "", .warning) }
+        buttons["openLog"] = log; logNotice = problem
+        group("Діагностика", [row("Журнал роботи", "Лише технічні події, без набраного тексту. Нікуди не надсилається.", [log], extra: problem)])
     }
 
     private func buildCorrection() {

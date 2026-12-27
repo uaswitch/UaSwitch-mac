@@ -24,13 +24,7 @@ enum LogEvent {
 
     /// `packaged` — запуск із `.app`; інакше (бінарник зі збірки) це видно в рядку старту.
     static func launchText(packaged: Bool) -> String {
-        let os = ProcessInfo.processInfo.operatingSystemVersion
-        #if arch(arm64)
-        let arch = "arm64"
-        #else
-        let arch = "x86_64"
-        #endif
-        return "--- Старт UaSwitch \(Product.version)\(packaged ? "" : " (без пакета)"), macOS \(os.majorVersion).\(os.minorVersion).\(os.patchVersion), \(arch) ---"
+        "--- Старт UaSwitch \(Product.version)\(packaged ? "" : " (без пакета)"), macOS \(Product.macOSVersion), \(Product.architecture) ---"
     }
 
     var text: String {

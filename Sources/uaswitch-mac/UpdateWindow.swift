@@ -48,15 +48,8 @@ final class ReleaseWindowController: NSObject, NSWindowDelegate {
         let head = NSTextField(wrappingLabelWithString: "Вийшла нова версія \(r.version). У вас — \(current).")
         head.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold); head.isSelectable = false
         headline = head
-        let scroll = NSTextView.scrollableTextView()
-        scroll.borderType = .bezelBorder
-        let text = scroll.documentView as! NSTextView
-        text.isEditable = false; text.isRichText = false
-        text.font = .systemFont(ofSize: NSFont.systemFontSize); text.textColor = .labelColor
-        text.textContainerInset = NSSize(width: 6, height: 6)
-        text.string = r.notes.isEmpty ? "Опис змін — на сторінці релізу." : r.notes
-        text.setAccessibilityLabel("Опис змін")
-        notes = text
+        let scroll = readOnlyText(r.notes.isEmpty ? "Опис змін — на сторінці релізу." : r.notes, label: "Опис змін")
+        notes = scroll.documentView as? NSTextView
 
         let skipButton = ActionButton.make("Пропустити цю версію") { [weak self] in self?.skip(r); self?.window?.close() }
         let later = ActionButton.make("Нагадати пізніше") { [weak self] in self?.window?.close() }
@@ -119,6 +112,6 @@ final class UpdateUI {
 
     /// Без власних вікон UaSwitch не має лишатися активною, інакше не виправляла б набране.
     private static func giveFocusBack() {
-        later { if !NSApp.windows.contains(where: { $0.isVisible && ($0.delegate is SettingsWindowController || $0.delegate is ReleaseWindowController) }) { NSApp.hide(nil) } }
+        later { if !ownWindowVisible() { NSApp.hide(nil) } }
     }
 }

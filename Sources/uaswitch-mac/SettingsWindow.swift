@@ -288,7 +288,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate, NSToolbarDeleg
         saveFrame()
         NSApp.setActivationPolicy(.accessory)
         // Повертаємо фокус попередній програмі: інакше UaSwitch лишився б «активним» без вікна й не виправляв би набране (`ownUIActive`).
-        NSApp.hide(nil)
+        later { if !ownWindowVisible() { NSApp.hide(nil) } } // `later`: тут це вікно ще видиме; інші відкриті не ховаємо
     }
 
     /// Власних пунктів немає (лише системний роздільник, його AppKit створює сам), але без цього методу AppKit вважає делегата непридатним.
@@ -303,6 +303,9 @@ func attachSettingsWindow(_ t: Target, env: SettingsEnvironment = SettingsEnviro
     let w = SettingsWindowController(controller: t.controller, env: env)
     t.openSettings = { w.show() }
     t.openAbout = { w.showAbout() }
+    let help = HelpWindowController(open: env.open)
+    t.openHelp = { help.show() }
+    t.openIssue = { env.open(Help.issueURL) }
     t.monitor.ownUIActive = { NSApp.isActive }
     w.installMainMenu()
     return w

@@ -24,6 +24,11 @@ final class Target: NSObject, NSMenuDelegate {
     @objc func showSettings() { openSettings?() }
     var openAbout: (() -> Void)?
     @objc func showAbout() { openAbout?() }
+    // M9.6 E2 (задає `attachSettingsWindow`)
+    var openHelp: (() -> Void)?
+    var openIssue: (() -> Void)?
+    @objc func showHelp() { openHelp?() }
+    @objc func reportProblem() { openIssue?() }
     // Текстові інструменти (виділений текст): пункти меню й перемикачі гарячих клавіш
     var tools: SelectionTools?
     var toolItems: [(TextTool, NSMenuItem)] = []
@@ -102,7 +107,9 @@ func buildMenu(_ t: Target) -> NSMenu {
     menu.addItem(.separator())
     let prefs = NSMenuItem(title: "Налаштування…", action: #selector(Target.showSettings), keyEquivalent: ","); prefs.target = t; menu.addItem(prefs)
     let about = NSMenuItem(title: "Про UaSwitch", action: #selector(Target.showAbout), keyEquivalent: ""); about.target = t; menu.addItem(about)
+    let help = NSMenuItem(title: "Довідка", action: #selector(Target.showHelp), keyEquivalent: ""); help.target = t; menu.addItem(help)
     let updates = NSMenuItem(title: "Перевірити оновлення…", action: #selector(Target.checkUpdates), keyEquivalent: ""); updates.target = t; menu.addItem(updates)
+    let report = NSMenuItem(title: "Повідомити про проблему…", action: #selector(Target.reportProblem), keyEquivalent: ""); report.target = t; menu.addItem(report)
     let q = NSMenuItem(title: "Вийти", action: #selector(Target.quit), keyEquivalent: "q"); q.target = t; menu.addItem(q)
     return menu
 }

@@ -113,7 +113,7 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     let menu = buildMenu(t)
     func synced() -> Bool { t.flagItems.allSatisfy { $0.0.state == (m[keyPath: $0.1] ? .on : .off) } }
     let titles = menu.items.map { $0.isSeparatorItem ? "—" : $0.title.components(separatedBy: "  (").first! }
-    ok("M8.4: коротке меню — склад і порядок", titles == ["Автоматичне виправлення", "Пауза", "—", "Виправити виділений текст", "Текстові інструменти", "—", "Не виправляти в цій програмі", "—", "Налаштування…", "Про UaSwitch", "Перевірити оновлення…", "Вийти"], "\(titles)")
+    ok("M8.4: коротке меню — склад і порядок", titles == ["Автоматичне виправлення", "Пауза", "—", "Виправити виділений текст", "Текстові інструменти", "—", "Не виправляти в цій програмі", "—", "Налаштування…", "Про UaSwitch", "Довідка", "Перевірити оновлення…", "Повідомити про проблему…", "Вийти"], "\(titles)")
     let sub = menu.items.first { $0.title == "Текстові інструменти" }?.submenu?.items ?? []
     ok("M8.4: у підменю лише три інструменти, без налаштувань", sub.map { $0.title.components(separatedBy: "  (").first! } == TextTool.selectionTools.map { $0.title })
     ok("M8.4: перемикачі меню — лише автоматичне виправлення й пауза", t.flagItems.map { $0.1 } == [\Monitor.autoMode, \Monitor.paused])

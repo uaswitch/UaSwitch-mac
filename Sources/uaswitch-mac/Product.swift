@@ -13,6 +13,17 @@ enum Product {
     static let dictionaries = "Словники: CC BY-SA 4.0 (wordfreq), MPL 1.1 (spell-uk)"
     static let repository = URL(string: "https://github.com/uaswitch/UaSwitch-mac")!
 
+    /// Для рядка старту в журналі й тіла Issue.
+    static var macOSVersion: String {
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        return "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)"
+    }
+    #if arch(arm64)
+    static let architecture = "arm64"
+    #else
+    static let architecture = "x86_64"
+    #endif
+
     /// Значок з Windows-версії (`app.ico`, 256×256). Шукається там само, де й словники (`Resources`).
     static let icon: NSImage? = Resources.file("Icon/app.png").flatMap { NSImage(contentsOf: $0) }
 }
