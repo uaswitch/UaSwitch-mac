@@ -106,7 +106,7 @@ extension Monitor {
 
     /// Умова раннього виправлення (під час введення) для вже набраного початку слова.
     func earlyWants(_ ct: String, _ at: String, curIsUa: Bool) -> Bool {
-        !exceptions.blocks(ct)
+        !exceptions.holdsEarly(ct)
             && !(autoReplace && replacements.isTypingAbbreviation(cur: ct, alt: at)) // набирається скорочення автозаміни — розкладку не міняємо
             && det.shouldSwitchEarly(ct, at, curIsUa: curIsUa)
     }

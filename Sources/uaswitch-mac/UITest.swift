@@ -1056,6 +1056,69 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         controller.skippedVersion = ""
     }
 
+    // M9.6 G: сповіщення про нове слово-виняток. Клік — подіями всередині процесу.
+    do {
+        let notice = ExceptionNotice(exceptions: monitor.exceptions)
+        let area = NSScreen.screens[0].visibleFrame
+        notice.screen = { area }
+        let panel = notice.panel
+        func click() {
+            guard let view = panel.contentView else { return }
+            let point = NSPoint(x: view.bounds.midX, y: view.bounds.midY)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let e = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
+                                              context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { panel.sendEvent(e) }
+            }
+            pump(0.2)
+        }
+        func layoutFits() -> Bool {
+            guard let view = panel.contentView else { return false }
+            view.layoutSubtreeIfNeeded()
+            let labels = [panel.title_, panel.body]
+            let whole = labels.allSatisfy { l in view.bounds.contains(l.frame) && (l.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: l.frame.width, height: 1000)).height ?? 1000) <= l.frame.height + 0.5 }
+            return whole && !panel.title_.frame.intersects(panel.body.frame) && panel.frame.width == NoticePanel.width && area.contains(panel.frame)
+        }
+        monitor.exceptions.setAll(["ghbdsn"])
+        let frontBefore = NSWorkspace.shared.frontmostApplication?.processIdentifier, activeBefore = NSApp.isActive, keyBefore = NSApp.keyWindow
+        notice.added("ghbdsn"); pump(0.5)
+        check("M9.6 G: сповіщення видиме, не забирає фокус і не тримає застосунок", panel.isVisible && !panel.isKeyWindow && !panel.canBecomeKey && !panel.canHide
+              && panel.styleMask.contains(.nonactivatingPanel) && NSApp.keyWindow === keyBefore && NSApp.isActive == activeBefore && NSWorkspace.shared.frontmostApplication?.processIdentifier == frontBefore)
+        check("M9.6 G: текст сповіщення", panel.title_.stringValue == "«ghbdsn» більше не виправлятиметься" && panel.body.stringValue.contains("Натисніть тут"), panel.title_.stringValue)
+        check("M9.6 G: розкладка сповіщення: праворуч угорі, без накладень і обрізання", layoutFits() && abs(area.maxX - panel.frame.maxX - 12) < 1 && abs(area.maxY - panel.frame.maxY - 12) < 1, "\(panel.frame) \(area)")
+        check("M9.6 G: сповіщення доступне як кнопка", panel.contentView?.isAccessibilityElement() == true && panel.contentView?.accessibilityRole() == .button
+              && panel.contentView?.accessibilityLabel()?.hasPrefix("«ghbdsn»") == true)
+        notice.resultTime = 0.6
+        click()
+        check("M9.6 G: клік прибирає слово з винятків і підтверджує це", monitor.exceptions.all.isEmpty && panel.isVisible && panel.title_.stringValue == "«ghbdsn» знову виправлятиметься" && layoutFits(), panel.title_.stringValue)
+        monitor.exceptions.add("ghbdsn"); click()
+        check("M9.6 G: другий клік нічого не робить", monitor.exceptions.all == ["ghbdsn"] && panel.onClick == nil)
+        pump(1.0)
+        check("M9.6 G: підтвердження зникає саме", !panel.isVisible)
+        notice.time = 0.6; notice.added("ghbdsn"); pump(1.2)
+        check("M9.6 G: без кліку сповіщення зникає, слово лишається у винятках", !panel.isVisible && monitor.exceptions.all == ["ghbdsn"])
+        notice.time = ExceptionNotice.time
+        let long = String(repeating: "дуже", count: 16)
+        monitor.exceptions.setAll([long]); notice.added(long); pump(0.3)
+        check("M9.6 G: найдовше слово переноситься й не обрізається", panel.isVisible && layoutFits(), "\(panel.frame)")
+        try? Data([0xF1, 0xEB, 0x0A]).write(to: monitor.exceptions.url)
+        click()
+        check("M9.6 G: файл винятків не записується — про це сказано", panel.title_.stringValue.hasPrefix("Не вдалося прибрати") && layoutFits()
+              && (try? Data(contentsOf: monitor.exceptions.url)) == Data([0xF1, 0xEB, 0x0A]), panel.title_.stringValue)
+        notice.hide()
+        try? FileManager.default.removeItem(at: monitor.exceptions.url)
+        // завершення: `hide` (ним користується й вихід із програми) прибирає панель і дію; звільнений об’єкт не лишає панелі
+        var short: ExceptionNotice? = ExceptionNotice(exceptions: monitor.exceptions)
+        short!.screen = { area }; short!.added("ghbdsn"); pump(0.3)
+        let left = short!.panel
+        short!.hide(); pump(0.2)
+        check("M9.6 G: hide прибирає панель і дію кліку", !left.isVisible && left.onClick == nil)
+        short!.added("ghbdsn"); pump(0.3)
+        let shown = left.isVisible
+        weak var released = short
+        short = nil; pump(0.3)
+        check("M9.6 G: звільнене сповіщення не лишає панелі на екрані", shown && released == nil && !left.isVisible && left.onClick == nil)
+    }
+
     // M9.6 E2: довідка, повідомлення про проблему, журнал
     do {
         func entry(_ title: String) -> NSMenuItem? { menu.items.first { $0.title == title } }
@@ -1214,7 +1277,9 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     monitor.iconStyle = "mono"; look.sync(); mono.performClick(nil); pump()
     check("«mono» з Windows позначений як однотонний і не замінюється", mono.state == .on && monitor.iconStyle == "mono")
     controller.setIconStyle("text")
-    NSStatusBar.system.removeStatusItem(status)
+    let statusWindow = status.button?.window
+    NSStatusBar.system.removeStatusItem(status); pump(0.5)
+    check("M8.1: значок прибрано з меню-бару", statusWindow?.isVisible != true)
 
     // M8.3: мітка біля курсора — керування на тій самій сторінці
     let modes = look.popups[IndicatorMode.key]!
@@ -1429,6 +1494,10 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 try? p.run(); p.waitUntilExit()
                 return p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path)
             }
+            let noticeShot = ExceptionNotice(exceptions: monitor.exceptions)
+            noticeShot.added("ghbdsn"); pump(0.8)
+            check("знімок exception-notice-\(name)", capture(noticeShot.panel.windowNumber, "exception-notice"))
+            noticeShot.hide()
             updates.check(manual: true)
             net.reply(fakeRelease("v9.0.0", body: "## Що нового\n- Перевірка оновлень у меню-барі\n- **Автозапуск** разом із macOS\n- Файловий журнал", assets: [fakeAsset("UaSwitch-9.0.0.dmg", tag: "v9.0.0")])); pump(1.0)
             check("знімок whatsnew-\(name)", updateUI.releaseWindow.window.map { capture($0.windowNumber, "whatsnew") } == true)

@@ -102,8 +102,17 @@ final class WordList {
     /// Запис, який блокує слово (точний — першим).
     func blockingEntry(_ w: String) -> String? {
         reloadIfChanged()
-        let n = Self.norm(w)
-        return set.contains(n) ? n : set.filter { $0.count >= 4 && n.hasPrefix($0) }.min()
+        return entry(blocking: Self.norm(w))
+    }
+    private func entry(blocking n: String) -> String? { set.contains(n) ? n : set.filter { $0.count >= 4 && n.hasPrefix($0) }.min() }
+
+    /// Чи чекати ранньому виправленню: набране заблоковане (`blocks`) або це початок якогось запису, тобто людина, можливо,
+    /// саме його й набирає (друге — свідомо не так, як у Windows). Для другого кінцеві знаки не відрізаються, як у `norm`:
+    /// посеред слова «;» чи «.» — це ще й клавіші літер.
+    func holdsEarly(_ typed: String) -> Bool {
+        reloadIfChanged()
+        let p = typed.lowercased()
+        return entry(blocking: Self.norm(typed)) != nil || (!p.isEmpty && set.contains { $0.hasPrefix(p) })
     }
 
     var all: [String] { reloadIfChanged(); return set.sorted() }

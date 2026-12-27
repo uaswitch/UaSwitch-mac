@@ -285,6 +285,8 @@ final class SystemSelectionIO: SelectionIO {
     var trace: ((String) -> Void)?
     private var backup: PasteboardBackup?
     private var countAfterCopy: Int?
+    /// `changeCount` у мить резервної копії: поки він той самий, повертати нічого.
+    private var backupCount = 0
     static let transientType = NSPasteboard.PasteboardType("org.nspasteboard.TransientType") // менеджери буфера не зберігають такий вміст
 
     init(pasteboard: NSPasteboard = .general) { self.pasteboard = pasteboard }
@@ -327,6 +329,7 @@ final class SystemSelectionIO: SelectionIO {
             guard ok, allowed else { done(.unavailable); return }
             backup = PasteboardBackup(pasteboard)
             let before = pasteboard.changeCount
+            backupCount = before
             chord(8, .maskCommand) // ⌘C
             var waited = 0.0
             func poll() {
@@ -373,7 +376,7 @@ final class SystemSelectionIO: SelectionIO {
     private func writeViaPasteboard(_ text: String, _ done: @escaping (Bool) -> Void) {
         Self.waitModifiersReleased(1.0) { [self] ok in
             guard ok, allowed else { abort(); done(false); return }
-            if backup == nil { backup = PasteboardBackup(pasteboard) }
+            if backup == nil { backup = PasteboardBackup(pasteboard); backupCount = pasteboard.changeCount }
             let it = NSPasteboardItem()
             it.setString(text, forType: .string); it.setData(Data(), forType: Self.transientType)
             pasteboard.clearContents(); pasteboard.writeObjects([it])
@@ -388,7 +391,8 @@ final class SystemSelectionIO: SelectionIO {
     }
 
     func abort() {
-        if let b = backup, countAfterCopy == nil || pasteboard.changeCount == countAfterCopy { b.restore(to: pasteboard) }
+        // порожній ⌘C буфера не змінив — не переписуємо; нову копію людини після нашої не затираємо
+        if let b = backup, pasteboard.changeCount != backupCount, countAfterCopy == nil || pasteboard.changeCount == countAfterCopy { b.restore(to: pasteboard) }
         backup = nil; countAfterCopy = nil
     }
 

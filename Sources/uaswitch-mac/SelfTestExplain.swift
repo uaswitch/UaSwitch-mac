@@ -65,7 +65,7 @@ func selfTestExplain(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
         c("rjvg.nth без раннього виправлення: схоже на файл", "rjvg.nth", en, "rjvg.nth") { $0.earlySwitch = false },
         c("мясо з англійської", "vzcj", en, "м'ясо"),
         c("виняток", "ghbdsn", en, "ghbdsn") { $0.exceptions.setAll(["ghbdsn"]); $0.earlySwitch = false },
-        c("виняток-ціле слово не зупиняє раннє виправлення (як у Windows)", "ghbdsn", en, "привіт", except("ghbdsn")),
+        c("виняток-ціле слово зупиняє й раннє виправлення (не як у Windows)", "ghbdsn", en, "ghbdsn", except("ghbdsn")),
         c("виняток-префікс", "ghbdsn", en, "ghbdsn", except("ghbd")),
         c("виняток для гудзика: ґ все одно", "гудзик", ua, nil, except("гудзик")),
         c("примусове: пеф → gta", "пеф", ua, "gta", force("gta")),
@@ -100,7 +100,7 @@ func selfTestExplain(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
 
     // пояснення називає спрацьоване правило
     func why(_ text: String, _ source: Layouts.Source, _ setup: (Monitor) -> Void = { _ in }) -> Explanation { fresh(setup).explain(text, source: source) }
-    ok("пояснення: виняток, який раннє виправлення обходить", why("ghbdsn", en, except("ghbdsn")).reason.contains("Увага") && !why("ghbdsn", en, except("ghbd")).reason.contains("Увага"))
+    ok("пояснення: виняток названо й за ввімкненого раннього виправлення", ["ghbdsn", "ghbd"].allSatisfy { why("ghbdsn", en, except($0)).reason.contains("Словах-винятках") })
     ok("апостроф: будь-який із трьох перевіряється однаково", Set(["комп'ютер", "комп’ютер", "компʼютер"].map { why($0, ua).result ?? "nil" }).count == 1 && why("комп'ютер", ua).headline.hasPrefix("Без змін"))
     ok("пояснення: раннє виправлення не гарантоване", why("ghbdsn", en).reason.contains("може перемкнутися") && why("ghbdsn", en).details.contains { $0.contains("залежить від швидкості") } && why("ghbdsn", en).fastResult == nil)
     let speed = why("rjvg.nth", en)

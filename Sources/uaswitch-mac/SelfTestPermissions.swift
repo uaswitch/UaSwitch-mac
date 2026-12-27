@@ -131,6 +131,27 @@ func selfTestPermissions(tmp: URL, check: (String, Bool, String) -> Void) {
         io.write("нове", original: "старе") { _ in done = true }
         _ = waitFor(timeout: 3) { done }
         ok("з дозволом той самий шлях діє (клавіші підставні)", posted == 2 && done && pb.string(forType: .string) == "чужий вміст", "\(posted)")
+
+        // порожній ⌘C і повернення буфера
+        func put(_ s: String) { pb.clearContents(); pb.setString(s, forType: .string) }
+        func readSelection() -> SelectionRead? { var r: SelectionRead?; io.read { r = $0 }; _ = waitFor(timeout: 3) { r != nil }; return r }
+        put("чужий вміст"); var before = pb.changeCount
+        io.chord = { _, _ in }
+        let nothing = readSelection(); io.abort()
+        ok("порожній ⌘C: буфер не переписується", nothing == .empty && pb.changeCount == before && pb.string(forType: .string) == "чужий вміст", "\(pb.changeCount - before)")
+        before = pb.changeCount; io.read { _ in }; settle(0.1); io.abort()
+        ok("перерване очікування порожнього ⌘C: буфер не переписується", pb.changeCount == before, "\(pb.changeCount - before)")
+        settle(0.9) // перерване читання доходить до свого кінця
+        io.chord = { _, _ in put("виділене") }
+        let copied = readSelection(); io.abort()
+        ok("після копіювання виділеного буфер повертається", copied == .text("виділене") && pb.string(forType: .string) == "чужий вміст", pb.string(forType: .string) ?? "nil")
+        _ = readSelection(); put("нова копія людини"); before = pb.changeCount; io.abort()
+        ok("нова копія людини після нашої не затирається", pb.changeCount == before && pb.string(forType: .string) == "нова копія людини")
+        put("чужий вміст"); io.chord = { _, _ in } // ⌘V нічого не копіює
+        io.write("нове", original: "старе") { _ in }; settle(0.05)
+        let pasted = pb.string(forType: .string); io.abort()
+        ok("перервана вставка повертає буфер", pasted == "нове" && pb.string(forType: .string) == "чужий вміст", "\(pasted ?? "nil") \(pb.string(forType: .string) ?? "nil")")
+        settle(0.4)
     }
 
     // Запис прибрано з «Доступності» під час роботи: macOS і далі відповідає «дозвіл є», але події не доходять

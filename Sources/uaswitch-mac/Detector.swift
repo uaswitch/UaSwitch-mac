@@ -239,6 +239,13 @@ final class Detector {
         return nil
     }
 
+    /// Однолітерне слово, яке варто виправити разом із наступним («z ljvf» → «я вдома»; `SingleLetterWord` у Windows).
+    static func singleLetterWord(_ s: String, isUa: Bool) -> Bool {
+        guard s.count == 1 else { return false }
+        let l = s.lowercased()
+        return isUa ? "візуаяйоє".contains(l) : l == "a" || l == "i"
+    }
+
     func fixSpelling(_ word: String, apo: Character, apostrophe: Bool, g: Bool) -> String? {
         var cur = word
         if apostrophe, let a = fixApostrophe(cur, apo: apo) { cur = a }

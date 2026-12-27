@@ -52,9 +52,11 @@ func permissionUIChecks(controller: SettingsController, settings: SettingsWindow
         while p.isRunning { usleep(20_000) } // без обертання run loop: знімок робиться й усередині відстеження меню
         ok("знімок \(file)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
     }
-    /// Вікна повідомлень, які зараз видно.
+    /// Вікна повідомлень, які зараз видно. Вікно значка меню-бару (`NSStatusBarWindow`) теж має кнопку з назвою, але це не
+    /// повідомлення; виключається лише цей клас.
     func alerts() -> [NSWindow] {
-        NSApp.windows.filter { w in w.isVisible && w !== settings.window && w.contentView.map { all($0).contains { ($0 as? NSButton)?.title.isEmpty == false } } == true }
+        NSApp.windows.filter { w in w.isVisible && w !== settings.window && w.className != "NSStatusBarWindow"
+            && w.contentView.map { all($0).contains { ($0 as? NSButton)?.title.isEmpty == false } } == true }
     }
 
     /// Показати вікно, перевірити й натиснути першу кнопку.
@@ -117,6 +119,15 @@ func permissionUIChecks(controller: SettingsController, settings: SettingsWindow
     let pressed = journalLines("button")
     ok("«Вийти» у стартовому вікні: один «Вихід» у журналі", ran && button.terminationStatus == 3 && pressed.count == 3 && Array(pressed.suffix(2)) == [asked, LogEvent.quit.text],
        "\(ran ? button.terminationStatus : -1) \(pressed)")
+    do { // регресія: значок меню-бару з назвою не лічиться як вікно повідомлення, а прибраний зникає
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button!.title = "UA"; pump(0.5)
+        let window = item.button!.window
+        ok("значок меню-бару з назвою видно, але він не вікно повідомлення", window?.isVisible == true && NSApp.windows.contains { $0 === window } && alerts().isEmpty,
+           "\(window?.className ?? "nil") \(alerts().map { $0.className })")
+        NSStatusBar.system.removeStatusItem(item); pump(0.5)
+        ok("прибраний значок не лишає видимого вікна", window?.isVisible != true)
+    }
     for (theme, name) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
         NSApp.appearance = NSAppearance(named: theme)
 
@@ -149,7 +160,6 @@ func permissionUIChecks(controller: SettingsController, settings: SettingsWindow
 
         // значок і меню з попередженням — справжній пункт меню-бару на час перевірки
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        defer { NSStatusBar.system.removeStatusItem(item) }
         StatusIcon.show(on: item.button!, style: StatusIcon.flags, base: "UA", paused: false, excluded: false, autoPaused: false, warning: true)
         item.button!.appearance = NSAppearance(named: theme)
         pump(0.8)
@@ -175,6 +185,9 @@ func permissionUIChecks(controller: SettingsController, settings: SettingsWindow
         timer.invalidate()
         ok("меню з попередженнями відкрилось один раз (\(name))", shown.count == 1, "\(shown.count)")
         ok("меню: два попередження вгорі (\(name))", menu.items.prefix(3).map { $0.title } == ["⚠︎ Немає дозволу «Контроль вводу»…", "⚠︎ Немає дозволу «Доступність»…", ""])
+        let statusWindow = item.button!.window
+        NSStatusBar.system.removeStatusItem(item); pump(0.5)
+        ok("значок із попередженням прибрано з меню-бару (\(name))", statusWindow?.isVisible != true)
     }
     NSApp.appearance = nil
 }

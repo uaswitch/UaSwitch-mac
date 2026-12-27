@@ -143,6 +143,8 @@ final class Monitor {
     /// Виправлення, про яке сповіщають звук, блимання й статистика: ті самі випадки, що `Converter.Corrected` у Windows.
     /// Скасування (Backspace, повернення автовиправлення вручну) і перетворення виділеного сюди не входять.
     var onCorrected: ((_ auto: Bool) -> Void)?
+    /// Скасоване виправлення додало НОВЕ слово у винятки (`ExceptionAdded` у Windows): про це показується сповіщення.
+    var onExceptionAdded: ((String) -> Void)?
     var sound = false, flash = true // `Sound` (на macOS за замовчуванням вимкнено), `Flash`
     /// M8.3: мітка біля курсора (`IndicatorMode`, `IndicatorBig`, `IndicatorHideFullScreen` у Windows); лише зберігаються тут.
     var indicatorMode = IndicatorMode.change
@@ -169,6 +171,10 @@ final class Monitor {
     private var screenText: String?          // як слово виглядає на екрані, якщо відрізняється від прочитання клавіш («м'ясо», «Привіт, як»)
     private var commaDone = false            // у цьому слові кому чи пробіл уже вставлено
     private var autoFix = Fix.none, autoLayout = false // що автоматика зробила зі словом: подвійний Shift скасовує саме це
+    /// Однолітерне слово перед поточним, через один пробіл (`Word.Prev` у Windows): «z ghbdsn» → «я привіт». `layout` — прочитання на екрані.
+    private struct Prev { let key: Key; var layout: Layouts.Source }
+    private var prev: Prev?
+    private var prevConverted = false        // попереднє слово перекладене разом із поточним (`PrevConverted`): скасування повертає обидва
     private var capsOn = false               // Caps Lock за прапорами останньої події
     private var manualLayout = false        // розкладку перед цим словом змінила людина (не ми): розкладку слова авто не чіпає
     private var lastLayout: String?, lastFocus: (pid: pid_t, el: AXUIElement?)? // розкладка і поле, де був початок попереднього слова
@@ -202,16 +208,20 @@ final class Monitor {
 
     /// Стан слова до автодії: за ним Backspace повертає все як було (аналог `ArmedVersion`/`UndoAuto` у Windows).
     private struct Snap { let keys: [Key], shown: Layouts.Source?, wordLayout: Layouts.Source?, shownCount: Int, screenText: String?
-                          let autoFix: Fix, autoLayout: Bool, earlyDone: Bool, commaDone: Bool, recentWords: [String], autoOriginal: String?, lagFrom: String? }
+                          let autoFix: Fix, autoLayout: Bool, earlyDone: Bool, commaDone: Bool, recentWords: [String], autoOriginal: String?, lagFrom: String?
+                          let prev: Prev?, prevConverted: Bool }
     /// Що зробити, коли людина натисне Backspace одразу після автодії. Живе до наступної клавіші чи кліку.
     private struct Undo { let erase: Int, text: String, snap: Snap, exception: String?, layout: Layouts.Source? }
     private var undo: Undo?
-    private func snap() -> Snap { Snap(keys: keys, shown: shown, wordLayout: wordLayout, shownCount: shownCount, screenText: screenText, autoFix: autoFix, autoLayout: autoLayout, earlyDone: earlyDone, commaDone: commaDone, recentWords: recentWords, autoOriginal: autoOriginal, lagFrom: lagFrom) }
+    private func snap() -> Snap { Snap(keys: keys, shown: shown, wordLayout: wordLayout, shownCount: shownCount, screenText: screenText, autoFix: autoFix, autoLayout: autoLayout, earlyDone: earlyDone, commaDone: commaDone, recentWords: recentWords, autoOriginal: autoOriginal, lagFrom: lagFrom, prev: prev, prevConverted: prevConverted) }
 
     /// Запам'ятати, як скасувати щойно виконану заміну слова: на екрані зараз `shownCount + trailing` символів, треба повернути початкові.
     private func armUndo(_ s: Snap, exception: String? = nil, layout: Layouts.Source? = nil) {
         guard backspaceUndo, let sh = s.shown, let orig = s.screenText ?? reading(sh, s.keys) else { return }
-        undo = Undo(erase: shownCount + trailing, text: orig + String(repeating: " ", count: trailing), snap: s, exception: exception, layout: layout)
+        var erase = shownCount + trailing, text = orig + String(repeating: " ", count: trailing)
+        // ця дія переклала й попереднє слово: скасування повертає обидва
+        if prevConverted, !s.prevConverted, let p = s.prev, let old = reading(p.layout, [p.key]) { erase += old.count + 1; text = old + " " + text }
+        undo = Undo(erase: erase, text: text, snap: s, exception: exception, layout: layout)
     }
 
     /// Справжній Backspace застосунок уже обробив (слухач не вміє «з'їдати» клавіші): він стер один символ, решту стираємо й друкуємо оригінал.
@@ -230,9 +240,11 @@ final class Monitor {
             keys = s.keys; shown = s.shown; wordLayout = s.wordLayout; shownCount = s.shownCount; screenText = s.screenText
             autoFix = s.autoFix; autoLayout = s.autoLayout; earlyDone = s.earlyDone; commaDone = s.commaDone; recentWords = s.recentWords
             autoOriginal = s.autoOriginal; lagFrom = s.lagFrom; autoFrom = nil
+            if prevConverted != s.prevConverted, let p = s.prev { rememberPrev(p.layout) }
+            prev = s.prev; prevConverted = s.prevConverted
             if u.layout != nil, let p = s.shown { selectOwn(p) } // розкладка, в якій слово набирали
             noAuto = true // слово вже скасовано людиною: авто його більше не чіпає
-            if undoAddsException, let w = u.exception { exceptions.add(w) }
+            if let w = u.exception { addException(w) }
             autoOriginal = nil
             stats.undone += 1
             if verbose { log("Backspace: автовиправлення скасовано") }
@@ -295,7 +307,7 @@ final class Monitor {
     }
     deinit { stop() }
 
-    func reset() { generation &+= 1; manualLayout = false; undo = nil; autoOriginal = nil; autoFrom = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
+    func reset() { generation &+= 1; prev = nil; prevConverted = false; manualLayout = false; undo = nil; autoOriginal = nil; autoFrom = nil; recentWords = []; screenText = nil; commaDone = false; autoFix = .none; autoLayout = false; earlyTimer?.invalidate(); tailTimer?.invalidate(); lagFrom = nil; keys.removeAll(); trailing = 0; shown = nil; blocked = false; focus = nil; shownCount = 0; earlyDone = false; noAuto = false }
     func resetAll() { reset(); recent.removeAll(); lastLayout = nil; lastFocus = nil; ownTarget = nil }
 
     func handle(_ type: CGEventType, _ ev: CGEvent) { // internal: тести подають події напряму, без tap і без HID
@@ -350,7 +362,10 @@ final class Monitor {
                 // Наступне слово через рівно один пробіл — речення триває: переносимо екранні слова (як `Recent` у Windows)
                 var carry = trailing == 1 ? recentWords + (onScreen() ?? "").split(separator: " ").map(String.init) : []
                 if carry.count > 8 { carry.removeFirst(carry.count - 8) }
-                reset(); recentWords = carry
+                // Попереднє слово — рівно одна клавіша й один пробіл, не змінена ні автоматикою, ні людиною
+                var single: Prev?
+                if trailing == 1, keys.count == 1, autoFix == .none, !autoLayout, autoFrom == nil, !noAuto, screenText == nil, let l = shown { single = Prev(key: keys[0], layout: l) }
+                reset(); recentWords = carry; prev = single
             }
             if keys.isEmpty {
                 wordLayout = cur; shown = cur
@@ -359,6 +374,7 @@ final class Monitor {
                 // Мова змінилась між словами в тому самому полі, і це зробили не ми — отже, людина сама (Windows: `Word.ManualLayout`)
                 if let f = focus, let last = lastLayout, last != cur.id, ownTarget != cur.id, let lf = lastFocus, Self.sameFocus(lf, f) { manualLayout = true }
                 if ownTarget == cur.id { ownTarget = nil }
+                if let f = focus, let lf = lastFocus, !Self.sameFocus(lf, f) { prev = nil } // інше поле: попереднє слово не тут
                 lastLayout = cur.id; lastFocus = focus
             } else if cur.id != wordLayout?.id {
                 // Розкладка ще не встигла перемкнутись після раннього виправлення: літера пішла в старій (аналог FixTail у Windows)
@@ -441,7 +457,9 @@ final class Monitor {
             trace?("early fire t=\(ms()) keys=\(keys.count) sinceHIDKey=\(String(format: "%.1f", CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) * 1000))ms")
             guard let r = earlyReady() else { return }
             let from = r.cur.id, s = snap()
-            if replace(with: r.at, layout: r.alt, auto: true) {
+            let p = prevFix(from: r.cur, to: r.alt)
+            if replace(with: r.at, layout: r.alt, auto: true, prefix: p) {
+                if p != nil { prevSwitched(to: r.alt) }
                 armUndo(s, exception: r.ct.lowercased(), layout: r.alt)
                 earlyDone = true; autoLayout = true; autoOriginal = r.ct.lowercased(); lagFrom = from; lagUntil = ProcessInfo.processInfo.systemUptime + Self.lagWindow
             }
@@ -586,11 +604,14 @@ final class Monitor {
         guard let l = target ?? shown else { return }
         let fk = Self.flipped(keys, fix)
         guard var t = reading(l, fk) else { return }
-        if target?.isUa == true, let spelled = spelledUa(t) { t = spelled } // переклад на українську — одразу з апострофом і «ґ» (vzcj → м'ясо)
+        let p = target.flatMap { to in shown.flatMap { prevFix(from: $0, to: to) } }
+        // переклад на українську — одразу з апострофом і «ґ» (vzcj → м'ясо); разом із попереднім словом, як у Windows, — без них
+        if p == nil, target?.isUa == true, let spelled = spelledUa(t) { t = spelled }
         let orig = shown.flatMap { reading($0) }?.lowercased() // що було набрано: для винятку при скасуванні
         let before = keys, s = snap()
         keys = fk
-        if replace(with: t, layout: target, auto: true) {
+        if replace(with: t, layout: target, auto: true, prefix: p) {
+            if p != nil, let to = target { prevSwitched(to: to) }
             armUndo(s, exception: target != nil || fix != .sentence ? orig : nil, layout: target) // лише велика літера на початку речення у винятки не потрапляє
             if target != nil || fix != .sentence { autoOriginal = orig } // лише велика літера на початку речення у винятки не потрапляє
             autoFix = fix; if target != nil { autoLayout = true } // після раннього виправлення мова вже змінена автоматикою
@@ -682,7 +703,7 @@ final class Monitor {
         }
         guard replace(with: next, layout: nil, auto: false) else { return false }
         if allFound { keys = nk; screenText = nil } else { screenText = next }
-        noAuto = true; earlyDone = false; autoLayout = false; autoFix = .none; autoFrom = nil; undo = nil // регістр людина обрала сама: далі слово автоматика не чіпає
+        noAuto = true; earlyDone = false; autoLayout = false; autoFix = .none; autoFrom = nil; undo = nil; prev = nil; prevConverted = false // регістр людина обрала сама: далі слово автоматика не чіпає
         return true
     }
 
@@ -708,30 +729,62 @@ final class Monitor {
         }
         let target = cur.id == ua.id ? en : ua
         guard let t = reading(target) else { return }
-        if replace(with: t, layout: target, auto: false, signal: signal) { noAuto = true; earlyDone = false; autoLayout = false; learnException() } // ручний вибір людини: авто це слово більше не чіпає
+        // повернення автовиправлення повертає й перекладене разом із ним попереднє слово (`RevertAuto`); звичайне ручне його не чіпає
+        var p: (old: String, new: String)?
+        if prevConverted, let q = prev, let old = reading(q.layout, [q.key]), let new = reading(target, [q.key]) { p = (old, new) }
+        if replace(with: t, layout: target, auto: false, signal: signal, prefix: p) {
+            if p != nil { prevSwitched(to: target) }
+            prev = nil; prevConverted = false
+            noAuto = true; earlyDone = false; autoLayout = false; learnException()
+        } // ручний вибір людини: авто це слово більше не чіпає
     }
 
     /// Скасування автовиправлення людиною: слово більше не виправляти (`RevertAuto` у Windows), якщо це дозволено.
     private func learnException() {
         defer { autoOriginal = nil }
-        guard undoAddsException, let o = autoOriginal else { return }
-        exceptions.add(o)
-        if verbose { log("Скасовано автовиправлення, слово додано у винятки") } // самого слова в журнал не пишемо
+        if let o = autoOriginal { addException(o) }
     }
+
+    private func addException(_ word: String) {
+        guard undoAddsException else { return }
+        let new = !exceptions.contains(word)
+        guard exceptions.add(word), new else { return }
+        if verbose { log("Скасовано автовиправлення, слово додано у винятки") } // самого слова в журнал не пишемо
+        onExceptionAdded?(WordList.norm(word))
+    }
+
+    // MARK: попереднє однолітерне слово (`withPrev` у Converter.cs)
+
+    /// Що було і що має стати на місці попереднього слова, якщо його перекладати разом із поточним; `nil` — не чіпати.
+    private func prevFix(from cur: Layouts.Source, to alt: Layouts.Source) -> (old: String, new: String)? {
+        guard !prevConverted, let p = prev, p.layout.id == cur.id, let old = reading(cur, [p.key]), let new = reading(alt, [p.key]),
+              !exceptions.contains(old), Detector.singleLetterWord(new, isUa: !cur.isUa), !Detector.singleLetterWord(old, isUa: cur.isUa) else { return nil }
+        return (old, new)
+    }
+    /// Попереднє слово щойно перекладено в `target` (туди чи назад): оновлюємо його прочитання й контекст речення.
+    private func prevSwitched(to target: Layouts.Source) {
+        guard let p = prev, let old = reading(p.layout, [p.key]), let new = reading(target, [p.key]) else { return }
+        if recentWords.last == old { recentWords[recentWords.count - 1] = new }
+        rememberPrev(target)
+        prev?.layout = target; prevConverted.toggle()
+    }
+    private func rememberPrev(_ layout: Layouts.Source) { if !recent.isEmpty { recent[recent.count - 1] = layout.isUa ? 1 : 2 } }
 
     // MARK: заміна тексту синтетичними подіями
 
     @discardableResult
-    private func replace(with text: String, layout: Layouts.Source?, auto: Bool, signal: Bool = true) -> Bool {
+    private func replace(with text: String, layout: Layouts.Source?, auto: Bool, signal: Bool = true, prefix: (old: String, new: String)? = nil) -> Bool {
         guard canWrite() else { return false }
         earlyTimer?.invalidate(); tailTimer?.invalidate()
         let src = CGEventSource(stateID: .privateState)
-        let erase = shownCount + trailing // слово + пробіли після нього
-        trace?("replace t=\(ms()) erase=\(erase) type=\(text.count + trailing) keys=\(keys.count)")
-        if let d = dryRun { d(erase, text + String(repeating: " ", count: trailing)) } // тест: лише фіксуємо, що було б надруковано
+        // слово + пробіли після нього; з `prefix` — ще пробіл і попереднє слово, однією заміною
+        let erase = shownCount + trailing + (prefix.map { $0.old.count + 1 } ?? 0)
+        let typed = (prefix.map { $0.new + " " } ?? "") + text + String(repeating: " ", count: trailing)
+        trace?("replace t=\(ms()) erase=\(erase) type=\(typed.count) keys=\(keys.count)")
+        if let d = dryRun { d(erase, typed) } // тест: лише фіксуємо, що було б надруковано
         else {
             for _ in 0..<erase { post(src, key: 51) }
-            typeString(src, text + String(repeating: " ", count: trailing))
+            typeString(src, typed)
         }
         if let l = layout { selectOwn(l); shown = l; wordLayout = l } // далі слово продовжують набирати вже в новій розкладці
         shownCount = text.count; screenText = text
