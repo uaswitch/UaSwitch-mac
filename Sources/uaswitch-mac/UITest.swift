@@ -1,6 +1,48 @@
 import Cocoa
 import Carbon
 
+/// Системні панелі AppKit пишуть свої ключі («NSNavPanel…», «NSWindow Frame …») у `UserDefaults.standard`, а в `.app` це
+/// справжній домен налаштувань. UI-тести запам'ятовують ключі з префіксом «NS» до прогону й повертають їх: наявні значення —
+/// як були, нові — прибирають. Інших ключів не чіпають. `atexit` повертає їх і на дострокових виходах через `exit`.
+/// Не повертає: сигнали (Ctrl+C, `SIGTERM`, `SIGHUP`, `SIGKILL`), аварії, `_exit` сторожа в `UITestPermissions.swift`, вимкнення.
+/// Фінальна перевірка порівнює домен уже після відновлення, тож проміжних записів «NS» не бачить. Запускати тести лише тоді,
+/// коли інша копія UaSwitch не працює: її зміни ключів «NS» відновлення відкотило б.
+private enum SystemDefaultsKeys {
+    private static let domain = Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName
+    private static var saved: [String: Any]?
+
+    static func save() {
+        saved = current()
+        atexit { SystemDefaultsKeys.restore() }
+    }
+
+    static func restore() {
+        guard let saved else { return }
+        let now = current()
+        for key in Set(now.keys).union(saved.keys) where key.hasPrefix("NS") {
+            if let value = saved[key] {
+                if !(now[key] as AnyObject).isEqual(value) { UserDefaults.standard.set(value, forKey: key) }
+            } else {
+                UserDefaults.standard.removeObject(forKey: key)
+            }
+        }
+        UserDefaults.standard.synchronize()
+    }
+
+    private static func current() -> [String: Any] { UserDefaults.standard.persistentDomain(forName: domain) ?? [:] }
+}
+
+/// Натискання для `NSApp.postEvent`. `NSEvent.keyEvent` лишає в `CGEvent` порожній Unicode-рядок, і на U.S. AppKit не знаходить
+/// за такою подією з черги скорочення кнопок (Esc, Return), хоча `characters` правильні. Тому рядок дописується явно.
+private func postedKeyDown(_ code: UInt16, _ chars: String, in w: NSWindow) -> NSEvent {
+    let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
+                             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
+    guard let cg = e.cgEvent?.copy() else { return e }
+    var units = Array(chars.utf16)
+    cg.keyboardSetUnicodeString(stringLength: units.count, unicodeString: &units)
+    return NSEvent(cgEvent: cg) ?? e
+}
+
 /// `--uitest [тека]`: вікно налаштувань (M7.2) в ізольованому домені налаштувань і тимчасовій теці списків. Слухач клавіатури
 /// не запускається, гарячі клавіші не реєструються, системні клавіатурні події не надсилаються, загальний буфер обміну не
 /// читається й не змінюється. Дії виконуються всередині процесу. Якщо задано теку — знімки вікна у світлій і темній темах.
@@ -25,6 +67,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         return String(format: "останній клік чи клавіша людини %.1f с тому, попереду «%@»", idle, NSWorkspace.shared.frontmostApplication?.localizedName ?? "?")
     }
     let clipboard = NSPasteboard.general.changeCount
+    SystemDefaultsKeys.save()
     let real = NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:])
     let suite = TestDefaults.suite("uitest-\(ProcessInfo.processInfo.processIdentifier)")
     let ud = UserDefaults(suiteName: suite)!
@@ -357,9 +400,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     select(p, finder); minus(p)
     check("видалення у вікні: прибрано зі списку, позначка відповідає", !monitor.excluded.contains(finder) && markMatches())
     p.add([textEdit]); select(p, textEdit); window.makeFirstResponder(p.table); pump(0.1)
-    let backspace = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-                                     characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51)!
-    NSApp.postEvent(backspace, atStart: false); pump(0.3)
+    NSApp.postEvent(postedKeyDown(51, "\u{7f}", in: window), atStart: false); pump(0.3)
     check("клавіша Delete прибирає вибране", !monitor.excluded.contains(textEdit))
 
     // вибір файлу: справжня панель і підставний результат
@@ -477,9 +518,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     func open(_ p: WordsPaneViewController) { p.addButton.performClick(nil); pump(0.6) }
     func error(_ p: WordsPaneViewController) -> String { p.editor.map { $0.errorLabel.isHidden ? "" : $0.errorLabel.stringValue } ?? "закрито" }
     func keyPress(_ code: UInt16, _ chars: String, in w: NSWindow) {
-        let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber,
-                                 context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: code)!
-        NSApp.postEvent(e, atStart: false); pump(0.5)
+        NSApp.postEvent(postedKeyDown(code, chars, in: w), atStart: false); pump(0.5)
     }
     /// Натиснути кнопку в аркуші підтвердження.
     func answer(_ title: String) -> Bool {
@@ -1639,6 +1678,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
 
     window.performClose(nil); pump(0.5)
     check("загальний буфер обміну не змінювався", NSPasteboard.general.changeCount == clipboard)
+    SystemDefaultsKeys.restore()
     check("справжні налаштування не чіпались", NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:]) == real)
     TestDefaults.remove(suite)
     try? FileManager.default.removeItem(at: dataDir)
@@ -1770,6 +1810,7 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
     check("перевірка доставки: вимкнений слухач вмикається знову", PostProbe.shared.delivers(recheck: true))
     let suite = TestDefaults.suite("uitest-\(ProcessInfo.processInfo.processIdentifier)")
     let ud = UserDefaults(suiteName: suite)!
+    SystemDefaultsKeys.save()
     let real = NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:])
     let source = layouts.current()?.id, clipboard = NSPasteboard.general.changeCount
 
@@ -1809,6 +1850,7 @@ private func systemUITest(_ monitor: Monitor, dataDir: URL) {
         window.performClose(nil); pump()
         center.unregisterAll()
         check("реєстрації знято", registered() == [nil, nil, nil, nil])
+        SystemDefaultsKeys.restore()
         check("справжні налаштування, розкладка й буфер не змінились", NSDictionary(dictionary: UserDefaults.standard.persistentDomain(forName: SettingsStore.suiteName) ?? [:]) == real && layouts.current()?.id == source && NSPasteboard.general.changeCount == clipboard)
         TestDefaults.remove(suite)
         try? FileManager.default.removeItem(at: dataDir)
