@@ -1,6 +1,8 @@
 # Історія змін
 
-## 0.1.0 (готується, ще не опубліковано)
+## 0.1.0
+
+Завантаження: [GitHub Releases](https://github.com/uaswitch/UaSwitch-mac/releases).
 
 Перша версія UaSwitch для macOS (12 і новіших) — порт [UaSwitch для Windows](https://github.com/uaswitch/UaSwitch).
 
