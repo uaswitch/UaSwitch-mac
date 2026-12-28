@@ -5,6 +5,16 @@
 <h1 align="center">UaSwitch для macOS</h1>
 
 <p align="center">
+  <a href="https://github.com/uaswitch/UaSwitch-mac/releases/latest"><img src="docs/readme/button-download.svg" width="300" alt="Завантажити UaSwitch"></a>
+  &nbsp;
+  <a href="docs/install.md"><img src="docs/readme/button-install.svg" width="300" alt="Інструкція встановлення"></a>
+</p>
+
+<p align="center">
+  macOS 12+ · Intel та Apple Silicon · Universal DMG
+</p>
+
+<p align="center">
   <b>Набрали не тією розкладкою? UaSwitch виправить.</b><br>
   <code>ghbdsn</code> → <code>привіт</code> · <code>руддщ</code> → <code>hello</code>
 </p>
@@ -18,11 +28,7 @@
 </p>
 
 <p align="center">
-  macOS 12 або новіша · Universal: Intel та Apple Silicon · без сторонніх залежностей · MIT
-</p>
-
-<p align="center">
-  <b><a href="https://github.com/uaswitch/UaSwitch-mac/releases">Завантажити UaSwitch із GitHub Releases</a></b>
+  Без сторонніх залежностей · MIT
 </p>
 
 <p align="center">

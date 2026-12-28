@@ -3,22 +3,24 @@
 _Handoff file for this branch. Only this branch's agent edits it._
 
 ## Goal and constraints
-Підготовка релізу v0.1.0 UaSwitch для macOS. Код, тести й затверджені зображення не змінювати; повний живий QA не повторювати без зміни бінарника; тег і GitHub Release — лише за окремим запитом користувача.
+UaSwitch для macOS після релізу v0.1.0. Релізний тег не переміщувати, DMG релізу не перезбирати, force push не використовувати; `feat/text-tools` зберегти.
 
 ## Done
-- `feat/text-tools` інтегровано в `main` (28.12, fast-forward до 4ad87f6); CI 52277114560 PASS; затверджено користувачем. Подробиці — docs/development.md, «Інтеграція в main».
-- README і CHANGELOG: передрелізні формулювання прибрано, додано посилання на GitHub Releases.
-- M10: звірено всі 54 пункти (4 закрито, 23 частково, 19 відкладено, 8 не перевірено) — docs/development.md, «Звірка перед v0.1.0».
+- v0.1.0 опубліковано 28.12: тег (підписаний) на 3cbd97b, DMG і `.sha256` з CI 52283419753; SHA-256 `da11388a81d18c5acea489cc48dce669f0ce70643c84af72505804919a69f586`. Перевірки — docs/development.md, «Реліз v0.1.0».
+- README: кнопки «Завантажити UaSwitch» (releases/latest) та «Інструкція встановлення» (`docs/readme/button-*.svg`).
+- GitHub Topics додано.
+- M10: 4 закрито (21, 35, 50, 51), 23 частково, 19 відкладено, 8 не перевірено.
 
 ## Git state
-HEAD before commit: 4ad87f6 (branch main).
+HEAD before commit: 3cbd97b (branch main).
 
 ## Decisions (and why)
-- Текст README/CHANGELOG — постійний, без «готується»: тег ставиться на коміт, у якому документація вже відповідає опублікованому релізу.
+- Кнопки — власні SVG, а не Shields.io: badge без масштабування лишається заввишки 28 px.
+- Тема `uaswitch` замість надісланої `uswitch` (описка).
 
 ## Blockers
-- Відомих релізних блокерів немає; неперевірене — див. звірку M10.
+- Опис About і Social Preview потребують ролі Admin (у поточного облікового запису Maintain).
 
 ## Next actions
-1. Після зеленого CI: перевірити DMG і порівняти `UaSwitch.app` із CDHash `6fbe6b9a746656befc22d64418097393159171b1`.
-2. За затвердженням користувача: тег v0.1.0, GitHub Release (DMG і `.sha256` з CI, нотатки — `dist/github/release-notes-v0.1.0.md`, не в git); Social Preview у налаштуваннях репозиторію.
+1. Адміністратор репозиторію: опис About і Social Preview (`dist/github/social-preview.jpg`, не в git).
+2. За погодженням: перевірка «Перевірити оновлення…» у встановленому релізному застосунку; Apple Silicon наживо; решта M10.
