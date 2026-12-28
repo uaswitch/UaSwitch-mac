@@ -6,6 +6,12 @@ set -euo pipefail
 export LC_ALL=en_US.UTF-8
 cd "$(dirname "$0")/../.."
 
+# Пакується лише production-конфігурація: з UASWITCH_QA Package.swift додав би тести
+if [ -n "${UASWITCH_QA+x}" ]; then
+    echo "Задано UASWITCH_QA: приберіть змінну (unset UASWITCH_QA), пакет збирається без тестів" >&2
+    exit 1
+fi
+
 SRC=Sources/uaswitch-mac
 APP=dist/UaSwitch.app
 ID=ua.uaswitch.mac
@@ -25,6 +31,21 @@ LICENSE_LINE=$(meta license)
 
 swift build -c release --arch x86_64 --arch arm64 --scratch-path "$BUILD"
 BIN="$BUILD/apple/Products/Release/uaswitch-mac"
+
+# Доказ за параметрами компіляції: умови UASWITCH_QA у плані збірки немає
+[ -s "$BUILD/manifest.pif" ] || { echo "Немає плану збірки $BUILD/manifest.pif" >&2; exit 1; }
+if grep -qF UASWITCH_QA "$BUILD/manifest.pif"; then
+    echo "Production-збірка скомпільована з прапорцем UASWITCH_QA" >&2
+    exit 1
+fi
+# Доказ за списками компіляції (по одному на архітектуру): файлів із QA/ серед них немає
+LISTS=$(find "$BUILD/apple/Intermediates.noindex" -name 'uaswitch-mac.SwiftFileList' | grep -c .) || LISTS=0
+[ "$LISTS" -ge 2 ] || { echo "Не знайдено списків компільованих файлів обох архітектур" >&2; exit 1; }
+SOURCES_USED=$(find "$BUILD/apple/Intermediates.noindex" -name 'uaswitch-mac.SwiftFileList' -exec cat {} +)
+if grep -qF "/$SRC/QA/" <<<"$SOURCES_USED"; then
+    echo "У production-збірку потрапили файли з $SRC/QA" >&2
+    exit 1
+fi
 
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"

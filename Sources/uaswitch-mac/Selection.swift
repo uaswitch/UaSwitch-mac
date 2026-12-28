@@ -273,7 +273,11 @@ struct PasteboardBackup {
 
 final class SystemSelectionIO: SelectionIO {
     /// Спершу Accessibility (без буфера обміну); вимкнено в тестах буфера.
+#if UASWITCH_QA
     var useAX = true
+#else
+    private let useAX = true
+#endif
     /// Синтетичні клавіші; у тестах підміняються, щоб у систему нічого не пішло.
     var chord: (CGKeyCode, CGEventFlags) -> Void = { SystemSelectionIO.postChord($0, $1) }
     var keys: (CGKeyCode, CGEventFlags, Int) -> Void = { SystemSelectionIO.postKey($0, $1, times: $2) }
@@ -281,8 +285,16 @@ final class SystemSelectionIO: SelectionIO {
     let pasteboard: NSPasteboard
     /// Яким шляхом виконано останнє читання й запис: "ax" чи "pasteboard" (для діагностики й тестів; без тексту)
     private(set) var lastReadPath = "", lastWritePath = ""
+#if UASWITCH_QA
     /// Діагностика (лише тести): стан резервного розширення — довжини й ознаки, без вмісту.
     var trace: ((String) -> Void)?
+#endif
+    /// У production порожній: повідомлення навіть не складається.
+    private func diag(_ message: @autoclosure () -> String) {
+#if UASWITCH_QA
+        trace?(message())
+#endif
+    }
     private var backup: PasteboardBackup?
     private var countAfterCopy: Int?
     /// `changeCount` у мить резервної копії: поки він той самий, повертати нічого.
@@ -458,7 +470,7 @@ final class SystemSelectionIO: SelectionIO {
             _ = after(0.08) { [self] in
                 lastReadPath = "pasteboard"
                 readViaPasteboard { [self] r in
-                    if case .text(let t) = r { trace?("extend fallback: прочитано \(t.count) символів, хвіст \(tail.count), закінчується хвостом: \(t.hasSuffix(tail))") } else { trace?("extend fallback: прочитати виділене не вдалось (\(r))") }
+                    if case .text(let t) = r { diag("extend fallback: прочитано \(t.count) символів, хвіст \(tail.count), закінчується хвостом: \(t.hasSuffix(tail))") } else { diag("extend fallback: прочитати виділене не вдалось (\(r))") }
                     guard case .text(let t) = r else { abort(); done(.failed); return } // нічого не скопіювалось: виділення немає, каретку не чіпаємо
                     guard t.hasSuffix(tail), t.count > tail.count else { collapseSelection(caret: nil); abort(); done(.failed); return } // не те виділення: знімаємо, текст не чіпали
                     done(.text(t))

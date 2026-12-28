@@ -5,16 +5,30 @@
 ## Збірка й перевірки
 
 ```bash
-swift build -c release
-.build/release/uaswitch-mac --selftest   # словники, детектор, правила, таблиці розкладок; без дозволів
-.build/release/uaswitch-mac --status     # який дозвіл видано
-.build/release/uaswitch-mac --e2e        # наскрізний тест у власному вікні; потрібні дозволи й активне вікно
-.build/release/uaswitch-mac --e2e  # з UASWITCH_E2E_ONLY=section24: лише секція 24 (подвійний Ctrl) з діагностикою
+swift build -c release                      # production: без тестів
+.build/release/uaswitch-mac --status        # який дозвіл видано
+
+tools/qa/build.sh                           # QA: той самий таргет разом із тестами
+.build/qa/release/uaswitch-mac --selftest   # словники, детектор, правила, таблиці розкладок; без дозволів
+.build/qa/release/uaswitch-mac --uitest [тека]   # вікна в ізольованому домені; повний набір — з текою для знімків
+.build/qa/release/uaswitch-mac --e2e        # наскрізний тест у власному вікні; потрібні дозволи й активне вікно
+UASWITCH_E2E_ONLY=section24 .build/qa/release/uaswitch-mac --e2e   # лише секція 24 (подвійний Ctrl) з діагностикою
+tools/qa/selftest-dmg.sh dist/UaSwitch-*.dmg <QA-бінарник>         # --status production із DMG, потім --selftest із його ресурсами
 tools/e2e-m64/run.sh               # лише сценарії M6.4; тимчасово вмикає RU/BE (див. розділ M6.4)
 tools/e2e-m64/test-run.sh          # перевірка run.sh і sources.swift на підставних процесі й джерелах введення
 ```
 
 E2E шле синтетичні HID-події (`CGEventPost`) у власне вікно: події проходять через реальний event tap, TIS і AX, але це не фізична клавіатура й не чужі застосунки. Перед кожною подією перевіряється, що активне саме вікно тесту, інакше тест зупиняється. У полі пароля (`NSSecureTextField`) перевіряється, що текст не чіпається. Списки слів тест пише лише в тимчасову теку.
+
+### Конфігурації production і QA
+
+Один SwiftPM-таргет, дві конфігурації. Типова — production: `Package.swift` виключає теку `Sources/uaswitch-mac/QA/` (тести, `TestDefaults.swift`), а прапорець `UASWITCH_QA` не задано, тож немає ні тестових режимів командного рядка, ні тестових точок підміни в робочому коді (`#if UASWITCH_QA`). QA вмикається лише змінною `UASWITCH_QA=1`, яку задає `tools/qa/build.sh`, і збирається в окремий каталог `.build/qa`.
+
+Захист від випадкового включення тестів: `build-app.sh` не запускається, коли `UASWITCH_QA` задано, і звіряє параметри компіляції (`manifest.pif`) та списки компільованих файлів обох архітектур; `verify-dmg.sh` перевіряє в бінарнику пакета відсутність тестових рядків і символів та бібліотеки CryptoKit.
+
+Новий тестовий файл кладеться в `QA/`; тестова точка підміни в робочому файлі — лише під `#if UASWITCH_QA`. Перевіряти треба обидві конфігурації.
+
+Захист запуску (перевіряється першим, до будь-якого доступу до даних): production на непідтримуваний аргумент із двома дефісами (усе, крім `--status`) пише помилку й виходить із кодом 2; аргументи macOS з одним дефісом не чіпаються. QA-бінарник без тестового режиму (або `--status`) теж виходить із кодом 2, тож як звичайна програма він не запускається: для ручного QA — копія production за «Правилом для ручного QA запущеної програми». Параметри `--uitest-recovery` перевіряються там само, першими. Регресія — `tools/qa/check-args.sh <production> <QA>` (у CI після збірки QA). `--status` вважається успішним лише з кодом 0, рядком про завантажені словники й станом дозволів (`tools/qa/status-check.sh`): самого коду 0 замало, бо без словників він теж 0. Окремий universal QA-бінарник своїх ресурсів не знаходить, тому в цій перевірці отримує `UASWITCH_DICT`.
 
 ## Структура
 
@@ -42,10 +56,10 @@ E2E шле синтетичні HID-події (`CGEventPost`) у власне �
 | `Product.swift`, `AboutPane.swift` | Метадані застосунку й сторінка «Про UaSwitch» | `AssemblyInfo.cs` |
 | `Decision.swift` | Спільне рішення про слово (`decide`, `earlyWants`) | `KeyboardMonitor.cs` |
 | `Explain.swift`, `SettingsWordCheck.swift` | Пояснення та сторінка «Перевірка слова» (M7.6) | `Converter.Explain`, `SettingsForm.cs` |
-| `SelfTestExplain.swift` | Паритет пояснення з набором | — |
-| `Transfer.swift`, `SettingsTransfer.swift`, `SelfTestTransfer.swift` | Імпорт і експорт (M7.7) | `Settings.Export` / `Import` |
+| `QA/SelfTestExplain.swift` | Паритет пояснення з набором | — |
+| `Transfer.swift`, `SettingsTransfer.swift`, `QA/SelfTestTransfer.swift` | Імпорт і експорт (M7.7) | `Settings.Export` / `Import` |
 | `tools/transfer-parity/` | Обмін файлом зі справжнім C#-кодом | — |
-| `SelfTest.swift`, `SelfTestSettings.swift`, `SelfTestLists.swift`, `SelfTestStats.swift`, `UITest.swift`, `E2E.swift` | Перевірки | тести |
+| `QA/` (`SelfTest*.swift`, `UITest*.swift`, `E2E.swift`, `TestDefaults.swift`) | Перевірки; лише в QA-конфігурації | тести |
 
 ## Пошук словників
 
@@ -319,8 +333,8 @@ M7.8 — фінальний QA вікна (виконано; незалежни�
 
 | Job | Runner | Що робить |
 |---|---|---|
-| `package` | `macos-15` (arm64), Xcode 26.3 | `build-app.sh` → `build-dmg.sh` → `verify-dmg.sh`; артефакт `UaSwitch-dmg` (DMG і `.sha256`, 30 днів) |
-| `selftest (x86_64)` | `macos-15-intel` | той самий артефакт: `verify-dmg.sh`, увімкнення розкладок, `--selftest` із застосунку в DMG; лог — артефакт |
+| `package` | `macos-15` (arm64), Xcode 26.3 | `build-app.sh` → `build-dmg.sh` → `verify-dmg.sh`; артефакт `UaSwitch-dmg` (DMG і `.sha256`, 30 днів); далі universal QA-бінарник — артефакт `UaSwitch-qa-binary` (7 днів) |
+| `selftest (x86_64)` | `macos-15-intel` | той самий артефакт: `verify-dmg.sh`, увімкнення розкладок, `tools/qa/launch-dmg.sh` (незмінений `.app` зі змонтованого DMG без аргументів: вікно запиту дозволу або завершений запуск, потім штатний вихід; дозволів на runner застосунок не має, тож виправлення тексту так не перевіряються — це живий QA перед релізом), `tools/qa/selftest-dmg.sh` (`--status` production-бінарника зі змонтованого DMG, потім `--selftest` QA-бінарника з ресурсами DMG); лог — артефакт |
 | `selftest (arm64)` | `macos-15` | те саме |
 
 Обидва runners стандартні (безкоштовні для публічного репозиторію).
@@ -698,7 +712,7 @@ Windows `SkipPasswords` (стандартно `true`) керує двома ре
 
 Мова задається один раз при активації: якщо програма активувалась, коли гейт уже бачив fullscreen, вихід із fullscreen мову не перемикає — потрібна наступна активація.
 
-**Автоматизована перевірка** `UASWITCH_E2E_ONLY=m65 .build/release/uaswitch-mac --e2e` (без синтетичних клавіш; власне вікно, справжні перехід у fullscreen, список вікон, таймер гейта й перемикання TIS): 6 PASS — звичайне вікно; fullscreen вмикає автопаузу; активація у fullscreen мову не застосовує; вихід без активації не перемикає; наступна активація застосовує. Спостереження (не PASS/FAIL): активація на самому початку входу чи виходу мову не застосувала. Активація імітується викликом `appActivated`, bundle id підмінено, пробник дивиться на власний pid: сповіщення `NSWorkspace` і чужі fullscreen-програми цим не перевіряються.
+**Автоматизована перевірка** `UASWITCH_E2E_ONLY=m65 .build/qa/release/uaswitch-mac --e2e` (без синтетичних клавіш; власне вікно, справжні перехід у fullscreen, список вікон, таймер гейта й перемикання TIS): 6 PASS — звичайне вікно; fullscreen вмикає автопаузу; активація у fullscreen мову не застосовує; вихід без активації не перемикає; наступна активація застосовує. Спостереження (не PASS/FAIL): активація на самому початку входу чи виходу мову не застосувала. Активація імітується викликом `appActivated`, bundle id підмінено, пробник дивиться на власний pid: сповіщення `NSWorkspace` і чужі fullscreen-програми цим не перевіряються.
 
 **Відмінності Windows і macOS (глобальне перемикання розкладок).**
 1. У Windows розкладка належить вікну (потоку): перемикання в одній програмі не торкається інших, а при поверненні у вікно діє його розкладка. У macOS джерело введення **глобальне**: перемикання в одній програмі змінює розкладку для всіх, і вона лишається такою, поки її не змінять. Тож «Англійська» для програми A і «Автоматично» для B: після A розкладка в B лишається англійською.

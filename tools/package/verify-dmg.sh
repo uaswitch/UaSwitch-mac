@@ -71,3 +71,20 @@ ok "ad-hoc підпис"
 
 ! grep -qaF "$PWD" "$BIN" || fail "у бінарнику є шлях репозиторію"
 ok "без шляхів репозиторію"
+
+# Додатковий контроль до списків компіляції в build-app.sh: рядки, символи й бібліотеки, які є лише в QA-збірці.
+# Рядки довші за 15 байт: коротші Swift вбудовує в код, і пошуком їх не знайти
+for s in UASWITCH_CRASH_IMPORT UASWITCH_LOCK_PROBE UASWITCH_E2E_ONLY UASWITCH_UITEST_ONLY UASWITCH_TRANSFER_PARITY --uitest-quit-probe uaswitch-defaults-; do
+    ! grep -qaF -- "$s" "$BIN" || fail "у бінарнику є тестовий рядок $s"
+done
+for a in x86_64 arm64; do
+    SYMBOLS=$(nm -arch $a -j "$BIN")
+    ! grep -qE 'runSelfTest|runUITest|runSystemUITest|runE2E|runQuitProbe|TestDefaults|RecoveryTest' <<<"$SYMBOLS" || fail "$a: тестові символи"
+done
+# Без -arch all otool показує залежності лише архітектури цієї машини
+LIBS=$(otool -arch all -L "$BIN")
+for a in x86_64 arm64; do
+    grep -qF "(architecture $a):" <<<"$LIBS" || fail "$a: otool не показав залежностей"
+done
+! grep -q CryptoKit <<<"$LIBS" || fail "залежність CryptoKit (потрібна лише тестам)"
+ok "без тестового коду"

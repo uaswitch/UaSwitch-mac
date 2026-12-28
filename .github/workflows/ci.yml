@@ -34,6 +34,16 @@ jobs:
         run: tools/package/build-dmg.sh
       - name: Перевірити пакет
         run: tools/package/verify-dmg.sh
+      - name: Зібрати QA-бінарник для тестів (не входить у пакет)
+        run: tools/qa/build.sh --arch x86_64 --arch arm64
+      - name: Захист запуску (production і QA)
+        run: tools/qa/check-args.sh dist/UaSwitch.app/Contents/MacOS/UaSwitch .build/qa/apple/Products/Release/uaswitch-mac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: UaSwitch-qa-binary
+          path: .build/qa/apple/Products/Release/uaswitch-mac
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v7
         with:
           name: UaSwitch-dmg
@@ -63,6 +73,10 @@ jobs:
         with:
           name: UaSwitch-dmg
           path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: UaSwitch-qa-binary
+          path: qa-bin
       - name: Перевірити архітектуру runner і пакет
         run: |
           sw_vers
@@ -70,12 +84,13 @@ jobs:
           tools/package/verify-dmg.sh
       - name: Увімкнути розкладки US та Ukrainian-PC
         run: swift tools/ci/enable-layouts.swift
-      - name: --selftest із застосунку в DMG
+      # До selftest: потрібен чистий runner без журналу UaSwitch
+      - name: Запуск production .app із DMG без аргументів
         shell: bash
-        run: |
-          mkdir mnt
-          hdiutil attach -quiet -readonly -nobrowse -mountpoint "$PWD/mnt" dist/UaSwitch-*.dmg
-          ./mnt/UaSwitch.app/Contents/MacOS/UaSwitch --selftest 2>&1 | tee selftest.log
+        run: tools/qa/launch-dmg.sh dist/UaSwitch-*.dmg 2>&1 | tee launch.log
+      - name: --selftest QA-бінарника з ресурсами DMG
+        shell: bash
+        run: tools/qa/selftest-dmg.sh dist/UaSwitch-*.dmg qa-bin/uaswitch-mac 2>&1 | tee selftest.log
       - name: Непройдені перевірки
         if: failure()
         run: test ! -f selftest.log || grep -E '^FAIL' selftest.log || tail -20 selftest.log
@@ -83,5 +98,7 @@ jobs:
         if: always()
         with:
           name: selftest-${{ matrix.arch }}
-          path: selftest.log
+          path: |
+            launch.log
+            selftest.log
           if-no-files-found: ignore

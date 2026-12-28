@@ -34,8 +34,10 @@ final class PostProbe: @unchecked Sendable {
         arrived.signal()
     }
     var lastSeen: Int64 { lock.lock(); defer { lock.unlock() }; return seen }
+#if UASWITCH_QA
     /// Лише для тестів `--uitest-system`: вимкнути справжній слухач, як це робить система.
     func disableTapForTest() { if let t = tap { CGEvent.tapEnable(tap: t, enable: false) } }
+#endif
 
     /// Лише з головного потоку. `false` — подія не повернулася (двічі поспіль; `recheck` — один раз і коротко) або слухач не створився.
     func delivers(recheck: Bool = false) -> Bool {

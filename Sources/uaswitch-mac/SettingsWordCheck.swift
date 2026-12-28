@@ -25,7 +25,9 @@ final class WordCheckPaneViewController: PaneViewController, NSTextFieldDelegate
     private(set) var checkButton: ActionButton!
     private(set) var explanation: Explanation?
     private let resultArea = NSStackView()
+#if UASWITCH_QA
     var resultShown: Bool { !resultArea.isHidden }
+#endif
     private var sources: [Layouts.Source] = []
 
     override func build() {

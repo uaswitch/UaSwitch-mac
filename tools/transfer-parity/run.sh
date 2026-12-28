@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Сумісність файлу імпорту/експорту з Windows UaSwitch: експорт справжнім C#-кодом → імпорт на macOS → експорт → імпорт C#-кодом.
-# Оригінали копіюються лише в тимчасову теку; їхню теку даних підмінено на неї ж. Потрібні: dotnet SDK, зібраний release.
+# Оригінали копіюються лише в тимчасову теку; їхню теку даних підмінено на неї ж. Потрібні: dotnet SDK, зібрана QA-конфігурація (tools/qa/build.sh).
 #   UASWITCH_WINDOWS_DIR  каталог Windows-репозиторію (за замовчуванням ~/Projects/UaSwitch)
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/../.." && pwd)"
 WIN="${UASWITCH_WINDOWS_DIR:-$HOME/Projects/UaSwitch}/src"
-BIN="$ROOT/.build/release/uaswitch-mac"
-[ -x "$BIN" ] || { echo "Спершу: swift build -c release"; exit 2; }
+BIN="$ROOT/.build/qa/release/uaswitch-mac"
+[ -x "$BIN" ] || { echo "Спершу: tools/qa/build.sh"; exit 2; }
 W="$(mktemp -d "${TMPDIR:-/tmp}/transfer-parity.XXXXXX")"
 trap 'rm -rf "$W"' EXIT
 mkdir "$W/oracle" "$W/win-data" "$W/check-data"

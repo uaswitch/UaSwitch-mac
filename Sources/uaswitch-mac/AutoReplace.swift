@@ -202,8 +202,10 @@ final class AutoReplace {
         isPrefix(cur) || isPrefix(alt) || (cur.hasPrefix(".") && isPrefix("." + alt.dropFirst()))
     }
 
+#if UASWITCH_QA
     /// Скільки разів натиснути Backspace, щоб стерти текст (перенесення рядка — одне натискання, символ — одне).
     static func eraseCount(_ s: String) -> Int { normalize(s).count }
+#endif
 
     // MARK: змінні
 

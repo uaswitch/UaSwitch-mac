@@ -48,12 +48,22 @@ final class Monitor {
     var appLanguages = AppLanguages()
     /// Поле пароля / Secure Input (у тестах підміняється; той самий критерій, що й у `SelectionTools`).
     lazy var secureNow: () -> Bool = { [unowned self] in IsSecureEventInputEnabled() || self.secureFieldFocused() }
+#if UASWITCH_QA
     /// Тільки для тестів: ідентифікатор поточної розкладки та перемикання (щоб не чіпати справжню розкладку машини).
     var currentLayoutID: (() -> String?)?
     var appLangSwitch: ((_ toUa: Bool) -> Bool)?
     /// Тільки для тестів: поточна розкладка й перемикання, щоб подавати клавіші «в російській» без зміни розкладки машини.
     lazy var currentSource: () -> Layouts.Source? = { [unowned self] in lay.current() }
     var selectSource: ((Layouts.Source) -> Void)?
+    private func activeLayoutID() -> String? { currentLayoutID?() ?? lay.current()?.id }
+    private func switchForApp(toUa: Bool) -> Bool { appLangSwitch?(toUa) ?? switchLayout(toUa: toUa) }
+    private func select(_ l: Layouts.Source) { if let s = selectSource { s(l) } else { lay.select(l) } }
+#else
+    private func currentSource() -> Layouts.Source? { lay.current() }
+    private func activeLayoutID() -> String? { lay.current()?.id }
+    private func switchForApp(toUa: Bool) -> Bool { switchLayout(toUa: toUa) }
+    private func select(_ l: Layouts.Source) { lay.select(l) }
+#endif
     /// Bundle id активної програми. У тестах підміняється (E2E не вводить у сторонні застосунки).
     var frontBundleID: () -> String? = { NSWorkspace.shared.frontmostApplication?.bundleIdentifier }
     /// Чи активна зараз програма з виключень. Перевіряється на кожній клавіші, перед кожним записом і перед виконанням відкладеної дії.
@@ -100,7 +110,7 @@ final class Monitor {
     func fullScreenTick() {
         fullScreenGate.tick(enabled: pauseInGames)
         guard var p = pendingLanguage else { return }
-        let current = currentLayoutID?() ?? lay.current()?.id
+        let current = activeLayoutID()
         if !p.probed { p.probed = true; p.layout = current }
         pendingLanguage = p
         // Людина друкує, поставила паузу чи сама змінила розкладку, або активна вже інша програма — не чіпаємо.
@@ -135,8 +145,8 @@ final class Monitor {
         guard !excluded.contains(front), let mode = appLanguages.mode(for: front) else { return false }
         guard !secureNow() else { return false }
         guard let target = mode == .ua ? lay.ua : lay.en else { return false }
-        if (currentLayoutID?() ?? lay.current()?.id) == target.id { return false } // уже правильна: нічого не робимо
-        let ok = (appLangSwitch ?? { [self] in switchLayout(toUa: $0) })(mode == .ua)
+        if activeLayoutID() == target.id { return false } // уже правильна: нічого не робимо
+        let ok = switchForApp(toUa: mode == .ua)
         if verbose { log("мова для програми: \(mode.rawValue) \(ok ? "увімкнено" : "не вдалося")") } // bundle id в журнал не пишемо
         return ok
     }
@@ -184,8 +194,23 @@ final class Monitor {
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
     private var tapFailed = false
+#if UASWITCH_QA
     /// Діагностика (лише тести): подія без вмісту — лише номер, затримки й лічильники, жодних клавіш чи тексту.
     var trace: ((String) -> Void)?
+#endif
+    /// У production порожній: повідомлення навіть не складається.
+    private func diag(_ message: @autoclosure () -> String) {
+#if UASWITCH_QA
+        trace?(message())
+#endif
+    }
+    /// `true` — вивід перехопив тест (`dryRun`); у production такого шляху немає.
+    private func intercepted(_ erase: Int, _ text: String) -> Bool {
+#if UASWITCH_QA
+        if let d = dryRun { d(erase, text); return true }
+#endif
+        return false
+    }
     private func ms() -> String { String(format: "%.1f", ProcessInfo.processInfo.systemUptime * 1000) }
     private static let timebase: Double = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return Double(t.numer) / Double(t.denom) }()
     // Подвійний Shift / Ctrl: два незалежні детектори однієї логіки
@@ -230,8 +255,7 @@ final class Monitor {
         later { [self] in
             guard seen == mark, canWrite() else { reset(); return } // людина вже друкує далі або перейшла в інше поле
             earlyTimer?.invalidate(); tailTimer?.invalidate()
-            if let d = dryRun { d(max(0, u.erase - 1), u.text) }
-            else {
+            if !intercepted(max(0, u.erase - 1), u.text) {
                 let src = CGEventSource(stateID: .privateState)
                 for _ in 0..<max(0, u.erase - 1) { post(src, key: 51) }
                 typeString(src, u.text)
@@ -327,10 +351,12 @@ final class Monitor {
         if isExcludedNow() { reset(); stats.skippedExcluded += 1; return } // програма-виняток: слова не збираємо, нічого не чіпаємо
         seen += 1; generation &+= 1 // нова клавіша: усі відкладені дії попереднього стану втрачають чинність
         shiftTap.keyPressed(); ctrlTap.keyPressed()
+#if UASWITCH_QA
         if let tr = trace {
             let evSec = Double(ev.timestamp) * Self.timebase / 1e9
             tr("tap key#\(seen) t=\(ms()) lat=\(String(format: "%.1f", (ProcessInfo.processInfo.systemUptime - evSec) * 1000))ms keys=\(keys.count)")
         }
+#endif
 
         // Secure Input (поле пароля в будь-якій програмі) — нічого не збираємо й не чіпаємо.
         if IsSecureEventInputEnabled() { if !keys.isEmpty { stats.skippedSecure += 1 }; reset(); return }
@@ -454,7 +480,7 @@ final class Monitor {
         earlyTimer?.invalidate()
         let gen = generation // дію прив'язано до цього слова/стану
         earlyTimer = after(Self.settle) { [self] in afterQuiet(Self.settle, gen: gen) { [self] in
-            trace?("early fire t=\(ms()) keys=\(keys.count) sinceHIDKey=\(String(format: "%.1f", CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) * 1000))ms")
+            diag("early fire t=\(ms()) keys=\(keys.count) sinceHIDKey=\(String(format: "%.1f", CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) * 1000))ms")
             guard let r = earlyReady() else { return }
             let from = r.cur.id, s = snap()
             let p = prevFix(from: r.cur, to: r.alt)
@@ -469,17 +495,23 @@ final class Monitor {
     /// Покоління стану: збільшується при reset, stop, паузі й кожній новій клавіші. Відкладена дія прив'язана до покоління,
     /// у якому її запланували, і після будь-якої з цих подій не виконується.
     private(set) var generation = 0
+#if UASWITCH_QA
     /// Скільки відкладених дій скасовано через перевищення очікування тиші (для тестів).
     private(set) var droppedQuiet = 0
+#endif
     /// Скільки секунд пройшло від останнього натискання на справжній клавіатурі (за HID). У тестах підміняється.
     var hidIdle: () -> Double = { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) }
     static let quietLimit = 0.3
+#if UASWITCH_QA
     /// Тільки для тестів: замість синтетичних подій викликає цей блок (скільки стерто, що надруковано).
     var dryRun: ((_ erase: Int, _ text: String) -> Void)?
+#endif
+#if UASWITCH_QA
     /// Тільки для тестів: задати слово з клавіш у розкладці, ніби його щойно набрали.
     func primeWord(codes: [UInt16], layout: Layouts.Source) {
         reset(); keys = codes.map { Key(code: $0, shift: false, caps: false) }; wordLayout = layout; shown = layout; shownCount = codes.count
     }
+#endif
 
     /// Виконати `act`, коли справжня клавіатура мовчить щонайменше `quiet` секунд (за HID, а не за таймером головного потоку).
     /// Слухач лише читає події: літера, яка вже набрана, але ще не дійшла до нашого колбека (головний потік зайнятий),
@@ -495,12 +527,22 @@ final class Monitor {
         if since >= quiet {
             // HID-годинник оновлюється за долі мілісекунди після відправки клавіші: першу «тишу» підтверджуємо ще раз через `confirmDelay`
             if confirm { act(); return }
-            if waited + Self.confirmDelay > Self.quietLimit { droppedQuiet += 1; trace?("quiet dropped t=\(ms())"); return }
+            if waited + Self.confirmDelay > Self.quietLimit {
+#if UASWITCH_QA
+                droppedQuiet += 1
+#endif
+                diag("quiet dropped t=\(ms())"); return
+            }
             _ = after(Self.confirmDelay) { [weak self] in self?.afterQuiet(quiet, gen: g, state: st, waited: waited + Self.confirmDelay, confirm: true, act) }
             return
         }
         let wait = quiet - since + 0.002
-        if waited + wait > Self.quietLimit { droppedQuiet += 1; trace?("quiet dropped t=\(ms()) waited=\(String(format: "%.0f", waited * 1000))ms"); return }
+        if waited + wait > Self.quietLimit {
+#if UASWITCH_QA
+            droppedQuiet += 1
+#endif
+            diag("quiet dropped t=\(ms()) waited=\(String(format: "%.0f", waited * 1000))ms"); return
+        }
         _ = after(wait) { [weak self] in self?.afterQuiet(quiet, gen: g, state: st, waited: waited + wait, act) }
     }
 
@@ -520,7 +562,7 @@ final class Monitor {
             guard let c = lay.char(key: k.code, shift: k.shift, caps: k.caps, in: l) else { reset(); return }
             text.append(c)
         }
-        trace?("fixTail t=\(ms()) erase=\(keys.count - first + trailing) type=\(text.count + trailing)")
+        diag("fixTail t=\(ms()) erase=\(keys.count - first + trailing) type=\(text.count + trailing)")
         let src = CGEventSource(stateID: .privateState)
         for _ in 0..<(keys.count - first + trailing) { post(src, key: 51) }
         typeString(src, text + String(repeating: " ", count: trailing))
@@ -659,7 +701,9 @@ final class Monitor {
     /// Вимкнути справжній Caps Lock (лише якщо він увімкнений: інакше натискання його б увімкнуло).
     private func turnCapsOff() {
         capsOn = false
+#if UASWITCH_QA
         if dryRun != nil { return } // тест: справжній Caps Lock не чіпаємо
+#endif
         let svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching(kIOHIDSystemClass))
         guard svc != 0 else { return }
         defer { IOObjectRelease(svc) }
@@ -678,7 +722,9 @@ final class Monitor {
     /// Захист перед будь-яким записом у чуже поле: Secure Input, поле пароля, той самий застосунок і елемент.
     private func canWrite() -> Bool {
         if isExcludedNow() { reset(); stats.skippedExcluded += 1; return false } // програма-виняток: ніколи нічого не пишемо
+#if UASWITCH_QA
         if dryRun != nil { if Permission.verifyWrite() { return true }; reset(); return false } // тест: нічого не пишемо в систему
+#endif
         guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return false }
         guard focusUnchanged() else { reset(); return false }
         guard Permission.verifyWrite() else { reset(); return false } // без «Доступності» нічого не пишемо й не перемикаємо
@@ -780,9 +826,8 @@ final class Monitor {
         // слово + пробіли після нього; з `prefix` — ще пробіл і попереднє слово, однією заміною
         let erase = shownCount + trailing + (prefix.map { $0.old.count + 1 } ?? 0)
         let typed = (prefix.map { $0.new + " " } ?? "") + text + String(repeating: " ", count: trailing)
-        trace?("replace t=\(ms()) erase=\(erase) type=\(typed.count) keys=\(keys.count)")
-        if let d = dryRun { d(erase, typed) } // тест: лише фіксуємо, що було б надруковано
-        else {
+        diag("replace t=\(ms()) erase=\(erase) type=\(typed.count) keys=\(keys.count)")
+        if !intercepted(erase, typed) {
             for _ in 0..<erase { post(src, key: 51) }
             typeString(src, typed)
         }
@@ -863,7 +908,7 @@ final class Monitor {
         guard lay.select(t) else { ownTarget = nil; return false }
         return true
     }
-    private func selectOwn(_ l: Layouts.Source) { if l.id != currentSource()?.id { ownTarget = l.id }; if let s = selectSource { s(l) } else { lay.select(l) } }
+    private func selectOwn(_ l: Layouts.Source) { if l.id != currentSource()?.id { ownTarget = l.id }; select(l) }
 
     /// Поле пароля за Accessibility (AXSecureTextField) — додатково до Secure Input.
     func secureFieldFocused() -> Bool {

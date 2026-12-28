@@ -90,7 +90,9 @@ final class Layouts {
         return (String(text.map { map[$0] ?? $0 }), toUa)
     }
 
+#if UASWITCH_QA
     func convertText(_ text: String) -> String { convertDirected(text).text }
+#endif
 }
 
 private extension Unicode.GeneralCategory { var isControl: Bool { self == .control } }

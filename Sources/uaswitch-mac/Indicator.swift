@@ -140,9 +140,11 @@ final class Indicator {
     private var excluded: Bool { monitor.excluded.contains(front().id) }
     private var blocked: Bool { secureInput() || excluded }
 
+#if UASWITCH_QA
     /// Чи працює щось періодичне чи підписане на чужі події (для перевірки «спокою»).
     var activeSources: [String] { [ticker != nil ? "таймер" : nil, mouseMonitor != nil ? "миша" : nil, observer != nil ? "AX" : nil, hideTimer != nil ? "гасіння" : nil, scheduled != nil ? "читання" : nil, retry != nil ? "повтор" : nil].compactMap { $0 } }
     var timers: [Timer] { [ticker, scheduled, hideTimer, retry].compactMap { $0 } }
+#endif
 
     // MARK: події
 

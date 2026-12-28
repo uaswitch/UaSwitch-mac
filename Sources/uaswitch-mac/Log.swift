@@ -91,8 +91,10 @@ final class FileLog: @unchecked Sendable {
         f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         return f
     }()
+#if UASWITCH_QA
     /// Лише для тестів: викликається на черзі запису перед кожним рядком.
     var willWrite: () -> Void = {}
+#endif
 
     init(dir: URL) {
         url = dir.appendingPathComponent(Self.fileName)
@@ -102,7 +104,9 @@ final class FileLog: @unchecked Sendable {
     func add(_ event: LogEvent) {
         let date = Date(), text = event.text
         queue.async { [self] in
+#if UASWITCH_QA
             willWrite()
+#endif
             append(Data("\(stamp.string(from: date))  \(text)\n".utf8))
         }
     }

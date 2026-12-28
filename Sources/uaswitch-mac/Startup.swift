@@ -117,16 +117,22 @@ enum Startup {
             guard first else { return }
             first = false
             if activate { NSApp.activate(ignoringOtherApps: true); alert.window.makeKeyAndOrderFront(nil) }
+#if UASWITCH_QA
             onAlertShown(alert.window)
+#endif
         }
         RunLoop.main.add(shown, forMode: .modalPanel)
         defer { shown.invalidate() }
         return alert.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
     }
 
+#if UASWITCH_QA
     /// Лише для тестів: контроль колишньої поведінки (вихід не приймається) і спостереження за показаним вікном.
     nonisolated(unsafe) static var holdsTermination = false
     nonisolated(unsafe) static var onAlertShown: (NSWindow) -> Void = { _ in }
+#else
+    private static let holdsTermination = false
+#endif
 
     static func askInputMonitoring(activate: Bool = true) -> PermissionChoice {
         let p = Permission.inputMonitoring

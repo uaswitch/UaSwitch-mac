@@ -22,9 +22,11 @@ final class DataPaneViewController: PaneViewController {
     let previewLabel = NSTextField(wrappingLabelWithString: "")
     let status = NoticeView()
     let warning = NoticeView()
+#if UASWITCH_QA
     var statusLabel: NSTextField { status.label }
     var warningLabel: NSTextField { warning.label }
     var warningShown: Bool { previewShown && !warning.isHidden }
+#endif
     private let previewArea = NSStackView()
     private let statusArea = NSStackView()
     private var pending: (url: URL, package: Transfer.Package)?
@@ -32,8 +34,10 @@ final class DataPaneViewController: PaneViewController {
     /// Групи «Експорт», «Імпорт», «Скидання»: під час перегляду сховані, щоб зміни й кнопки були на видноті.
     private var groups: [NSView] = []
     var previewShown: Bool { !previewArea.isHidden }
+#if UASWITCH_QA
     var statusShown: Bool { !statusArea.isHidden }
     var statusIsError: Bool { status.kind == .error }
+#endif
 
     private func button(_ id: String, _ title: String, _ run: @escaping () -> Void) -> ActionButton {
         let b = ActionButton.make(title, run)

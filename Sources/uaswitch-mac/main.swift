@@ -1,8 +1,29 @@
 import Cocoa
 import Carbon
 
-// uaswitch-mac — прототип. Режими: (без аргументів) меню-бар | --selftest | --e2e | --uitest [тека скриншотів] | --uitest-system | --uitest-recovery | --status
+// uaswitch-mac. Режими production: (без аргументів) меню-бар | --status.
+// QA-конфігурація (`tools/qa/build.sh`, прапорець UASWITCH_QA) додає: --selftest | --e2e | --uitest [тека скриншотів] | --uitest-system | --uitest-recovery
 let args = CommandLine.arguments.dropFirst()
+
+// Аргументи перевіряються першими: до словників, даних, налаштувань, замка однієї копії й клавіатури
+#if UASWITCH_QA
+// QA-збірка ніколи не запускається як звичайна програма: без тестового режиму вона працювала б зі справжніми даними
+let modes = ["--status", "--selftest", "--e2e", "--uitest", "--uitest-system", "--uitest-recovery", "--uitest-quit-probe"]
+if !args.contains(where: modes.contains) {
+    fputs("QA-збірка UaSwitch запускається лише з тестовим режимом: \(modes.joined(separator: " "))\n", stderr)
+    exit(2)
+}
+// `--uitest-recovery`: справжній порядок запуску на тимчасових даних, без слухача клавіатури, меню-бару й гарячих клавіш.
+// Хибні параметри завершують запуск тут же
+let recoveryTest = RecoveryTest(Array(args))
+#else
+// Аргументи macOS (`-psn_…`, `-AppleLanguages …`) мають один дефіс і не відхиляються
+if let unknown = args.first(where: { $0.hasPrefix("--") && $0 != "--status" }) {
+    fputs("UaSwitch не підтримує аргумент \(unknown). Підтримується лише --status\n", stderr)
+    exit(2)
+}
+#endif
+
 let detector = Detector(), layouts = Layouts()
 
 func loadModel() -> Bool {
@@ -24,16 +45,23 @@ func journalPermissions() {
 }
 
 if args.contains("--status") { _ = loadModel(); print(permissions()); exit(0) }
+#if UASWITCH_QA
 if args.contains("--selftest") { exit(runSelfTest() ? 0 : 1) }
 if args.contains("--uitest-quit-probe") {
     let logDir = args.firstIndex(of: "--log").flatMap { args.indices.contains($0 + 1) ? URL(fileURLWithPath: args[$0 + 1], isDirectory: true) : nil }
     runQuitProbe(held: args.contains("--held"), pressQuit: args.contains("--quit-button"), logDir: logDir)
 }
+#endif
 
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // Звичайний запуск: меню-бар. Лише в ньому причини незапуску показуються вікном
+#if UASWITCH_QA
 let isMenuBar = !["--e2e", "--uitest", "--uitest-system", "--uitest-recovery"].contains(where: args.contains)
+let needsKeyboard = isMenuBar || args.contains("--e2e")
+#else
+let isMenuBar = true, needsKeyboard = true
+#endif
 
 // Файл журналу — лише в звичайному запуску
 if isMenuBar {
@@ -43,14 +71,18 @@ if isMenuBar {
 
 // Клавіатуру слухає лише одна копія. Замок — до відновлення імпорту й читання налаштувань
 var instanceLock: Startup.InstanceLock?
-if isMenuBar || args.contains("--e2e") {
+if needsKeyboard {
     switch Startup.InstanceLock.acquire() {
     case .acquired(let lock): instanceLock = lock
     case .unavailable: journal(.instanceLockUnavailable); log("Не вдалося створити замок однієї копії: запуск без нього")
     case .busy:
         journal(.secondInstance)
         quitJournaled = true
+#if UASWITCH_QA
         if isMenuBar { Startup.reportAlreadyRunning() } else { log("UaSwitch уже запущено: E2E не стартує") }
+#else
+        Startup.reportAlreadyRunning()
+#endif
         exit(4)
     }
 }
@@ -60,13 +92,17 @@ guard loadModel() else {
     exit(2)
 }
 
+#if UASWITCH_QA
 // E2E працює з тимчасовою текою списків: справжні exceptions.txt / force.txt користувача не чіпаємо
 let e2eData = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-e2e-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
 let isTest = args.contains("--e2e") || args.contains("--uitest") || args.contains("--uitest-system")
-// `--uitest-recovery`: справжній порядок запуску на тимчасових даних, без слухача клавіатури, меню-бару й гарячих клавіш
-let recoveryTest = RecoveryTest(Array(args))
 let dataDir = recoveryTest?.dir ?? (isTest ? e2eData : WordList.defaultDir)
 let store = recoveryTest.map { SettingsStore(suiteName: $0.suite) } ?? SettingsStore()
+#else
+let isTest = false
+let dataDir = WordList.defaultDir
+let store = SettingsStore()
+#endif
 // Перерваний імпорт повертаємо до того, як прочитано списки й налаштування
 let recovery = isTest ? nil : Transfer.recover(dir: dataDir, store: store)
 switch recovery {
@@ -77,10 +113,15 @@ case nil: break
 let monitor = Monitor(detector: detector, layouts: layouts, dataDir: dataDir)
 monitor.verbose = true
 // Налаштування зберігаються між запусками (UserDefaults); E2E працює зі стандартними значеннями й справжніх налаштувань не чіпає
+#if UASWITCH_QA
 let settings = recoveryTest == nil ? SettingsController(monitor: monitor, store: store)
     : SettingsController(monitor: monitor, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
+#else
+let settings = SettingsController(monitor: monitor, store: store)
+#endif
 if !isTest { settings.load() }
 
+#if UASWITCH_QA
 if args.contains("--e2e") {
     runE2E(monitor)
 } else if args.contains("--uitest-system") {
@@ -93,6 +134,10 @@ if args.contains("--e2e") {
     runMenuBar(settings)
     if let recovery { DispatchQueue.main.async { showRecovery(recovery, dir: dataDir) } }
 }
+#else
+runMenuBar(settings)
+if let recovery { DispatchQueue.main.async { showRecovery(recovery, dir: dataDir) } }
+#endif
 app.run()
 
 /// Людина має знати, що імпорт не відбувся.

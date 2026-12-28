@@ -5,7 +5,7 @@
 # Для test-run.sh (без справжніх розкладок): E2E_M64_BIN, E2E_M64_SOURCES, E2E_M64_FAKE, E2E_M64_DOMAIN, E2E_M64_PGREP.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)" || exit 2
-BIN="${E2E_M64_BIN:-$ROOT/.build/release/uaswitch-mac}"
+BIN="${E2E_M64_BIN:-$ROOT/.build/qa/release/uaswitch-mac}"
 DOMAIN="${E2E_M64_DOMAIN:-ua.uaswitch.mac}"
 W="" SOURCES="" child="" armed=0 before=""
 
@@ -45,7 +45,7 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-[ -x "$BIN" ] || { echo "Немає $BIN: спершу swift build -c release"; exit 2; }
+[ -x "$BIN" ] || { echo "Немає $BIN: спершу tools/qa/build.sh"; exit 2; }
 # -x: за іменем процесу, з будь-якими аргументами. Чужий екземпляр не завершуємо. 0 — знайдено, 1 — немає, інше — помилка.
 "${E2E_M64_PGREP:-pgrep}" -x uaswitch-mac >/dev/null
 case $? in
