@@ -276,7 +276,7 @@ func runSelfTest() -> Bool {
     check("налаштування: тестовий домен лежить у тимчасовій теці, а не в Preferences", FileManager.default.fileExists(atPath: suite + ".plist") && !FileManager.default.fileExists(atPath: preferences.path), suite)
     TestDefaults.remove(suite)
     check("налаштування: прибирання не лишає файла тестового домену", !FileManager.default.fileExists(atPath: suite + ".plist") && ud.object(forKey: "probe") == nil)
-    func fresh() -> Monitor { Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("monitor-set", isDirectory: true)) }
+    func fresh() -> Monitor { let m = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("monitor-set", isDirectory: true)); m.hidKeyCount = { 0 }; return m }
     func flags(_ m: Monitor) -> [Bool] { SettingsStore.items.map { m[keyPath: $0.path] } }
     let store = SettingsStore(defaults: ud)
     let m0 = fresh()
@@ -698,6 +698,96 @@ func runSelfTest() -> Bool {
         e.afterQuiet(0.02) { fired += 1 }; waitFor { e.droppedQuiet > 0 }; spin(0.1)
         // пара «2 мс + 22 мс» = 24 мс: дванадцять пар і ще 2 мс = 290 мс, наступні 22 мс уже за лімітом
         check("підтвердження: HID постійно «мигає» → дію скасовано за ліміт, не виконано", fired == 0 && e.droppedQuiet == 1 && n == 26, "dropped=\(e.droppedQuiet) polls=\(n)")
+    }
+    // 13в. Нова клавіша між рішенням про тишу й записом (B v0.1.1): нічого не пишемо частково, розкладку не чіпаємо
+    if let en = layouts.en, let ua = layouts.ua {
+        func spin(_ t: Double) { settle(t) }
+        /// `count` — системний лічильник натискань; `inCanWrite` і `afterDecision` — моменти, коли з'являється клавіша.
+        final class Race { var count: UInt32 = 100; var inCanWrite = false; var afterDecision = false; var got: [(Int, String)] = []; var selected: [String] = [] }
+        func make() -> (Monitor, Race) {
+            let m = fresh(), r = Race()
+            m.currentSource = { en }; m.selectSource = { r.selected.append($0.id) } // розкладка «не встигає» перемкнутись: далі літери запізнілі
+            m.frontBundleID = { if r.inCanWrite { r.count += 1 }; return "ua.uaswitch.selftest" }
+            m.hidIdle = { if r.afterDecision { r.count += 1 }; return 1.0 }
+            m.hidKeyCount = { r.count }; m.dryRun = { r.got.append(($0, $1)) }
+            return (m, r)
+        }
+        func key(_ m: Monitor, _ c: UInt16) { let e = CGEvent(keyboardEventSource: nil, virtualKey: c, keyDown: true)!; e.flags = []; m.handle(.keyDown, e) }
+        func ghbd(_ m: Monitor) { for c: UInt16 in [5, 4, 11, 2] { key(m, c) } }
+        check("гонка: Secure Input вимкнено (умова перевірок нижче)", waitFor { !IsSecureEventInputEnabled() })
+        do { let (m, r) = make(); ghbd(m); spin(0.2)
+            check("гонка: без нової клавіші раннє виправлення діє", r.got.count == 1 && r.got[0] == (4, "прив") && r.selected == [ua.id] && m.droppedKeys == 0, "\(r.got)") }
+        for (name, set) in [("після рішення про тишу", { (r: Race, on: Bool) in r.afterDecision = on }), ("під час canWrite", { (r: Race, on: Bool) in r.inCanWrite = on })] {
+            let (m, r) = make(); ghbd(m); set(r, true); spin(0.2)
+            check("гонка, клавіша \(name): ні стирання, ні вставлення, ні перемикання", r.got.isEmpty && r.selected.isEmpty && m.droppedKeys == 1 && m.stats.auto == 0, "got=\(r.got) selected=\(r.selected.count) dropped=\(m.droppedKeys)")
+            set(r, false); key(m, 1); spin(0.2)
+            check("гонка, клавіша \(name): наступна клавіша дійшла → заміна всіх 5 літер", r.got.count == 1 && r.got[0] == (5, "приві") && r.selected == [ua.id] && m.droppedKeys == 1, "\(r.got)")
+        }
+        // власні події збільшують лічильник між операціями: кожна заміна читає його заново
+        do { let (m, r) = make(); ghbd(m); spin(0.2); r.count += 7; key(m, 1); spin(0.2)
+            check("гонка: лічильник, що виріс до наступної клавіші, не скасовує дописування хвоста", r.got.count == 2 && r.got[1] == (1, "і") && m.droppedKeys == 0, "\(r.got)") }
+        for space in [false, true] {
+            let (m, r) = make(); ghbd(m); spin(0.2)
+            var once = false
+            m.frontBundleID = { if once { once = false; r.count += 1 }; return "ua.uaswitch.selftest" }
+            key(m, 1); once = true
+            waitFor { m.droppedKeys == 1 }
+            check("гонка fixTail\(space ? " + пробіл" : ""): хвіст не стерто й не дописано", r.got.count == 1 && m.droppedKeys == 1 && m.stats.tail == 0, "got=\(r.got) dropped=\(m.droppedKeys)")
+            if space { key(m, 49) }
+            spin(0.3)
+            check("гонка fixTail\(space ? " + пробіл" : ""): повторна спроба дописує хвіст цілком, один раз", r.got.count == 2 && r.got[1] == (space ? (2, "і ") : (1, "і")) && m.stats.tail == 1, "got=\(r.got)")
+        }
+        do { let (m, r) = make(); var selection = 0; m.onManualSelection = { selection += 1 }
+            m.primeWord(codes: [5, 4, 11, 2], layout: en); r.inCanWrite = true; m.manualConvert(); r.inCanWrite = false
+            check("гонка, ручне виправлення: нічого не пишемо й не перемикаємо", r.got.isEmpty && r.selected.isEmpty && m.droppedKeys == 1 && m.stats.manual == 0, "\(r.got)")
+            m.manualConvert()
+            check("гонка, ручне виправлення: слово забуто, наступний виклик не чіпає його застарілий стан", r.got.isEmpty && selection == 1) }
+        // Кома (`tryComma`) і скасування через Backspace (`undoNow`) пишуть повз `replace`: та сама звірка. Окремі теки — скасування додає винятки
+        var dirs = 0
+        func isolated(_ layout: Layouts.Source) -> (Monitor, Race) {
+            dirs += 1
+            let (_, r) = make()
+            let m = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("race-\(dirs)", isDirectory: true))
+            m.sentenceCaps = false; m.currentSource = { layout }; m.selectSource = { r.selected.append($0.id) }
+            m.frontBundleID = { if r.inCanWrite { r.count += 1 }; return "ua.uaswitch.selftest" }
+            m.hidIdle = { if r.afterDecision { r.count += 1 }; return 1.0 }
+            m.hidKeyCount = { r.count }; m.dryRun = { r.got.append(($0, $1)) }
+            return (m, r)
+        }
+        func znaiuShcho(_ m: Monitor) { for c: UInt16 in [35, 16, 3, 47, 49, 31, 38, 49] { key(m, c) } } // «знаю що » в UA
+        do { let (m, r) = isolated(ua); znaiuShcho(m); spin(0.2)
+            check("гонка, кома: без нової клавіші — одна кома", r.got.count == 1 && r.got[0] == (4, ", що ") && m.stats.comma == 1, "\(r.got)")
+            key(m, 51); spin(0.1)
+            check("гонка, кома: без нової клавіші Backspace скасовує кому", r.got.count == 2 && r.got[1] == (4, " що ") && m.stats.undone == 1, "\(r.got)") }
+        for (name, set) in [("після рішення про тишу", { (r: Race, on: Bool) in r.afterDecision = on }), ("під час canWrite", { (r: Race, on: Bool) in r.inCanWrite = on })] {
+            let (m, r) = isolated(ua); znaiuShcho(m); set(r, true); spin(0.2); set(r, false)
+            check("гонка, кома, клавіша \(name): нічого не стерто й не вставлено", r.got.isEmpty && r.selected.isEmpty && m.stats.comma == 0, "got=\(r.got) comma=\(m.stats.comma)")
+            key(m, 51); spin(0.1)
+            check("гонка, кома, клавіша \(name): скасованої коми нема чим «скасовувати» — Backspace звичайний", r.got.isEmpty && m.stats.undone == 0, "\(r.got)")
+            key(m, 38); spin(0.2)
+            check("гонка, кома, клавіша \(name): скасована кома пізніше не з'являється", r.got.isEmpty && m.stats.comma == 0, "\(r.got)")
+        }
+        for (name, lateKey) in [("під час canWrite", false), ("між Backspace і відкладеним записом", true)] {
+            let (m, r) = isolated(en); ghbd(m); spin(0.2)
+            r.inCanWrite = !lateKey; key(m, 51); if lateKey { r.count += 1 }; spin(0.1); r.inCanWrite = false
+            check("гонка, Backspace, клавіша \(name): нічого не стерто й не вставлено, розкладку не повернуто", r.got.count == 1 && r.selected == [ua.id], "got=\(r.got) selected=\(r.selected.count)")
+            check("гонка, Backspace, клавіша \(name): скасування не зараховано й виняток не додано", m.stats.undone == 0 && !m.exceptions.contains("ghbd"), "undone=\(m.stats.undone)")
+            key(m, 51); spin(0.1)
+            check("гонка, Backspace, клавіша \(name): наступний Backspace звичайний, застарілого скасування немає", r.got.count == 1 && m.stats.undone == 0, "\(r.got)")
+        }
+        do { let (m, r) = isolated(en); ghbd(m); spin(0.2); key(m, 51); spin(0.1)
+            check("гонка, Backspace: без нової клавіші скасування повне", r.got.count == 2 && r.got[1] == (3, "ghbd") && r.selected == [ua.id, en.id] && m.stats.undone == 1 && m.exceptions.contains("ghbd"), "\(r.got)") }
+    }
+    // 13г. E2E: розпізнавання конфлікту подвійного Ctrl зі скороченням диктування (без читання системних налаштувань)
+    do {
+        func hk(_ mask: UInt64, enabled: Bool = true, type: String = "modifier") -> [String: Any] {
+            ["164": ["enabled": NSNumber(value: enabled), "value": ["type": type, "parameters": [NSNumber(value: mask), NSNumber(value: ~mask)]]]]
+        }
+        check("диктування: Control (будь-який, лівий) — конфлікт", dictationUsesControl(hotkeys: hk(0x40000), dictationEnabled: true) && dictationUsesControl(hotkeys: hk(0x40001), dictationEnabled: true))
+        check("диктування: Command — не конфлікт", !dictationUsesControl(hotkeys: hk(0x100008), dictationEnabled: true))
+        check("диктування: вимкнене, скорочення вимкнене, інший тип чи без запису — не конфлікт",
+              !dictationUsesControl(hotkeys: hk(0x40000), dictationEnabled: false) && !dictationUsesControl(hotkeys: hk(0x40000, enabled: false), dictationEnabled: true)
+                  && !dictationUsesControl(hotkeys: hk(0x40000, type: "standard"), dictationEnabled: true) && !dictationUsesControl(hotkeys: nil, dictationEnabled: true))
     }
     // 14. Регресія: пробіл → wordEnded → afterQuiet (негайне й відкладене виконання, захист поколінням). Без tap, без запису в систему
     if let en = layouts.en {
@@ -1850,7 +1940,7 @@ func runSelfTest() -> Bool {
             m.fixOtherCyrillic = other; m.fixUaInRu = uaInRu; m.sentenceCaps = false
             m.currentSource = { b.cur }; m.selectSource = { b.selected.append($0.id); b.cur = $0 }
             m.frontBundleID = { b.front }; m.excluded = ExcludedApps(["com.example.excluded"])
-            m.hidIdle = { 1.0 }; m.dryRun = { b.got.append(($0, $1)) }
+            m.hidIdle = { 1.0 }; m.hidKeyCount = { 0 }; m.dryRun = { b.got.append(($0, $1)) }
             return (m, b)
         }
         func key(_ m: Monitor, _ c: UInt16) { let e = CGEvent(keyboardEventSource: nil, virtualKey: c, keyDown: true)!; e.flags = []; m.handle(.keyDown, e) }

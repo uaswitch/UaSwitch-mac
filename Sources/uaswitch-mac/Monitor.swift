@@ -251,9 +251,10 @@ final class Monitor {
 
     /// Справжній Backspace застосунок уже обробив (слухач не вміє «з'їдати» клавіші): він стер один символ, решту стираємо й друкуємо оригінал.
     private func undoNow(_ u: Undo) {
-        let mark = seen
+        let mark = seen, count = hidKeyCount()
         later { [self] in
-            guard seen == mark, canWrite() else { reset(); return } // людина вже друкує далі або перейшла в інше поле
+            // людина вже друкує далі (зокрема клавіша, яка ще не дійшла до нас) або перейшла в інше поле
+            guard seen == mark, canWrite(), !keysArrived(since: count) else { reset(); return }
             earlyTimer?.invalidate(); tailTimer?.invalidate()
             if !intercepted(max(0, u.erase - 1), u.text) {
                 let src = CGEventSource(stateID: .privateState)
@@ -498,9 +499,15 @@ final class Monitor {
 #if UASWITCH_QA
     /// Скільки відкладених дій скасовано через перевищення очікування тиші (для тестів).
     private(set) var droppedQuiet = 0
+    /// Скільки замін скасовано, бо між рішенням і записом з'явилось нове натискання (для тестів).
+    private(set) var droppedKeys = 0
 #endif
     /// Скільки секунд пройшло від останнього натискання на справжній клавіатурі (за HID). У тестах підміняється.
     var hidIdle: () -> Double = { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) }
+    /// Системний лічильник натискань (HID): повторна звірка перед записом. У тестах підміняється.
+    var hidKeyCount: () -> UInt32 = { CGEventSource.counterForEventType(.hidSystemState, eventType: .keyDown) }
+    /// Лічильник, з яким `afterQuiet` визнав клавіатуру тихою; чинний лише під час виконання відкладеної дії.
+    private var quietKeyCount: UInt32?
     static let quietLimit = 0.3
 #if UASWITCH_QA
     /// Тільки для тестів: замість синтетичних подій викликає цей блок (скільки стерто, що надруковано).
@@ -523,10 +530,11 @@ final class Monitor {
         let g = gen ?? generation, st = state ?? (keys.count, trailing)
         // покоління, пауза й стан слова мають збігатися з моментом планування — і зараз, і при підтвердженні
         guard g == generation, !paused, st == (keys.count, trailing), !isExcludedNow() else { return }
+        let count = hidKeyCount() // до перевірки тиші: натискання після цього читання виявить звірка перед записом
         let since = hidIdle()
         if since >= quiet {
             // HID-годинник оновлюється за долі мілісекунди після відправки клавіші: першу «тишу» підтверджуємо ще раз через `confirmDelay`
-            if confirm { act(); return }
+            if confirm { quietKeyCount = count; defer { quietKeyCount = nil }; act(); return }
             if waited + Self.confirmDelay > Self.quietLimit {
 #if UASWITCH_QA
                 droppedQuiet += 1
@@ -546,6 +554,18 @@ final class Monitor {
         _ = after(wait) { [weak self] in self?.afterQuiet(quiet, gen: g, state: st, waited: waited + wait, act) }
     }
 
+    /// Остання звірка безпосередньо перед відправкою: перевірки перед записом (`canWrite`, Accessibility) тривають десятки мілісекунд,
+    /// і клавішу, натиснуту за цей час, застосунок отримає раніше за наші Backspace. Гонку це звужує, а не усуває повністю:
+    /// натискання між звіркою й відправкою (або ще не враховане лічильником) лишається непоміченим.
+    private func keysArrived(since count: UInt32) -> Bool {
+        guard hidKeyCount() != count else { return false }
+#if UASWITCH_QA
+        droppedKeys += 1
+#endif
+        diag("write dropped: new key t=\(ms())")
+        return true
+    }
+
     // MARK: хвіст, набраний у старій розкладці (FixTail)
 
     private var hasLate: Bool { keys.contains { $0.late } }
@@ -556,16 +576,22 @@ final class Monitor {
     private func fixTail() {
         tailTimer?.invalidate()
         guard let first = keys.firstIndex(where: { $0.late }), let l = wordLayout else { return }
+        let count = hidKeyCount()
         guard canWrite() else { return }
         var text = ""
         for k in keys[first...] {
             guard let c = lay.char(key: k.code, shift: k.shift, caps: k.caps, in: l) else { reset(); return }
             text.append(c)
         }
-        diag("fixTail t=\(ms()) erase=\(keys.count - first + trailing) type=\(text.count + trailing)")
+        let erase = keys.count - first + trailing, typed = text + String(repeating: " ", count: trailing)
+        diag("fixTail t=\(ms()) erase=\(erase) type=\(typed.count)")
         let src = CGEventSource(stateID: .privateState)
-        for _ in 0..<(keys.count - first + trailing) { post(src, key: 51) }
-        typeString(src, text + String(repeating: " ", count: trailing))
+        // нова клавіша: нічого не пишемо й пробуємо знову, коли вона дійде (пробіл сам таймер хвоста не перезапускає)
+        if keysArrived(since: count) { scheduleTail(); return }
+        if !intercepted(erase, typed) {
+            for _ in 0..<erase { post(src, key: 51) }
+            typeString(src, typed)
+        }
         selectOwn(l); shown = l; screenText = nil
         for i in first..<keys.count { keys[i].late = false }
         stats.tail += 1
@@ -673,12 +699,16 @@ final class Monitor {
     private func tryComma() -> Bool {
         guard autoComma, !commaDone, trailing >= 1, let sh = shown, sh.isUa, let word = onScreen() else { return false }
         let w = Rules.commaWhere(recentWords, word)
+        let count = quietKeyCount ?? hidKeyCount()
         guard w >= 0, canWrite() else { return false }
         let s = snap()
         let tail = (w == 1 ? recentWords[recentWords.count - 1] + " " : "") + word + String(repeating: " ", count: trailing)
-        let src = CGEventSource(stateID: .privateState)
-        for _ in 0..<(tail.count + 1) { post(src, key: 51) }
-        typeString(src, ", " + tail)
+        if keysArrived(since: count) { return false } // кому не ставимо; стан і undo не чіпаємо
+        if !intercepted(tail.count + 1, ", " + tail) {
+            let src = CGEventSource(stateID: .privateState)
+            for _ in 0..<(tail.count + 1) { post(src, key: 51) }
+            typeString(src, ", " + tail)
+        }
         let target = recentWords.count - 1 - w // слово, після якого стала кома
         if target >= 0 && target < recentWords.count { recentWords[target] += "," }
         commaDone = true
@@ -820,13 +850,17 @@ final class Monitor {
 
     @discardableResult
     private func replace(with text: String, layout: Layouts.Source?, auto: Bool, signal: Bool = true, prefix: (old: String, new: String)? = nil) -> Bool {
+        let count = quietKeyCount ?? hidKeyCount()
         guard canWrite() else { return false }
-        earlyTimer?.invalidate(); tailTimer?.invalidate()
         let src = CGEventSource(stateID: .privateState)
         // слово + пробіли після нього; з `prefix` — ще пробіл і попереднє слово, однією заміною
         let erase = shownCount + trailing + (prefix.map { $0.old.count + 1 } ?? 0)
         let typed = (prefix.map { $0.new + " " } ?? "") + text + String(repeating: " ", count: trailing)
         diag("replace t=\(ms()) erase=\(erase) type=\(typed.count) keys=\(keys.count)")
+        // Відкладене автовиправлення лишає стан слова: нова клавіша дійде й запланує його знову. Ручна дія вже могла змінити
+        // стан (`autoFix`, клавіші), тож слово забуваємо — як і при відмові `canWrite`.
+        if keysArrived(since: count) { if !auto { reset() }; return false }
+        earlyTimer?.invalidate(); tailTimer?.invalidate()
         if !intercepted(erase, typed) {
             for _ in 0..<erase { post(src, key: 51) }
             typeString(src, typed)

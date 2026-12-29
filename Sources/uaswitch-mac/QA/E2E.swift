@@ -6,6 +6,15 @@ import Carbon
 /// Тестові рядки — вигадані; реального введення користувача програма не читає.
 /// Код завершення E2E: успіх лише без провалів і без неочікуваних SKIP (пропущена перевірка — не PASS).
 func e2eExitCode(fails: Int, unexpectedSkips: Int) -> Int32 { fails == 0 && unexpectedSkips == 0 ? 0 : 1 }
+/// Диктування macOS зі скороченням «Control двічі» (символьна гаряча клавіша 164) спрацьовує на ті самі синтетичні тапи, що й
+/// подвійний Ctrl: вмикається мікрофон і ламаються перевірки. `hotkeys` — `AppleSymbolicHotKeys` із com.apple.symbolichotkeys.
+/// Без запису 164 (скорочення ніколи не міняли) конфлікт не визначається.
+func dictationUsesControl(hotkeys: [String: Any]?, dictationEnabled: Bool) -> Bool {
+    guard dictationEnabled, let key = hotkeys?["164"] as? [String: Any], (key["enabled"] as? NSNumber)?.boolValue == true,
+          let value = key["value"] as? [String: Any], value["type"] as? String == "modifier",
+          let mask = (value["parameters"] as? [NSNumber])?.first else { return false }
+    return mask.uint64Value & CGEventFlags.maskControl.rawValue != 0
+}
 /// Одиниці CGEvent.timestamp (mach ticks) → наносекунди.
 let stampScale: Double = { var t = mach_timebase_info_data_t(); mach_timebase_info(&t); return Double(t.numer) / Double(t.denom) }()
 /// Незалежний пасивний tap тесту: що й коли отримала система (мітка події і момент отримання). Лише числа, без клавіш і тексту.
@@ -26,6 +35,13 @@ func e2eDiag(_ s: @autoclosure () -> String) {
 
 func runE2E(_ m: Monitor) {
     setvbuf(stdout, nil, _IOLBF, 0) // рядкова буферизація: порядок stdout і stderr у файлі достовірний
+    // Режими з тапами Ctrl (повний прогін, секції 24 і 26, ctrlprobe); системні налаштування лише читаємо.
+    if !["fast", "m64", "m65", "section25"].contains(ProcessInfo.processInfo.environment["UASWITCH_E2E_ONLY"] ?? ""),
+       dictationUsesControl(hotkeys: UserDefaults(suiteName: "com.apple.symbolichotkeys")?.dictionary(forKey: "AppleSymbolicHotKeys"),
+                            dictationEnabled: UserDefaults(suiteName: "com.apple.assistant.support")?.bool(forKey: "Dictation Enabled") ?? false) {
+        log("e2e: диктування macOS увімкнене зі скороченням на Control — тести подвійного Ctrl запускали б його (і мікрофон). Тимчасово змініть скорочення: Системні параметри → Клавіатура → Диктування. Нічого не запускаю.")
+        exit(6)
+    }
     guard m.start() else { log("немає Input Monitoring: \(permissions())"); exit(3) }
     let win = NSWindow(contentRect: NSRect(x: 200, y: 300, width: 520, height: 220), styleMask: [.titled], backing: .buffered, defer: false)
     win.title = "UaSwitch e2e"
@@ -653,9 +669,10 @@ func runE2E(_ m: Monitor) {
             // клік лише всередині власного вікна
             guard win.frame.contains(p2) else { log("e2e: точка кліку поза вікном тесту"); exit(4) }
             let e = CGEvent(mouseEventSource: nil, mouseType: down ? .leftMouseDown : .leftMouseUp, mouseCursorPosition: CGPoint(x: p2.x, y: sh - p2.y), mouseButton: .left)
-            e?.post(tap: .cghidEventTap); pump(0.02)
+            // без pump між натисканням і відпусканням: отримавши mouseDown, NSTextView чекає mouseUp у власному циклі відстеження
+            e?.post(tap: .cghidEventTap)
         }
-        pump(0.4)
+        pump(0.44)
         expect("клік: старе поле без заміни", tv.string, "ghbd")
         expect("клік: нове поле порожнє", tv2.string, "")
         layouts.select(us); pump(0.1)
