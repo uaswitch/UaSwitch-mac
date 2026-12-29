@@ -198,8 +198,8 @@ func selfTestLog(tmp: URL, check: (String, Bool, String) -> Void) {
 
         let probe = PostProbe()
         probe.reenable = { _ in }
-        let e = CGEvent(keyboardEventSource: nil, virtualKey: 0, keyDown: true)!
-        let m = Monitor(detector: detector, layouts: layouts, dataDir: dir("monitor"))
+        let e = keyEvent(0)
+        let m = testMonitor(dir("monitor"))
         got = added { probe.handle(.tapDisabledByTimeout, e); m.handle(.tapDisabledByUserInput, e) }
         ok("вимкнення обох слухачів записується", got == [LogEvent.listenerDisabled(.probe, byTimeout: true).text, LogEvent.listenerDisabled(.keyboard, byTimeout: false).text], "\(got)")
 
@@ -212,7 +212,7 @@ func selfTestLog(tmp: URL, check: (String, Bool, String) -> Void) {
             got = added {
                 for ch in "ghbdsn " {
                     let code = ch == " " ? 49 : Layouts.charKeys.first { layouts.char(key: $0, shift: false, caps: false, in: en) == ch }!
-                    let k = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; k.flags = []
+                    let k = keyEvent(code)
                     m.handle(.keyDown, k); settle(0.05)
                 }
             }

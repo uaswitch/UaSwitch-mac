@@ -10,9 +10,11 @@ enum TestDefaults {
     static let folder: URL = {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("uaswitch-defaults-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        atexit { try? FileManager.default.removeItem(at: TestDefaults.folder) }
+        atexit { TestDefaults.removeFolder() }
         return url
     }()
+
+    static func removeFolder() { try? FileManager.default.removeItem(at: folder) }
 
     static func suite(_ name: String) -> String { folder.appendingPathComponent(prefix + name).path }
 

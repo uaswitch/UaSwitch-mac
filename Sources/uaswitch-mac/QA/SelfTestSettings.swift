@@ -9,7 +9,7 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     ud.removePersistentDomain(forName: suite)
     defer { TestDefaults.remove(suite) }
     let dir = tmp.appendingPathComponent("monitor-m71", isDirectory: true)
-    func fresh() -> Monitor { let m = Monitor(detector: detector, layouts: layouts, dataDir: dir); m.frontBundleID = { "com.example.app" }; return m }
+    func fresh() -> Monitor { let m = testMonitor(dir); m.frontBundleID = { "com.example.app" }; return m }
     func stored(_ key: String) -> Bool? { ud.object(forKey: key) as? Bool }
     let store = SettingsStore(defaults: ud)
 
@@ -135,11 +135,12 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
         }
     }
     ok("дія кожного пункту-перемикача змінює Monitor, сховище й позначку", wrong.isEmpty, "\(wrong)")
-    if let id = t.lastApp?.bundleIdentifier { // остання активна програма машини: лише читається її bundle id
-        let was = m.excluded.contains(id)
-        perform(t.excludeItem); t.menuWillOpen(menu)
-        ok("«Не виправляти в цій програмі»: дія й позначка", m.excluded.contains(id) != was && t.excludeItem.state == (was ? .off : .on))
-    }
+    // Меню бере активну програму машини; Finder (є в кожному графічному сеансі) — запасна, щоб перевірка не зникала, коли такої немає
+    t.lastApp = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.finder").first
+    t.menuWillOpen(menu)
+    let id = t.lastApp?.bundleIdentifier ?? "", was = m.excluded.contains(id) // читається лише bundle id
+    perform(t.excludeItem); t.menuWillOpen(menu)
+    ok("«Не виправляти в цій програмі»: дія й позначка", !id.isEmpty && m.excluded.contains(id) != was && t.excludeItem.state == (was ? .off : .on))
 
     // апостроф і ґ: реальний шлях wordEnded
     guard let ua = layouts.ua else { ok("апостроф і ґ: пропущено, немає української розкладки", false); return }
@@ -150,7 +151,7 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
         var got: [String] = []; mm.dryRun = { got.append($1) }
         mm.currentSource = { ua }; mm.selectSource = { _ in }
         mm.primeWord(codes: codes, layout: ua)
-        mm.handle(.keyDown, CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)!)
+        mm.handle(.keyDown, keyEvent(49))
         settle(0.05)
         return got
     }
@@ -164,11 +165,10 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     guard let en = layouts.en else { ok("переклад EN → UA: пропущено, немає англійської розкладки", false); return }
     final class Out { var got: [(Int, String)] = []; var selected: [String] = []; var cur: Layouts.Source; init(_ c: Layouts.Source) { cur = c } }
     var caseNo = 0
-    func spin() { settle(0.05) }
     /// `word` — як слово читається українською; набирається тими самими клавішами в EN.
     func convert(_ word: String, shiftFirst: Bool = false, _ setup: (Monitor) -> Void = { _ in }) -> (Monitor, Out) {
         caseNo += 1
-        let mm = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("m71-\(caseNo)", isDirectory: true))
+        let mm = testMonitor(tmp.appendingPathComponent("m71-\(caseNo)", isDirectory: true))
         let out = Out(en)
         mm.frontBundleID = { "com.example.app" }; mm.earlySwitch = false; mm.sentenceCaps = false; mm.hidIdle = { 1 }
         mm.dryRun = { out.got.append(($0, $1)) }
@@ -177,13 +177,12 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
         for (i, ch) in word.enumerated() {
             let shift = (i == 0 && shiftFirst) || ch == "!"
             guard let code = Layouts.charKeys.first(where: { layouts.char(key: $0, shift: shift, caps: false, in: ua) == (i == 0 && shiftFirst ? ch.uppercased().first! : ch) }) else { return (mm, out) }
-            let ev = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; ev.flags = shift ? .maskShift : []
+            let ev = keyEvent(code, shift ? .maskShift : [])
             mm.handle(.keyDown, ev)
         }
-        key(mm, 49); spin()
+        key(mm, 49); settle(0.05)
         return (mm, out)
     }
-    func key(_ mm: Monitor, _ code: CGKeyCode) { let ev = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; ev.flags = []; mm.handle(.keyDown, ev) }
     func texts(_ o: Out) -> [String] { o.got.map { $0.1 } }
     func enText(_ w: String) -> String { String(w.map { ch in Layouts.charKeys.first { layouts.char(key: $0, shift: false, caps: false, in: ua) == ch }.flatMap { layouts.char(key: $0, shift: false, caps: false, in: en) } ?? "?" }) }
     for (word, spelled) in [("мясо", "м'ясо"), ("обєкт", "об'єкт"), ("память", "пам'ять"), ("гудзик", "ґудзик")] {
@@ -200,14 +199,14 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
     do { let (_, o) = convert("привіт"); ok("регресія: ghbdsn → привіт без змін написання", texts(o) == ["привіт "], "\(o.got)") }
     do { let (mm, o) = convert("мясо") { $0.autoMode = false }; ok("регресія: автовиправлення вимкнено — нічого", o.got.isEmpty && !mm.autoMode) }
     do { let (_, o) = convert("мясо") { $0.exceptions.add(enText("мясо")) }; ok("регресія: слово-виняток не чіпається", o.got.isEmpty, "\(o.got)") }
-    do { let (mm, o) = convert("мясо"); key(mm, 51); spin()
+    do { let (mm, o) = convert("мясо"); key(mm, 51); settle(0.05)
         ok("скасування Backspace: стерто виправлений текст, повернуто набране й розкладку, слово у винятках",
            o.got.count == 2 && o.got[1] == (5, "\(enText("мясо")) ") && o.selected == [ua.id, en.id] && mm.exceptions.contains(enText("мясо")), "\(o.got) \(o.selected)") }
-    do { let (mm, o) = convert("мясо"); mm.manualConvert(); spin()
+    do { let (mm, o) = convert("мясо"); mm.manualConvert(); settle(0.05)
         ok("скасування подвійним Shift: стерто 5+1 символів, повернуто набране", o.got.count == 2 && o.got[1] == (6, "\(enText("мясо")) ") && mm.exceptions.contains(enText("мясо")), "\(o.got)")
-        mm.manualConvert(); spin()
+        mm.manualConvert(); settle(0.05)
         ok("повторний подвійний Shift: ручний переклад без апострофа (як Toggle у Windows)", o.got.count == 3 && o.got[2] == (5, "мясо "), "\(o.got)") }
-    do { let (mm, o) = convert("мясо") { $0.backspaceUndo = false }; key(mm, 51); spin(); ok("регресія: скасування Backspace вимкнено — нічого не повертає", o.got.count == 1 && !mm.exceptions.contains(enText("мясо")), "\(o.got)") }
+    do { let (mm, o) = convert("мясо") { $0.backspaceUndo = false }; key(mm, 51); settle(0.05); ok("регресія: скасування Backspace вимкнено — нічого не повертає", o.got.count == 1 && !mm.exceptions.contains(enText("мясо")), "\(o.got)") }
 
     // M7.2: власне вікно (`ownUIActive`) і пункт меню; саме вікно перевіряє `--uitest`
     ok("M7.2: у меню є «Налаштування…» (⌘,)", menu.items.first { $0.title == "Налаштування…" }?.keyEquivalent == ",")
@@ -225,7 +224,7 @@ func selfTestSettingsController(detector: Detector, layouts: Layouts, tmp: URL, 
         let ud = UserDefaults(suiteName: suite73)!
         defer { TestDefaults.remove(suite73) }
         var calls: [String] = []
-        let m = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("m73", isDirectory: true))
+        let m = testMonitor(tmp.appendingPathComponent("m73", isDirectory: true))
         let c = SettingsController(monitor: m, store: SettingsStore(defaults: ud), applyHotkeys: { _ in calls.append("apply"); return [] }, unregisterHotkeys: { calls.append("off") })
         c.set(\.doubleShift, false); c.set(\.hotkeyAmount, false); c.set(\.fixCaps, false); _ = c.setToolKey(.translit, 75)
         calls = []; c.resetHotkeys()

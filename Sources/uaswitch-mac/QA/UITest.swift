@@ -4,7 +4,8 @@ import Carbon
 /// Системні панелі AppKit пишуть свої ключі («NSNavPanel…», «NSWindow Frame …») у `UserDefaults.standard`, а в `.app` це
 /// справжній домен налаштувань. UI-тести запам'ятовують ключі з префіксом «NS» до прогону й повертають їх: наявні значення —
 /// як були, нові — прибирають. Інших ключів не чіпають. `atexit` повертає їх і на дострокових виходах через `exit`.
-/// Не повертає: сигнали (Ctrl+C, `SIGTERM`, `SIGHUP`, `SIGKILL`), аварії, `_exit` сторожа в `UITestPermissions.swift`, вимкнення.
+/// Сторож `UITestPermissions.swift` виходить через `abortUITest`, який повертає їх сам.
+/// Не повертає: сигнали (Ctrl+C, `SIGTERM`, `SIGHUP`, `SIGKILL`), аварії, вимкнення.
 /// Фінальна перевірка порівнює домен уже після відновлення, тож проміжних записів «NS» не бачить. Запускати тести лише тоді,
 /// коли інша копія UaSwitch не працює: її зміни ключів «NS» відновлення відкотило б.
 private enum SystemDefaultsKeys {
@@ -30,6 +31,16 @@ private enum SystemDefaultsKeys {
     }
 
     private static func current() -> [String: Any] { UserDefaults.standard.persistentDomain(forName: domain) ?? [:] }
+}
+
+/// Аварійний вихід зі сторожа: `_exit` минає `atexit`, тому ключі «NS» і тестові домени прибираються тут. Головний потік
+/// завис і може тримати замок `UserDefaults`, тож спершу `alarm`: `SIGALRM` завершить процес, навіть якщо прибирання заблокується.
+func abortUITest(_ message: String) -> Never {
+    signal(SIGALRM, SIG_DFL); alarm(5)
+    print(message); fflush(stdout)
+    SystemDefaultsKeys.restore()
+    TestDefaults.removeFolder()
+    _exit(1)
 }
 
 /// Натискання для `NSApp.postEvent`. `NSEvent.keyEvent` лишає в `CGEvent` порожній Unicode-рядок, і на U.S. AppKit не знаходить
@@ -59,6 +70,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         let end = Date().addingTimeInterval(s)
         while Date() < end { if let e = NSApp.nextEvent(matching: .any, until: Date().addingTimeInterval(0.01), inMode: .default, dequeue: true) { NSApp.sendEvent(e) } }
     }
+    func waitPumping(_ p: Process) { while p.isRunning { pump(0.05) } }
     /// Для діагностики передумов: `pump` роздає й справжні події, тож ввід людини під час прогону змінює стан вікон.
     /// HID-стан враховує лише фізичні пристрої, а не події, створені самим тестом.
     func humanInput() -> String {
@@ -621,7 +633,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         let p = words(.exceptions)
         let gate = monitor.ownUIActive, front = monitor.frontBundleID, early = monitor.earlySwitch
         monitor.ownUIActive = { false }; monitor.frontBundleID = { "com.example.other" }
-        monitor.dryRun = { _, _ in }; monitor.hidIdle = { 1 }; monitor.currentSource = { en }; monitor.selectSource = { _ in }; monitor.earlySwitch = false
+        monitor.dryRun = { _, _ in }; monitor.hidIdle = { 1 }; monitor.hidKeyCount = { 0 }; monitor.currentSource = { en }; monitor.selectSource = { _ in }; monitor.earlySwitch = false
         for code: CGKeyCode in [5, 4, 11, 2, 1, 45, 49, 51] { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = []; monitor.handle(.keyDown, e); pump(0.1) }
         pump(1.4)
         check("скасоване Backspace слово з'являється у «Слова-винятки»", keys(p) == ["ghbdsn"], "\(keys(p))")
@@ -1335,7 +1347,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
     check("власне вікно активне — Monitor вважає це виключенням", monitor.ownUIActive() && monitor.isExcludedNow() && !monitor.isExcludedAppNow())
     if let en = monitor.layouts.en {
         var typed = 0, manual = 0
-        monitor.dryRun = { _, _ in typed += 1 }; monitor.hidIdle = { 1 }; monitor.currentSource = { en }; monitor.selectSource = { _ in }; monitor.earlySwitch = false
+        monitor.dryRun = { _, _ in typed += 1 }; monitor.hidIdle = { 1 }; monitor.hidKeyCount = { 0 }; monitor.currentSource = { en }; monitor.selectSource = { _ in }; monitor.earlySwitch = false
         monitor.onManualSelection = { manual += 1 }
         func word() { // «ghbdsn» і пробіл напряму в Monitor, без системних подій
             for code: CGKeyCode in [5, 4, 11, 2, 1, 45, 49] { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = []; monitor.handle(.keyDown, e) }
@@ -1495,9 +1507,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 }
                 pump(1.2) // смуга прокручування встигає сховатись
                 let path = dir.appendingPathComponent("\(file)-\(name).png").path
-                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(window.windowNumber)", path]
-                try? p.run(); while p.isRunning { pump(0.05) }
-                check("знімок \(file)-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
+                check("знімок \(file)-\(name)", screenshot(path, ["-o", "-l\(window.windowNumber)"], wait: waitPumping), path)
             }
             settings.sidebar.select(.hotkeys); pump(0.3)
             NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); pump(0.6) // інакше втрата фокуса припинила б запис
@@ -1506,32 +1516,25 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                                              context: nil, characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: 1)!, atStart: false); pump(0.5) // S — зайнята
             window.makeFirstResponder(settings.sidebar.outline); pump(1.0)
             let hotkeyShot = dir.appendingPathComponent("error-hotkey-\(name).png").path
-            let shoot = Process(); shoot.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); shoot.arguments = ["-x", "-o", "-l\(window.windowNumber)", hotkeyShot]
-            try? shoot.run(); while shoot.isRunning { pump(0.05) }
+            screenshot(hotkeyShot, ["-o", "-l\(window.windowNumber)"], wait: waitPumping)
             check("знімок error-hotkey-\(name)", errorStyle(settings.pane!.view) && FileManager.default.fileExists(atPath: hotkeyShot))
             // M8.1: сторінка й справжній меню-бар (знімок ділянки екрана — тло й колір тексту системні)
             for style in [StatusIcon.text, StatusIcon.flags] {
                 controller.setIconStyle(style)
                 settings.sidebar.select(.appearance); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline); pump(1.0)
                 let path = dir.appendingPathComponent("appearance-\(style)-\(name).png").path
-                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(window.windowNumber)", path]
-                try? p.run(); while p.isRunning { pump(0.05) }
-                check("знімок appearance-\(style)-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
+                check("знімок appearance-\(style)-\(name)", screenshot(path, ["-o", "-l\(window.windowNumber)"], wait: waitPumping), path)
             }
             // M8.3: низ сторінки та сама мітка (та сама панель, що біля курсора; дані підставні)
             if let scroll = settings.pane?.scroll, let document = scroll.documentView {
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, document.frame.height - scroll.contentView.bounds.height))); scroll.reflectScrolledClipView(scroll.contentView); pump(1.2)
                 let path = dir.appendingPathComponent("appearance-bottom-\(name).png").path
-                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(window.windowNumber)", path]
-                try? p.run(); while p.isRunning { pump(0.05) }
-                check("знімок appearance-bottom-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
+                check("знімок appearance-bottom-\(name)", screenshot(path, ["-o", "-l\(window.windowNumber)"], wait: waitPumping), path)
             }
             // M9.6 C: вікно «Що нового» та справжнє повідомлення про невдалу перевірку
             func capture(_ number: Int, _ file: String) -> Bool {
                 let path = dir.appendingPathComponent("\(file)-\(name).png").path
-                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(number)", path]
-                try? p.run(); p.waitUntilExit()
-                return p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path)
+                return screenshot(path, ["-o", "-l\(number)"], wait: { $0.waitUntilExit() })
             }
             let noticeShot = ExceptionNotice(exceptions: monitor.exceptions)
             noticeShot.added("ghbdsn"); pump(0.8)
@@ -1556,14 +1559,10 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
             helpWindow?.close(); pump(0.3)
             settings.sidebar.select(.stats); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); window.makeFirstResponder(settings.sidebar.outline); pump(1.2)
             let statsShot = dir.appendingPathComponent("stats-\(name).png").path
-            let statsProcess = Process(); statsProcess.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); statsProcess.arguments = ["-x", "-o", "-l\(window.windowNumber)", statsShot]
-            try? statsProcess.run(); while statsProcess.isRunning { pump(0.05) }
-            check("знімок stats-\(name)", statsProcess.terminationStatus == 0 && FileManager.default.fileExists(atPath: statsShot), statsShot)
+            check("знімок stats-\(name)", screenshot(statsShot, ["-o", "-l\(window.windowNumber)"], wait: waitPumping), statsShot)
             settings.sidebar.select(.about); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); pump(1.2)
             let aboutShot = dir.appendingPathComponent("about-\(name).png").path
-            let aboutProcess = Process(); aboutProcess.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); aboutProcess.arguments = ["-x", "-o", "-l\(window.windowNumber)", aboutShot]
-            try? aboutProcess.run(); while aboutProcess.isRunning { pump(0.05) }
-            check("знімок about-\(name)", aboutProcess.terminationStatus == 0 && FileManager.default.fileExists(atPath: aboutShot), aboutShot)
+            check("знімок about-\(name)", screenshot(aboutShot, ["-o", "-l\(window.windowNumber)"], wait: waitPumping), aboutShot)
             let big = monitor.indicatorBig
             controller.setIndicatorMode("always")
             for (file, base, caps, large) in [("ua", "UA", false, false), ("en-caps", "EN", true, false), ("ua-big", "UA", true, true)] {
@@ -1575,9 +1574,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                 focus()
                 mark.apply(); pump(0.8)
                 let path = dir.appendingPathComponent("mark-\(file)-\(name).png").path
-                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-l\(mark.panel.windowNumber)", path]
-                try? p.run(); while p.isRunning { pump(0.05) }
-                check("знімок мітки \(file)-\(name): панель не стала ключовою", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path) && mark.visible && !mark.panel.isKeyWindow && window.isKeyWindow, "\(mark.panel.frame)")
+                check("знімок мітки \(file)-\(name): панель не стала ключовою", screenshot(path, ["-l\(mark.panel.windowNumber)"], wait: waitPumping) && mark.visible && !mark.panel.isKeyWindow && window.isKeyWindow, "\(mark.panel.frame)")
                 monitor.indicatorMode = "off"; mark.apply(); monitor.indicatorMode = "always"
             }
             monitor.indicatorBig = big; controller.setIndicatorMode("switch")
@@ -1589,9 +1586,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
                         StatusIcon.show(on: item.button!, style: style, base: base, paused: paused, excluded: excluded, autoPaused: auto); pump(0.8)
                         let f = item.button!.window!.frame, top = NSScreen.screens[0].frame.height - f.maxY
                         let path = dir.appendingPathComponent("menubar-\(style)-\(state).png").path
-                        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-R\(Int(f.minX)),\(Int(top)),\(Int(f.width)),\(Int(f.height))", path]
-                        try? p.run(); while p.isRunning { pump(0.05) }
-                        check("знімок меню-бару \(style) \(state)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), "\(f)")
+                        check("знімок меню-бару \(style) \(state)", screenshot(path, ["-R\(Int(f.minX)),\(Int(top)),\(Int(f.width)),\(Int(f.height))"], wait: waitPumping), "\(f)")
                     }
                 }
                 NSStatusBar.system.removeStatusItem(item)
@@ -1604,9 +1599,7 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
             func capture(_ target: NSWindow, _ file: String) {
                 pump(1.2)
                 let path = dir.appendingPathComponent("\(file)-\(name).png").path
-                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(target.windowNumber)", path]
-                try? p.run(); while p.isRunning { pump(0.05) }
-                check("знімок \(file)-\(name)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
+                check("знімок \(file)-\(name)", screenshot(path, ["-o", "-l\(target.windowNumber)"], wait: waitPumping), path)
             }
             for (section, file) in [(SettingsSection.exceptions, "exceptions-words"), (.force, "force"), (.autoReplace, "autoreplace")] {
                 let p = words(section)
@@ -1715,8 +1708,7 @@ func runRecoveryUITest(_ test: RecoveryTest, _ recovery: Transfer.Recovery?) {
             let buttons = all(content).compactMap { $0 as? NSButton }.filter { !$0.isHidden && !$0.title.isEmpty }
             print("ALERT \(texts.joined(separator: " | ")) || \(buttons.map { $0.title }.joined(separator: ","))")
             if let shot = test.shot {
-                let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(window.windowNumber)", shot]
-                try? p.run(); p.waitUntilExit()
+                screenshot(shot, ["-o", "-l\(window.windowNumber)"], wait: { $0.waitUntilExit() })
             }
             guard let ok = buttons.first else { print("ALERT no-button"); exit(1) }
             print("ACTIVE-IN-ALERT \(NSApp.isActive)")

@@ -17,9 +17,7 @@ private final class FakeField {
     }
 
     private func press(_ code: CGKeyCode, shift: Bool = false) {
-        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!
-        e.flags = shift ? .maskShift : []
-        monitor.handle(.keyDown, e)
+        monitor.handle(.keyDown, keyEvent(code, shift ? .maskShift : []))
     }
     /// `keys` — фізичні клавіші, записані літерами англійської розкладки; на «екран» потрапляє те, що дає поточна.
     func type(_ keys: String) {
@@ -44,7 +42,7 @@ func selfTestParity(detector: Detector, layouts: Layouts, tmp: URL, check: (Stri
     var n = 0
     func field(early: Bool = false, ua: Bool = false, _ setup: (Monitor) -> Void = { _ in }) -> FakeField {
         n += 1
-        let m = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("m\(n)", isDirectory: true))
+        let m = testMonitor(tmp.appendingPathComponent("m\(n)", isDirectory: true))
         setup(m)
         return FakeField(m, layouts, early: early, ua: ua)
     }

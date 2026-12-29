@@ -25,4 +25,5 @@ cp "$2" "$APP/Contents/MacOS/UaSwitch"
 chmod +x "$APP/Contents/MacOS/UaSwitch"
 plutil -replace CFBundleIdentifier -string ua.uaswitch.qa "$APP/Contents/Info.plist"
 codesign --force --sign - "$APP"
-"$APP/Contents/MacOS/UaSwitch" --selftest
+# CHANGELOG у .app не входить: перевірка версії читає його з репозиторію
+UASWITCH_CHANGELOG="$(cd "$(dirname "$0")/../.." && pwd)/CHANGELOG.md" "$APP/Contents/MacOS/UaSwitch" --selftest

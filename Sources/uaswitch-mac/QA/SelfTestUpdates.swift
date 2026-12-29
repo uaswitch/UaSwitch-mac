@@ -133,7 +133,7 @@ func selfTestUpdates(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
     defer { TestDefaults.remove(suite) }
     let store = SettingsStore(defaults: ud)
     var n = 0
-    func fresh() -> Monitor { n += 1; return Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("m\(n)", isDirectory: true)) }
+    func fresh() -> Monitor { n += 1; return testMonitor(tmp.appendingPathComponent("m\(n)", isDirectory: true)) }
     let monitor = fresh()
     let controller = SettingsController(monitor: monitor, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
     let net = FakeTransport()

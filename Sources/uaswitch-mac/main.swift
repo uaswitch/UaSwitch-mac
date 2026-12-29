@@ -57,8 +57,8 @@ let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 // Звичайний запуск: меню-бар. Лише в ньому причини незапуску показуються вікном
 #if UASWITCH_QA
-let isMenuBar = !["--e2e", "--uitest", "--uitest-system", "--uitest-recovery"].contains(where: args.contains)
-let needsKeyboard = isMenuBar || args.contains("--e2e")
+// QA меню-баром не буває: сюди доходять лише --e2e, --uitest, --uitest-system і --uitest-recovery
+let isMenuBar = false, needsKeyboard = args.contains("--e2e")
 #else
 let isMenuBar = true, needsKeyboard = true
 #endif
@@ -79,7 +79,7 @@ if needsKeyboard {
         journal(.secondInstance)
         quitJournaled = true
 #if UASWITCH_QA
-        if isMenuBar { Startup.reportAlreadyRunning() } else { log("UaSwitch уже запущено: E2E не стартує") }
+        log("UaSwitch уже запущено: E2E не стартує")
 #else
         Startup.reportAlreadyRunning()
 #endif
@@ -130,9 +130,6 @@ if args.contains("--e2e") {
     runUITest(monitor, dataDir: e2eData, shots: args.indices.contains(i + 1) ? args[i + 1] : nil)
 } else if let recoveryTest {
     runRecoveryUITest(recoveryTest, recovery)
-} else {
-    runMenuBar(settings)
-    if let recovery { DispatchQueue.main.async { showRecovery(recovery, dir: dataDir) } }
 }
 #else
 runMenuBar(settings)

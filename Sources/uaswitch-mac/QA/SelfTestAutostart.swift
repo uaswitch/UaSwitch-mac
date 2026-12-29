@@ -40,7 +40,7 @@ func selfTestAutostart(tmp: URL, check: (String, Bool, String) -> Void) {
         var refused = false
         if case .unavailable = Autostart.system().state { refused = true }
         ok("тестовий бінарник: автозапуск недоступний", refused)
-    }
+    } else { print("SKIP тестовий бінарник: автозапуск недоступний — перевірка лише поза .app") }
 
     // macOS 12: LaunchAgent
     do {

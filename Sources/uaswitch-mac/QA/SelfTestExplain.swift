@@ -13,7 +13,7 @@ func selfTestExplain(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
     var number = 0
     func fresh(_ setup: (Monitor) -> Void) -> Monitor {
         number += 1
-        let m = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("m\(number)", isDirectory: true))
+        let m = testMonitor(tmp.appendingPathComponent("m\(number)", isDirectory: true))
         m.frontBundleID = { "com.example.app" }; m.hidIdle = { 1 }
         setup(m)
         return m

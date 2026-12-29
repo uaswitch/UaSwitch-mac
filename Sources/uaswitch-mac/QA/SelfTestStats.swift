@@ -98,21 +98,19 @@ func selfTestStats(detector: Detector, layouts: Layouts, tmp: URL, check: (Strin
     ud.removePersistentDomain(forName: suite)
     defer { TestDefaults.remove(suite) }
     d = dir()
-    let m = Monitor(detector: detector, layouts: layouts, dataDir: d)
+    let m = testMonitor(d)
     let c = SettingsController(monitor: m, store: SettingsStore(defaults: ud), applyHotkeys: { _ in [] }, unregisterHotkeys: {})
     ok("статистика лежить поруч зі списками (тимчасова тека)", c.stats.url == d.appendingPathComponent("stats.txt"))
     if let en = layouts.en {
-        func spin(_ t: Double) { settle(t) }
-        func key(_ code: CGKeyCode) -> CGEvent { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = []; return e }
         let word: [UInt16] = [5, 4, 11, 2, 1, 45] // «ghbdsn» → «привіт»
         m.hidIdle = { 1.0 }; m.frontBundleID = { "com.example.allowed" }; m.excluded = ExcludedApps(["com.example.excluded"])
         m.currentSource = { en }; m.selectSource = { _ in }; m.earlySwitch = false; m.dryRun = { _, _ in }
         m.sound = false; m.flash = false // не залежить від перемикачів сигналу
         m.onCorrected = { _ in c.stats.record() }
-        func auto() { m.primeWord(codes: word, layout: en); m.handle(.keyDown, key(49)); spin(0.05) }
+        func auto() { m.primeWord(codes: word, layout: en); m.handle(.keyDown, keyEvent(49)); settle(0.05) }
         auto(); auto()
         ok("кожне автовиправлення — один запис", c.stats.total == 2, "\(c.stats.total)")
-        auto(); m.handle(.keyDown, key(51)); spin(0.05)
+        auto(); m.handle(.keyDown, keyEvent(51)); settle(0.05)
         ok("скасування Backspace нічого не додає й не віднімає", c.stats.total == 3, "\(c.stats.total)")
         m.paused = true; auto(); m.manualConvert(); m.paused = false
         m.frontBundleID = { "com.example.excluded" }; auto()

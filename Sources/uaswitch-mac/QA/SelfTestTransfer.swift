@@ -6,7 +6,7 @@ func crashImportChild(_ spec: String, detector: Detector, layouts: Layouts) -> N
     let a = spec.components(separatedBy: "\n")
     guard a.count == 4, TestDefaults.isTestSuite(a[1]), let ud = CrashingDefaults(suiteName: a[1]) else { exit(2) }
     let stage = a[0]
-    let m = Monitor(detector: detector, layouts: layouts, dataDir: URL(fileURLWithPath: a[2], isDirectory: true))
+    let m = testMonitor(URL(fileURLWithPath: a[2], isDirectory: true))
     let store = SettingsStore(defaults: ud), c = SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
     store.load(into: m)
     guard let package = try? Transfer.read(URL(fileURLWithPath: a[3]), currentKeys: m.toolKeys) else { exit(3) }
@@ -49,7 +49,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
         number += 1
         let ud = UserDefaults(suiteName: "\(suite).\(number)")!
         ud.removePersistentDomain(forName: "\(suite).\(number)")
-        let m = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("t\(number)", isDirectory: true))
+        let m = testMonitor(tmp.appendingPathComponent("t\(number)", isDirectory: true))
         let store = SettingsStore(defaults: ud)
         return (m, SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {}), store)
     }
@@ -154,7 +154,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
         defer {
             TestDefaults.remove(name)
         }
-        let m = Monitor(detector: detector, layouts: layouts, dataDir: dir), store = SettingsStore(defaults: ud)
+        let m = testMonitor(dir), store = SettingsStore(defaults: ud)
         fill(m, SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {}))
         try? "# мій коментар\r\nghbd\r\nшт\r\n".write(to: m.exceptions.url, atomically: true, encoding: .utf8)
         try? FileManager.default.removeItem(at: m.force.url) // списку не було — після відновлення його знов не має бути
@@ -189,7 +189,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
         defer {
             TestDefaults.remove(name)
         }
-        let m = Monitor(detector: detector, layouts: layouts, dataDir: dir), store = SettingsStore(defaults: ud)
+        let m = testMonitor(dir), store = SettingsStore(defaults: ud)
         let c = SettingsController(monitor: m, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
         fill(m, c)
         func bytes() -> [Data?] { Transfer.listURLs(m).map { try? Data(contentsOf: $0) } }
@@ -287,7 +287,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     let (s, sc, ss) = fresh()
     m81("стандартний вигляд — однотонний, як «text» у Windows", s.iconStyle == "text" && styleLines(s, ss) == ["IconStyle=text"])
     sc.setIconStyle("flags"); sc.setIconStyle("сміття")
-    let again = Monitor(detector: detector, layouts: layouts, dataDir: s.exceptions.url.deletingLastPathComponent()); ss.load(into: again)
+    let again = testMonitor(s.exceptions.url.deletingLastPathComponent()); ss.load(into: again)
     m81("вибір зберігається після перезапуску, невідоме значення ігнорується", s.iconStyle == "flags" && again.iconStyle == "flags" && styleLines(s, ss) == ["IconStyle=flags"])
     sc.reset()
     m81("скидання повертає однотонний", s.iconStyle == "text")
@@ -339,8 +339,6 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     // M8.2: сигнал виправлення — одна подія, ті самі випадки, що `Converter.Corrected` у Windows
     func m82(_ name: String, _ v: Bool, _ detail: String = "") { check("M8.2: " + name, v, detail) }
     if let en = layouts.en {
-        func spin(_ t: Double) { settle(t) }
-        func key(_ code: CGKeyCode) -> CGEvent { let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = []; return e }
         let word: [UInt16] = [5, 4, 11, 2, 1, 45] // «ghbdsn» → «привіт»
         var events = 0, typed = 0
         func watched() -> Monitor {
@@ -350,12 +348,12 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
             events = 0; typed = 0; m.dryRun = { _, _ in typed += 1 }; m.onCorrected = { _ in events += 1 }
             return m
         }
-        func auto(_ m: Monitor) { m.primeWord(codes: word, layout: en); m.handle(.keyDown, key(49)); spin(0.05) }
+        func auto(_ m: Monitor) { m.primeWord(codes: word, layout: en); m.handle(.keyDown, keyEvent(49)); settle(0.05) }
         var m = watched(); auto(m)
         m82("автовиправлення — одна подія", typed == 1 && events == 1, "\(typed)/\(events)")
         auto(m); auto(m)
         m82("повторні виправлення рахуються кожне", events == 3, "\(events)")
-        m = watched(); auto(m); m.handle(.keyDown, key(51)); spin(0.05)
+        m = watched(); auto(m); m.handle(.keyDown, keyEvent(51)); settle(0.05)
         m82("скасування Backspace — без події", typed == 2 && events == 1, "\(typed)/\(events)")
         m = watched(); auto(m); m.manualConvert()
         m82("повернення автовиправлення вручну — без події", typed == 2 && events == 1, "\(typed)/\(events)")
@@ -414,7 +412,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
         m82("позначка «\(style)»: на паузі її немає", dot() == nil && icon.title == "⏸")
     }
     func signalLines(_ m: Monitor, _ s: SettingsStore) -> [String] { ((try? Transfer.export(m, windowsLines: s.windowsLines)) ?? "").components(separatedBy: "\r\n").filter { $0.hasPrefix("Sound=") || $0.hasPrefix("Flash=") } }
-    let relaunch = Monitor(detector: detector, layouts: layouts, dataDir: f.exceptions.url.deletingLastPathComponent()); fs.load(into: relaunch)
+    let relaunch = testMonitor(f.exceptions.url.deletingLastPathComponent()); fs.load(into: relaunch)
     m82("вибір переживає перезапуск і йде в експорт ключами Windows", !relaunch.sound && !relaunch.flash && signalLines(f, fs) == ["Sound=false", "Flash=false"], "\(signalLines(f, fs))")
     let (o82, _, os82) = fresh()
     UserDefaults(suiteName: "\(suite).\(number)")!.set(["Sound=false", "Theme=dark", "Flash=true"], forKey: "WindowsSettings"); os82.load(into: o82)
@@ -426,7 +424,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     m82("імпорт із Windows застосовує й називає обидва перемикачі", names.count == 2 && names.allSatisfy { $0.contains("увімкнено → вимкнено") } && !w82.sound && !w82.flash, "\(names)")
     let (imp, ic, ims) = fresh()
     ic.apply(parse("@@@ settings.ini\nSound=true\nFlash=false\n", imp)!.values)
-    let impAgain = Monitor(detector: detector, layouts: layouts, dataDir: imp.exceptions.url.deletingLastPathComponent()); ims.load(into: impAgain)
+    let impAgain = testMonitor(imp.exceptions.url.deletingLastPathComponent()); ims.load(into: impAgain)
     m82("явно імпортовані значення, відмінні від стандартних, зберігаються", impAgain.sound && !impAgain.flash && signalLines(imp, ims) == ["Sound=true", "Flash=false"], "\(signalLines(imp, ims))")
     let silent = parse("@@@ settings.ini\nAutoMode=true\n", imp)!; ic.apply(silent.values)
     m82("файл без Sound і Flash їх не змінює", imp.sound && !imp.flash)
@@ -673,7 +671,7 @@ func selfTestTransfer(detector: Detector, layouts: Layouts, tmp: URL, check: (St
     // сховище, імпорт та експорт
     func markLines(_ m: Monitor, _ s: SettingsStore) -> [String] { ((try? Transfer.export(m, windowsLines: s.windowsLines)) ?? "").components(separatedBy: "\r\n").filter { $0.hasPrefix("Indicator") } }
     imc.setIndicatorMode("text"); imc.set(\.indicatorBig, true); imc.set(\.indicatorHideFullScreen, false)
-    let markAgain = Monitor(detector: detector, layouts: layouts, dataDir: im.exceptions.url.deletingLastPathComponent()); ims83.load(into: markAgain)
+    let markAgain = testMonitor(im.exceptions.url.deletingLastPathComponent()); ims83.load(into: markAgain)
     m83("вибір переживає перезапуск і йде в експорт ключами Windows", markAgain.indicatorMode == "text" && markAgain.indicatorBig && !markAgain.indicatorHideFullScreen
         && markLines(im, ims83) == ["IndicatorBig=true", "IndicatorHideFullScreen=false", "IndicatorMode=text"], "\(markLines(im, ims83))")
     let (o83, _, os83) = fresh()

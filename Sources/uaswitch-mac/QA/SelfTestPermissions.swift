@@ -14,16 +14,12 @@ func selfTestPermissions(tmp: URL, check: (String, Bool, String) -> Void) {
     final class Out { var got: [String] = []; var cur: Layouts.Source; init(_ c: Layouts.Source) { cur = c } }
     func monitor() -> (Monitor, Out) {
         n += 1
-        let m = Monitor(detector: detector, layouts: layouts, dataDir: tmp.appendingPathComponent("m\(n)", isDirectory: true))
+        let m = testMonitor(tmp.appendingPathComponent("m\(n)", isDirectory: true))
         let out = Out(en)
         m.frontBundleID = { "com.example.app" }; m.hidIdle = { 1 }; m.earlySwitch = false; m.sentenceCaps = false
         m.dryRun = { out.got.append($1) }
         m.currentSource = { out.cur }; m.selectSource = { out.cur = $0 }
         return (m, out)
-    }
-    func key(_ m: Monitor, _ code: CGKeyCode) {
-        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)!; e.flags = []
-        m.handle(.keyDown, e)
     }
     /// Набрати латиницею в англійській розкладці.
     func type(_ m: Monitor, _ text: String) {
@@ -206,7 +202,7 @@ func selfTestPermissions(tmp: URL, check: (String, Bool, String) -> Void) {
         ok("звичайна відмова не надсилає подій і скидає позначку", refused && probes == 0 && Permission.accessibility.granted)
 
         let (mp, _) = monitor(); type(mp, "ghbdsn")
-        let e = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true)!
+        let e = keyEvent(49)
         e.setIntegerValueField(.eventSourceUserData, value: PostProbe.tag << 16 | 7)
         let generation = mp.generation
         mp.handle(.keyDown, e)

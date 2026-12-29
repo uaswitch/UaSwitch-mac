@@ -39,10 +39,13 @@ func selfTestHelp(tmp: URL, check: (String, Bool, String) -> Void) {
     asked = []; said = Help.openLog(in: dir) { asked.append($0); return $0.path == dir.path }
     ok("файл нічим відкрити — тека й повідомлення", said?.hasPrefix("Не вдалося відкрити журнал — відкрито його теку") == true, said ?? "nil")
 
-    // CHANGELOG називає поточну версію (у `.app` його немає: тоді перевіряти нічого)
-    var parent = Bundle.main.executableURL?.resolvingSymlinksInPath()
-    while let p = parent, p.path != "/" {
-        parent = p.deletingLastPathComponent()
-        if let log = try? String(contentsOf: parent!.appendingPathComponent("CHANGELOG.md"), encoding: .utf8) { ok("CHANGELOG має розділ поточної версії", log.contains("## \(Product.version)")); break }
+    // CHANGELOG називає поточну версію. У `.app` його немає: шлях передає tools/qa/selftest-dmg.sh, без нього — видимий SKIP
+    var places: [URL] = [], parent = Bundle.main.executableURL?.resolvingSymlinksInPath()
+    while let p = parent, p.path != "/" { parent = p.deletingLastPathComponent(); places.append(parent!.appendingPathComponent("CHANGELOG.md")) }
+    let given = ProcessInfo.processInfo.environment["UASWITCH_CHANGELOG"].map { URL(fileURLWithPath: $0) }
+    if given == nil && Bundle.main.bundleURL.pathExtension == "app" { print("SKIP CHANGELOG: у .app його немає, UASWITCH_CHANGELOG не задано") }
+    else {
+        let log = (given.map { [$0] } ?? places).lazy.compactMap { try? String(contentsOf: $0, encoding: .utf8) }.first
+        ok("CHANGELOG має розділ поточної версії", log?.contains("## \(Product.version)") == true)
     }
 }

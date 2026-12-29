@@ -47,10 +47,8 @@ func permissionUIChecks(controller: SettingsController, settings: SettingsWindow
     func shoot(_ window: Int, _ file: String) {
         guard let shots else { return }
         let path = URL(fileURLWithPath: shots, isDirectory: true).appendingPathComponent(file + ".png").path
-        let p = Process(); p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); p.arguments = ["-x", "-o", "-l\(window)", path]
-        try? p.run()
-        while p.isRunning { usleep(20_000) } // без обертання run loop: знімок робиться й усередині відстеження меню
-        ok("знімок \(file)", p.terminationStatus == 0 && FileManager.default.fileExists(atPath: path), path)
+        // без обертання run loop: знімок робиться й усередині відстеження меню
+        ok("знімок \(file)", screenshot(path, ["-o", "-l\(window)"]) { while $0.isRunning { usleep(20_000) } }, path)
     }
     /// Вікна повідомлень, які зараз видно. Вікно значка меню-бару (`NSStatusBarWindow`) теж має кнопку з назвою, але це не
     /// повідомлення; виключається лише цей клас.
@@ -89,7 +87,7 @@ func permissionUIChecks(controller: SettingsController, settings: SettingsWindow
     }
 
     // сторож: вікно чи меню, що не закрилось, не має лишитися на екрані людини
-    let watchdog = DispatchWorkItem { print("FAIL M9.6 A: вікно чи меню не закрилось, тест зупинено"); fflush(stdout); _exit(1) }
+    let watchdog = DispatchWorkItem { abortUITest("FAIL M9.6 A: вікно чи меню не закрилось, тест зупинено") }
     DispatchQueue.global().asyncAfter(deadline: .now() + 90, execute: watchdog)
     defer { watchdog.cancel() }
     let policy = NSApp.activationPolicy()
