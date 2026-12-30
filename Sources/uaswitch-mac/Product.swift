@@ -4,7 +4,7 @@ import Cocoa
 /// Версія — власна нумерація macOS-версії; ліцензія й правовласники — як у `LICENSE` (звіряє `--selftest`).
 enum Product {
     static let name = "UaSwitch"
-    static let version = "0.1.0"
+    static let version = "0.1.1"
     static let summary = "Виправляє текст, набраний не в тій розкладці."
     /// Профілі звірено з авторами комітів у репозиторіях на GitHub.
     static let developer = (name: "Valentyn Fetisov", url: URL(string: "https://github.com/valenticus")!)
