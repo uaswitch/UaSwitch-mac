@@ -130,10 +130,11 @@ func selfTestPermissions(tmp: URL, check: (String, Bool, String) -> Void) {
 
         // порожній ⌘C і повернення буфера
         func put(_ s: String) { pb.clearContents(); pb.setString(s, forType: .string) }
-        func readSelection() -> SelectionRead? { var r: SelectionRead?; io.read { r = $0 }; _ = waitFor(timeout: 3) { r != nil }; return r }
+        func readSelection(timeout: Double = 3) -> SelectionRead? { var r: SelectionRead?; io.read { r = $0 }; _ = waitFor(timeout: timeout) { r != nil }; return r }
         put("чужий вміст"); var before = pb.changeCount
         io.chord = { _, _ in }
-        let nothing = readSelection(); io.abort()
+        // 0,7 с очікування в `read` — це десятки таймерів поспіль: на повільному runner вони спізнюються. Без відповіді `nothing == nil` — FAIL
+        let nothing = readSelection(timeout: 10); io.abort()
         ok("порожній ⌘C: буфер не переписується", nothing == .empty && pb.changeCount == before && pb.string(forType: .string) == "чужий вміст", "\(pb.changeCount - before)")
         before = pb.changeCount; io.read { _ in }; settle(0.1); io.abort()
         ok("перерване очікування порожнього ⌘C: буфер не переписується", pb.changeCount == before, "\(pb.changeCount - before)")
@@ -144,7 +145,8 @@ func selfTestPermissions(tmp: URL, check: (String, Bool, String) -> Void) {
         _ = readSelection(); put("нова копія людини"); before = pb.changeCount; io.abort()
         ok("нова копія людини після нашої не затирається", pb.changeCount == before && pb.string(forType: .string) == "нова копія людини")
         put("чужий вміст"); io.chord = { _, _ in } // ⌘V нічого не копіює
-        io.write("нове", original: "старе") { _ in }; settle(0.05)
+        // Без паузи: модифікатори не затиснуті, тож `write` кладе текст у буфер ще під час виклику, а таймер повернення (0,25 с) не встигає
+        io.write("нове", original: "старе") { _ in }
         let pasted = pb.string(forType: .string); io.abort()
         ok("перервана вставка повертає буфер", pasted == "нове" && pb.string(forType: .string) == "чужий вміст", "\(pasted ?? "nil") \(pb.string(forType: .string) ?? "nil")")
         settle(0.4)
