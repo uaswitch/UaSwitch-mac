@@ -3,7 +3,7 @@
 _Handoff file for this branch. Only this branch's agent edits it._
 
 ## Status
-v0.1.1, **блок E**: реалізовано (OPT-08, 09, 10, 13, 14; OPT-15 відхилено), попередньо прийнято, аудит GO, умову E-01 виконано (SelfTest 1381/1381, E2E, UITest, UITestSystem, паритети — PASS), коміт «perf: optimize input processing and simplify product code», CI ще чекає — розділ «Блок E» наприкінці. Не комітити й не пушити без запиту.
+v0.1.1, **блок E (оптимізаційна частина): ACCEPTED** (30.12.2026), коміти `773c694` і `69e20e8`, CI 3/3 PASS — підсумок у розділі «Блок E: фінальні результати» наприкінці. Відображення в Launchpad відкладено до фінального QA.
 
 v0.1.1, **блок D (OPT-03): ACCEPTED** (30.12.2026), коміт `7005d8b`, аудит GO, E2E 314/0/0, CI 3/3 PASS — підсумок у розділі «Блок D: фінальні результати» наприкінці.
 
@@ -24,7 +24,7 @@ v0.1.1, блок A (OPT-01 / TST-01): **ACCEPTED** (28.12.2026).
 - `main`, версія (0.1.0) і реліз v0.1.0 не змінювались. Блок B не починати без запиту.
 
 ## Git state
-Гілка `feat/v0.1.1-optimization`. HEAD before state commit: 773c694.
+Гілка `feat/v0.1.1-optimization`. HEAD before state commit: 69e20e8.
 
 ## Що зроблено
 - Один SwiftPM-таргет, дві конфігурації: тести в `Sources/uaswitch-mac/QA/` (17 файлів перенесено без зміни вмісту), у збірку лише з `UASWITCH_QA=1` (`tools/qa/build.sh`, `.build/qa`); тестові режими й точки підміни — під `#if UASWITCH_QA`.
@@ -358,3 +358,15 @@ LOC production: 8566 → OPT-08 8573 (+7) → OPT-09 8578 (+5) → OPT-10 8580 (
 - Виправлено (рішення користувача), лише `QA/SelfTestPermissions.swift`: «перервана вставка» читає буфер одразу після `write`, без паузи; «порожній ⌘C» чекає до 10 с (без відповіді — FAIL). Production і очікувані результати не змінювались.
 - Цільовий запуск (тимчасова копія, лише `selfTestPermissions`): обидва сценарії PASS, 57/58; «меню: пункт-попередження» падає тільки ізольовано, у повних прогонах PASS. Коміт `test:`, CI ще чекає.
 - Артефакти CI, байти: бінарник 2 198 688 (x86_64 1 123 472, arm64 1 051 808), `.app` 3 031 581, DMG 1 814 614, dSYM.zip 5 400 427.
+
+## Блок E: фінальні результати — ACCEPTED (30.12.2026)
+Прийнято оптимізаційну частину. Коміти (підписані): `773c694` «perf: optimize input processing and simplify product code», `69e20e8` «test: stabilize timing-sensitive pasteboard checks».
+
+- OPT-08, 09, 10, 13, 14 впроваджено; OPT-15 відхилено. Production LOC: 8566 → 8575.
+- **Незалежний аудит: GO.** E-01 виконано; E-02 виправлено; E-03, E-04 (Low) задокументовано.
+- **Локально, на коді `773c694`:** SelfTest 1381/1381; E2E 314/0/0; UITest 544/544 (106 знімків); UITestSystem 35/35; паритети texttools, othercyrillic, transfer — PASS; реальні налаштування й дані незмінні.
+- **CI `773c694`** ([52822002795](https://github.com/uaswitch/UaSwitch-mac/actions/runs/52822002795)): x86_64 двічі падав на таймерних перевірках буфера, третя спроба — 3/3 PASS.
+- **CI `69e20e8`** ([52830309223](https://github.com/uaswitch/UaSwitch-mac/actions/runs/52830309223)): **3/3 PASS**, selftest x86_64 і arm64 — 1380/1380.
+- **Артефакти CI `69e20e8`, байти** (версія 0.1.0): бінарник universal 2 198 688; файли `.app` 3 031 581; DMG 1 814 609; dSYM.zip 5 400 427.
+
+Відкрито до передрелізного QA: відображення UaSwitch у Launchpad (і «мертвий» значок `ProbeSecond`), живий QA зібраного пакета, версія 0.1.1 і CHANGELOG у репозиторії. `main`, тег і реліз не змінювались.
