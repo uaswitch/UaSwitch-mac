@@ -24,7 +24,7 @@ v0.1.1, блок A (OPT-01 / TST-01): **ACCEPTED** (28.12.2026).
 - `main`, версія (0.1.0) і реліз v0.1.0 не змінювались. Блок B не починати без запиту.
 
 ## Git state
-Гілка `feat/v0.1.1-optimization`. HEAD before state commit: 9f92a73.
+Гілка `feat/v0.1.1-optimization`. HEAD before state commit: c6253e3.
 
 ## Що зроблено
 - Один SwiftPM-таргет, дві конфігурації: тести в `Sources/uaswitch-mac/QA/` (17 файлів перенесено без зміни вмісту), у збірку лише з `UASWITCH_QA=1` (`tools/qa/build.sh`, `.build/qa`); тестові режими й точки підміни — під `#if UASWITCH_QA`.
@@ -388,3 +388,10 @@ LOC production: 8566 → OPT-08 8573 (+7) → OPT-09 8578 (+5) → OPT-10 8580 (
 - Версія 0.1.1 (`Product.swift`), розділ CHANGELOG, метрики й незакриті перевірки (`docs/development.md`, кінець). Текст релізу — `~/Documents/UaSwitch-Archive/v0.1.1-prerelease/release-notes-v0.1.1.md`.
 - v0.1.0 запущено, дозволи видано заново (журнал 22:12: обидва `true`) — пункт про дозволи закрито.
 - Далі, лише за командою: коміт і push → CI → SHA-256 і розміри з CI в текст релізу → злиття в `main`, тег `v0.1.1`, реліз; dSYM — у приватний архів.
+
+### Релізна збірка 0.1.1 (30.12): готова до merge
+- Коміт `c6253e3` «chore: prepare release v0.1.1» (підписаний), CI [52841687486](https://github.com/uaswitch/UaSwitch-mac/actions/runs/52841687486): **3/3 PASS** з першої спроби, selftest x86_64 і arm64 — 1380/1380.
+- `verify-dmg.sh` на артефактах CI — PASS (SHA-256, склад, версія, архітектури, ad-hoc підпис, UUID dSYM, без тестового коду).
+- Байти: DMG 1 814 629, dSYM.zip 5 400 421, бінарник 2 198 688, `.app` 3 031 581. SHA-256 DMG `cafd665782072ebab3dd7f9f0b573a42e3e3806b2c9866cb5a836ea12a20a2f1`.
+- Приватний архів `~/Documents/UaSwitch-Archive/v0.1.1/`: DMG, `.sha256`, dSYM, текст релізу, логи. **Публікувати саме цей DMG** (повторна збірка дасть іншу суму).
+- Фіналізацію погоджено (30.12): fast-forward у `main`, тег `v0.1.1` на `c6253e3`, реліз — лише чернетка; публікація окремо. Встановлений v0.1.0 не чіпати.
