@@ -9,27 +9,58 @@ final class Detector {
     final class Lang {
         var rank: [String: Int] = [:]
         let alpha: Set<Character>
-        private var tri: [UInt64: Double] = [:]
-        private var bi: [UInt64: Double] = [:]
+        // Біграми й триграми символів алфавіту (плюс «^», «$») — плоскі масиви; решта (у словниках програми
+        // такого немає) — у запасних словниках, тож результат не залежить від вмісту словника.
+        private var slots = [UInt8](repeating: 0, count: 0x500)
+        private var side = 1
+        private var tri: [Double] = [], bi: [Double] = []
+        private var otherTri: [UInt64: Double] = [:], otherBi: [UInt64: Double] = [:]
         private let v: Double
 
         init(words: [String], alphabet: String) {
             alpha = Set(alphabet)
             v = Double(alpha.count + 1)
+            for u in ("^$" + alphabet).unicodeScalars where u.value < 0x500 && slots[Int(u.value)] == 0 {
+                slots[Int(u.value)] = UInt8(side)
+                side += 1
+            }
+            tri = [Double](repeating: 0, count: side * side * side)
+            bi = [Double](repeating: 0, count: side * side)
+            rank.reserveCapacity(words.count)
             var i = 0
+            var s: [UInt32] = []
             for w in words where !w.isEmpty && rank[w] == nil {
                 rank[w] = i
                 let wt = 1.0 / Double(i + 10).squareRoot()
-                let s = Array("^^" + w + "$").map { $0.unicodeScalars.first!.value }
+                // Символ моделі — перший скаляр графема; без комбінованих знаків і CR графеми = скаляри (швидкий шлях)
+                if w.unicodeScalars.allSatisfy(Self.standsAlone) {
+                    s.removeAll(keepingCapacity: true)
+                    s.append(94); s.append(94) // «^^»
+                    for u in w.unicodeScalars { s.append(u.value) }
+                    s.append(36) // «$»
+                } else {
+                    s = Array("^^" + w + "$").map { $0.unicodeScalars.first!.value }
+                }
                 for j in 2..<s.count {
-                    let b = Self.key2(s[j - 2], s[j - 1])
-                    let t = (b << 21) | UInt64(s[j])
-                    tri[t, default: 0] += wt
-                    bi[b, default: 0] += wt
+                    let x = slot(s[j - 2]), y = slot(s[j - 1]), z = slot(s[j])
+                    let pair = x != 0 && y != 0
+                    if pair { bi[x * side + y] += wt } else { otherBi[Self.key2(s[j - 2], s[j - 1]), default: 0] += wt }
+                    if pair && z != 0 { tri[(x * side + y) * side + z] += wt }
+                    else { otherTri[(Self.key2(s[j - 2], s[j - 1]) << 21) | UInt64(s[j]), default: 0] += wt }
                 }
                 i += 1
             }
         }
+
+        private static func standsAlone(_ u: Unicode.Scalar) -> Bool {
+            switch u.value {
+            case 0x0D: return false
+            case 0..<0x300, 0x400..<0x483, 0x48A..<0x530: return true
+            default: return false
+            }
+        }
+
+        private func slot(_ u: UInt32) -> Int { u < 0x500 ? Int(slots[Int(u)]) : 0 }
 
         private static func key2(_ a: UInt32, _ b: UInt32) -> UInt64 { (UInt64(a) << 21) | UInt64(b) }
 
@@ -39,7 +70,17 @@ final class Detector {
         private static func before(_ a: String, _ b: String) -> Bool { a.utf8.lexicographicallyPrecedes(b.utf8) }
 
         func buildPrefixIndex() {
-            let pairs = rank.map { (w: $0.key, wt: 1.0 / Double($0.value + 10).squareRoot()) }.sorted { Self.before($0.w, $1.w) }
+            // Перші 8 байтів слова одним числом: той самий порядок, що й `before`, але порівняння значно дешевші
+            var pairs = rank.map { e -> (key: UInt64, w: String, wt: Double) in
+                var key: UInt64 = 0, shift = 56
+                for byte in e.key.utf8 {
+                    key |= UInt64(byte) << shift
+                    if shift == 0 { break }
+                    shift -= 8
+                }
+                return (key, e.key, 1.0 / Double(e.value + 10).squareRoot())
+            }
+            pairs.sort { $0.key != $1.key ? $0.key < $1.key : Self.before($0.w, $1.w) }
             sorted = pairs.map { $0.w }
             cum = [0]; cum.reserveCapacity(pairs.count + 1)
             for p in pairs { cum.append(cum[cum.count - 1] + p.wt) }
@@ -65,9 +106,11 @@ final class Detector {
             for j in 2..<s.count {
                 let c = s[j]
                 if c != "$" && !alpha.contains(c) { tot += Self.outOfAlphabetValue; continue }
-                let b = Self.key2(s[j - 2].unicodeScalars.first!.value, s[j - 1].unicodeScalars.first!.value)
-                let t = (b << 21) | UInt64(c.unicodeScalars.first!.value)
-                let tc = tri[t] ?? 0, bc = bi[b] ?? 0
+                let p = s[j - 2].unicodeScalars.first!.value, q = s[j - 1].unicodeScalars.first!.value, r = c.unicodeScalars.first!.value
+                let x = slot(p), y = slot(q), z = slot(r)
+                let pair = x != 0 && y != 0
+                let bc = pair ? bi[x * side + y] : otherBi[Self.key2(p, q)] ?? 0
+                let tc = pair && z != 0 ? tri[(x * side + y) * side + z] : otherTri[(Self.key2(p, q) << 21) | UInt64(r)] ?? 0
                 tot += log((tc + Detector.smooth) / (bc + Detector.smooth * v))
             }
             return tot / Double(s.count - 2)
@@ -86,16 +129,30 @@ final class Detector {
     /// Повертає false, якщо словників не знайдено.
     func load() -> Bool {
         guard let dir = Dictionaries.directory() else { return false }
-        ua = Lang(words: Dictionaries.words("uk.txt.gz", in: dir), alphabet: "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя'")
-        en = Lang(words: Dictionaries.words("en.txt.gz", in: dir), alphabet: "abcdefghijklmnopqrstuvwxyz'")
-        for k in Dictionaries.words("apo.txt.gz", in: dir) where k.count > 2 {
-            apoKeys.insert(k)
-            if let q = k.firstIndex(of: "'") { apoFirst.insert(k[k.index(after: q)]) }
+        // Три незалежні частини паралельно; `concurrentPerform` повертається лише коли всі готові
+        var ukrainian: Lang?, english: Lang?
+        DispatchQueue.concurrentPerform(iterations: 3) { part in
+            switch part {
+            case 0:
+                let lang = Lang(words: Dictionaries.words("uk.txt.gz", in: dir), alphabet: "абвгґдеєжзиіїйклмнопрстуфхцчшщьюя'")
+                lang.buildPrefixIndex() // заздалегідь: у tap-колбеку будувати не можна
+                ukrainian = lang
+            case 1:
+                let lang = Lang(words: Dictionaries.words("en.txt.gz", in: dir), alphabet: "abcdefghijklmnopqrstuvwxyz'")
+                lang.buildPrefixIndex()
+                english = lang
+            default:
+                for k in Dictionaries.words("apo.txt.gz", in: dir) where k.count > 2 {
+                    apoKeys.insert(k)
+                    if let q = k.firstIndex(of: "'") { apoFirst.insert(k[k.index(after: q)]) }
+                }
+                for k in Dictionaries.words("g.txt.gz", in: dir) { gKeys.insert(k) }
+                for k in Dictionaries.words("ru.txt.gz", in: dir) where !k.isEmpty { ruSig.insert(k) }
+            }
         }
-        for k in Dictionaries.words("g.txt.gz", in: dir) { gKeys.insert(k) }
-        for k in Dictionaries.words("ru.txt.gz", in: dir) where !k.isEmpty { ruSig.insert(k) }
+        ua = ukrainian
+        en = english
         ready = !ua.rank.isEmpty && !en.rank.isEmpty
-        if ready { ua.buildPrefixIndex(); en.buildPrefixIndex() } // заздалегідь: у tap-колбеку будувати не можна
         return ready
     }
 

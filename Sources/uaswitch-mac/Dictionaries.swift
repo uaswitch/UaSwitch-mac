@@ -35,13 +35,36 @@ enum Dictionaries {
 
     static func words(_ name: String, in dir: URL) -> [String] {
         guard let gz = try? Data(contentsOf: dir.appendingPathComponent(name)), gz.count > 18,
-              let text = gunzip(gz) else { return [] }
-        return text.split(separator: "\n", omittingEmptySubsequences: true)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
+              let bytes = gunzip(gz) else { return [] }
+        return lines(bytes)
+    }
+
+    /// Розбір по байтах UTF-8 (у кілька разів швидший за поділ `String`) з тими самими межами: порожні рядки
+    /// випадають, `\r\n` — не роздільник (для `String` це один графем), пробіли по краях обрізаються.
+    private static func lines(_ bytes: [UInt8]) -> [String] {
+        bytes.withUnsafeBufferPointer { b in
+            var out: [String] = []
+            var start = 0, mayTrim = false
+            for i in 0...b.count {
+                if i == b.count || (b[i] == 0x0A && (i == 0 || b[i - 1] != 0x0D)) {
+                    if i > start {
+                        let line = String(decoding: UnsafeBufferPointer(rebasing: b[start..<i]), as: UTF8.self)
+                        out.append(mayTrim ? line.trimmingCharacters(in: .whitespaces) : line)
+                    }
+                    start = i + 1
+                    mayTrim = false
+                } else {
+                    // ASCII-пробіли й перші байти всіх не-ASCII пробілів; у словах словників їх немає
+                    let c = b[i]
+                    if c <= 0x20 || c == 0xC2 || (c >= 0xE1 && c <= 0xE3) { mayTrim = true }
+                }
+            }
+            return out
+        }
     }
 
     /// gzip = 10-байтний заголовок + raw deflate + 8 байт (CRC32, розмір). Розпаковує системний Compression.framework.
-    private static func gunzip(_ d: Data) -> String? {
+    private static func gunzip(_ d: Data) -> [UInt8]? {
         let b = [UInt8](d)
         guard b[0] == 0x1f, b[1] == 0x8b, b[2] == 8 else { return nil }
         var p = 10
@@ -57,6 +80,6 @@ enum Dictionaries {
                 compression_decode_buffer(dst.baseAddress!, isize, src.baseAddress! + p, b.count - p - 8, nil, COMPRESSION_ZLIB)
             }
         }
-        return n == isize ? String(decoding: out, as: UTF8.self) : nil
+        return n == isize ? out : nil
     }
 }

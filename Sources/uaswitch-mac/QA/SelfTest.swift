@@ -16,6 +16,8 @@ func runSelfTest() -> Bool {
     var fail = 0, total = 0
     func check(_ name: String, _ ok: Bool, _ detail: String = "") { total += 1; if !ok { fail += 1 }; print("\(ok ? "OK  " : "FAIL") \(name) \(detail)") }
 
+    detectorLoadingChecks(detector) { check($0, $1, $2) }
+
     // 1. Розкладки: таблиця ABC/US ↔ Ukrainian-PC зі системних даних
     let word = "ghbdsn"
     check("layouts: ghbdsn → привіт", layouts.convertText(word) == "привіт", layouts.convertText(word))
