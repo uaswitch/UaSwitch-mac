@@ -2,7 +2,7 @@ import AppKit
 
 // Usage: dmg-arrow.swift OUT.png WIDTH HEIGHT CENTER_X CENTER_Y ARROW_WIDTH SCALE
 // Sizes are in points with a top-left origin (Finder content coordinates).
-// Renders an opaque white canvas with a gray arrow whose visible extent
+// Renders an opaque white grayscale canvas with a gray arrow whose visible extent
 // (including round caps) is ARROW_WIDTH points, centered at (CENTER_X, CENTER_Y).
 // SCALE 1 gives a 72 dpi image and SCALE 2 a 144 dpi image of the same point size.
 let args = CommandLine.arguments
@@ -14,8 +14,8 @@ guard args.count == 8,
 }
 guard let rep = NSBitmapImageRep(
     bitmapDataPlanes: nil, pixelsWide: Int(width * scale), pixelsHigh: Int(height * scale),
-    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0) else {
+    bitsPerSample: 8, samplesPerPixel: 1, hasAlpha: false, isPlanar: false,
+    colorSpaceName: .deviceWhite, bytesPerRow: 0, bitsPerPixel: 0) else {
     fatalError("Could not allocate DMG background")
 }
 rep.size = NSSize(width: width, height: height)

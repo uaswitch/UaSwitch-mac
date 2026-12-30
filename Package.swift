@@ -11,6 +11,7 @@ let package = Package(
     platforms: [.macOS(.v12)],
     targets: [
         .executableTarget(name: "uaswitch-mac", path: "Sources/uaswitch-mac", exclude: qa ? [] : ["QA"],
-                          resources: [.copy("Dictionaries"), .copy("Sounds"), .copy("Icon")], swiftSettings: qa ? [.define("UASWITCH_QA")] : [])
+                          resources: [.copy("Dictionaries"), .copy("Sounds"), .copy("Icon")], // -Osize: бінарник менший, а гарячі шляхи не повільніші понад кілька відсотків (виміряно, docs/development.md)
+                          swiftSettings: (qa ? [.define("UASWITCH_QA")] : []) + [.unsafeFlags(["-Osize"], .when(configuration: .release))])
     ]
 )

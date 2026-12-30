@@ -53,6 +53,14 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 30
+      # Тимчасова копія символів: для релізу архів обов'язково зберегти в приватному архіві й не додавати до файлів релізу
+      - uses: actions/upload-artifact@v7
+        with:
+          name: UaSwitch-dSYM
+          path: dist/UaSwitch-*.dSYM.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 90
 
   selftest:
     name: Selftest (${{ matrix.arch }})
@@ -72,6 +80,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: UaSwitch-dmg
+          path: dist
+      - uses: actions/download-artifact@v8
+        with:
+          name: UaSwitch-dSYM
           path: dist
       - uses: actions/download-artifact@v8
         with:

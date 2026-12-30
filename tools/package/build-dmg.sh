@@ -5,6 +5,7 @@
 # лише поза dist/ (оглядовий образ). Застосунок не перезбирає й не перепідписує: спершу tools/package/build-app.sh. DMG не підписується й не нотаризується.
 # Finder не автоматизується й його налаштування не змінюються: .DS_Store пише dmgbuild (версії — dmg-requirements.txt).
 # Повторний запуск дає той самий вміст, але іншу контрольну суму (дати й ідентифікатори тому): публікувати пару з одного запуску.
+# Для universal потрібен і dist/UaSwitch-<версія>.dSYM.zip тієї самої збірки (його створює build-app.sh): verify-dmg.sh звіряє UUID.
 # Запуск з будь-якої теки: tools/package/build-dmg.sh [UaSwitch.app [тека результату]]; типово dist/UaSwitch.app → dist/
 set -euo pipefail
 export LC_ALL=en_US.UTF-8

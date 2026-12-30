@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify the DMG background PNG: pixel scale and dpi, opaque white canvas, arrow position.
+"""Verify the DMG background PNG: grayscale, pixel scale and dpi, opaque white canvas, arrow position.
 
 Usage: test_dmg_background.py BG.png SCALE WIDTH HEIGHT CENTER_X CENTER_Y ARROW_WIDTH APP_X APPS_X ICON_SIZE WIN_H
 Coordinates are Finder content points (top-left origin); values come from dmg-common.sh.
@@ -23,23 +23,22 @@ def read_png(path: str):
         pos += 12 + length
         if kind == b"IHDR":
             width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", body)
-            assert depth == 8 and color in (2, 6) and interlace == 0, f"{path}: unsupported PNG format"
+            assert depth == 8 and color == 0 and interlace == 0, f"{path}: expected an 8-bit grayscale PNG"
         elif kind == b"pHYs":
             ppu, _, unit = struct.unpack(">IIB", body)
             dpi = round(ppu * 0.0254) if unit == 1 else None
         elif kind == b"IDAT":
             idat += body
-    channels = 4 if color == 6 else 3
-    stride = width * channels
+    stride = width  # one byte per pixel
     raw = zlib.decompress(idat)
     rows, prev = [], bytearray(stride)
     for y in range(height):
         base = y * (stride + 1)
         ft, line = raw[base], bytearray(raw[base + 1 : base + 1 + stride])
         for i in range(stride):
-            a = line[i - channels] if i >= channels else 0
+            a = line[i - 1] if i else 0
             b = prev[i]
-            c = prev[i - channels] if i >= channels else 0
+            c = prev[i - 1] if i else 0
             if ft == 1:
                 line[i] = (line[i] + a) & 255
             elif ft == 2:
@@ -53,30 +52,27 @@ def read_png(path: str):
                 line[i] = (line[i] + pred) & 255
         rows.append(line)
         prev = line
-    return width, height, channels, dpi, rows
+    return width, height, dpi, rows
 
 
-def arrow_box(rows, channels, scale):
+def arrow_box(rows, scale):
     xs, ys = [], []
     for y, row in enumerate(rows):
-        for x in range(0, len(row), channels):
-            r, g, b = row[x], row[x + 1], row[x + 2]
-            if channels == 4:
-                assert row[x + 3] == 255, "background must be fully opaque"
-            if (r, g, b) != (255, 255, 255) and max(r, g, b) < 235:
-                xs.append(x // channels)
+        for x, value in enumerate(row):
+            if value < 235:
+                xs.append(x)
                 ys.append(y)
     assert xs, "arrow is not visible"
     return min(xs) / scale, max(xs) / scale + 1 / scale, min(ys) / scale, max(ys) / scale + 1 / scale
 
 
 def check(path, scale, canvas, center, arrow_width, icons, icon_size, win_h):
-    width, height, channels, dpi, rows = read_png(path)
+    width, height, dpi, rows = read_png(path)
     assert (width, height) == (canvas[0] * scale, canvas[1] * scale), f"{path}: wrong pixel size {width}x{height}"
     assert (dpi or 72) == 72 * scale, f"{path}: dpi {dpi}, expected {72 * scale}"
     for x, y in ((0, 0), (width - 1, 0), (0, height - 1), (width - 1, height - 1), (width // 2, height - 1)):
-        assert tuple(rows[y][x * channels : x * channels + 3]) == (255, 255, 255), f"{path}: canvas is not white"
-    left, right, top, bottom = arrow_box(rows, channels, scale)
+        assert rows[y][x] == 255, f"{path}: canvas is not white"
+    left, right, top, bottom = arrow_box(rows, scale)
     tol = 1.0
     assert abs((left + right) / 2 - center[0]) <= tol, f"{path}: arrow x center {(left + right) / 2}"
     assert abs((top + bottom) / 2 - center[1]) <= tol, f"{path}: arrow y center {(top + bottom) / 2}"

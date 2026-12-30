@@ -111,7 +111,9 @@ case .failed: journal(.importRecoveryFailed)
 case nil: break
 }
 let monitor = Monitor(detector: detector, layouts: layouts, dataDir: dataDir)
-monitor.verbose = true
+#if UASWITCH_QA
+monitor.verbose = true // докладні повідомлення в stderr — лише для тестів; файловий журнал від цього не залежить
+#endif
 // Налаштування зберігаються між запусками (UserDefaults); E2E працює зі стандартними значеннями й справжніх налаштувань не чіпає
 #if UASWITCH_QA
 let settings = recoveryTest == nil ? SettingsController(monitor: monitor, store: store)
@@ -216,6 +218,7 @@ func runMenuBar(_ controller: SettingsController) {
     _ = after(Updates.firstDelay) {
         updates.automaticTick()
         let hourly = Timer(timeInterval: Updates.interval, repeats: true) { _ in updates.automaticTick() }
+        hourly.tolerance = Updates.interval / 10
         RunLoop.main.add(hourly, forMode: .common)
     }
     objc_setAssociatedObject(app, "updates", updateUI, .OBJC_ASSOCIATION_RETAIN)

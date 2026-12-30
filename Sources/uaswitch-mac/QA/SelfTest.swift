@@ -450,6 +450,21 @@ func runSelfTest() -> Bool {
             check("PauseInGames: виключена програма лишається виключеною до, під час і після fullscreen", gh().isEmpty && h.isExcludedNow() && h.isExcludedAppNow())
             front = "com.example.allowed"
             check("PauseInGames: автопауза не робить звичайну програму «виключеною» в меню", { h.setGameActive(true); return h.isExcludedNow() && !h.isExcludedAppNow() }())
+            // OPT-04: таймер працює лише тоді, коли його результат на щось впливає; після перерви стан відновлюється одразу
+            let (w, _) = make(); defer { w.stop() }
+            var full = false, probes = 0
+            w.startFullScreenWatch(); w.fullScreenGate.probe = { probes += 1; return full }
+            check("PauseInGames: таймер перевірки запущено", w.fullScreenTimerRunning)
+            w.paused = true; settle(0.4)
+            check("PauseInGames: на ручній паузі таймера й пробників немає", !w.fullScreenTimerRunning && probes == 0)
+            full = true; w.paused = false
+            check("PauseInGames: зняття паузи в повноекранній програмі — автопауза одразу", w.fullScreenTimerRunning && w.autoPaused && probes == 1)
+            w.paused = true; full = false; w.paused = false
+            check("PauseInGames: зняття паузи без fullscreen знімає автопаузу одразу", w.fullScreenTimerRunning && !w.autoPaused)
+            w.pauseInGames = false
+            check("PauseInGames: вимкнено — таймера немає", !w.fullScreenTimerRunning)
+            full = true; w.pauseInGames = true
+            check("PauseInGames: увімкнення запускає таймер із звичайним гістерезисом", w.fullScreenTimerRunning && !w.autoPaused)
         }
     }
     // M6.3: AppLanguages — мова для програм (bundle id); у тестах справжня розкладка машини не змінюється

@@ -9,7 +9,7 @@ final class Monitor {
     static let magic: Int64 = 0x55615377 // «UaSw»: позначка власних синтетичних подій
     let det: Detector, lay: Layouts
     var autoMode = true, earlySwitch = true
-    var paused = false { didSet { generation &+= 1 } } // пауза скасовує всі відкладені дії
+    var paused = false { didSet { generation &+= 1; if paused != oldValue { updateFullScreenTimer(resumed: !paused) } } } // пауза скасовує всі відкладені дії
     // Окремі перемикачі, як у Windows (Settings.cs): ком, пробілів після пунктуації, Caps Lock, двох великих, великої літери на початку речення
     /// `SkipPasswords` у Windows, лише евристика: слова, схожі на пароль («Qwe12rty», «p@ss»), автоматика не чіпає. Поля паролів, Secure Input і AXSecureTextField блокуються завжди, незалежно від цього перемикача.
     var skipPasswords = true
@@ -79,7 +79,7 @@ final class Monitor {
     // M6.2: `PauseInGames` — автоматична пауза у повноекранних програмах. Окрема від ручної `paused`: вихід з fullscreen
     // ручну паузу не знімає, а ручна не заважає автопаузі. Зливається з виключеннями в `isExcludedNow` (як `IsExcludedWindow` у Windows),
     // тож усі наявні перевірки (слухач, подвійні тапи, відкладені дії, `canWrite`, `SelectionTools`) діють без дублювання.
-    var pauseInGames = true { didSet { if pauseInGames != oldValue { generation &+= 1; if !pauseInGames { fullScreenGate.clear() } } } }
+    var pauseInGames = true { didSet { if pauseInGames != oldValue { generation &+= 1; if !pauseInGames { fullScreenGate.clear() }; updateFullScreenTimer() } } }
     /// M9.6 C: раз на добу перевіряти, чи є нова версія (`CheckUpdates`); стандартно вимкнено, як у Windows.
     var checkUpdates = false
     private(set) var gameActive = false
@@ -95,11 +95,26 @@ final class Monitor {
     /// Таймер на головному потоці (не в слухачі подій): 150 мс, див. `FullScreenGate`.
     func startFullScreenWatch() {
         fullScreenGate.probe = { FullScreen.systemProbe(frontPID: NSWorkspace.shared.frontmostApplication?.processIdentifier) }
-        fullScreenTimer?.invalidate()
+        watchStarted = true
         fullScreenWatching = true
+        updateFullScreenTimer()
+    }
+    private var watchStarted = false
+    /// Таймер працює, лише коли його результат на щось впливає: `PauseInGames` увімкнено й немає ручної паузи.
+    private func updateFullScreenTimer(resumed: Bool = false) {
+        guard watchStarted, pauseInGames, !paused else {
+            fullScreenTimer?.invalidate(); fullScreenTimer = nil; pendingLanguage = nil
+            return
+        }
+        guard fullScreenTimer == nil else { return }
+        if resumed { fullScreenGate.resync() }
         let t = Timer(timeInterval: FullScreenGate.interval, repeats: true) { [unowned self] _ in self.fullScreenTick() }
+        t.tolerance = FullScreenGate.timerTolerance
         RunLoop.main.add(t, forMode: .common); fullScreenTimer = t
     }
+#if UASWITCH_QA
+    var fullScreenTimerRunning: Bool { fullScreenTimer != nil }
+#endif
     /// Чи працює таймер fullscreen: тоді мова програми чекає на вердикт гейта саме для неї. У тестах виставляється вручну.
     var fullScreenWatching = false
     /// Мова програми, яка чекає на пробник fullscreen: скільки клавіш було й яка розкладка стояла на першому такті.
@@ -133,6 +148,7 @@ final class Monitor {
         pendingLanguage = nil
         guard !appLanguages.isEmpty, let id = bundleID, appLanguages.mode(for: id) != nil else { return }
         // Поки гейт не перевірив нову програму, його стан стосується попередньої: чекаємо на такти (`fullScreenTick`).
+        if paused { return } // на паузі мову не перемикаємо й вердикту гейта не чекаємо
         if pauseInGames && fullScreenWatching { pendingLanguage = (id, keyDowns, false, nil) } else { scheduleAppLanguage(id) }
     }
 
@@ -314,7 +330,7 @@ final class Monitor {
     /// (tap тримає на нього вказівник без утримування, тому звільняти не зупинивши не можна).
     func stop() {
         paused = true
-        fullScreenTimer?.invalidate(); fullScreenTimer = nil; fullScreenWatching = false; pendingLanguage = nil
+        watchStarted = false; fullScreenTimer?.invalidate(); fullScreenTimer = nil; fullScreenWatching = false; pendingLanguage = nil
         earlyTimer?.invalidate(); tailTimer?.invalidate()
         removeTap()
         reset()

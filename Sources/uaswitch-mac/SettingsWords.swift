@@ -230,6 +230,7 @@ final class WordsPaneViewController: PaneViewController, NSTableViewDataSource, 
         sync()
         // Зовнішні зміни файлу й слова, додані скасуванням, з'являються самі.
         let t = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.reloadIfChanged() }
+        t.tolerance = 0.2
         RunLoop.main.add(t, forMode: .common); timer = t
     }
 

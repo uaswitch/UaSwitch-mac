@@ -1,7 +1,8 @@
 #!/bin/bash
 # Перевіряє готовий dist/UaSwitch-<версія>.dmg (або заданий шлях; поруч має лежати .sha256): суму, образ, склад,
 # оформлення вікна (фон і .DS_Store), Info.plist, ресурси, ліцензії, архітектури, мінімальну macOS і ad-hoc підпис. Нічого не збирає й не змінює.
-# Ресурси звіряються з вихідниками репозиторію. Запуск з будь-якої теки: tools/package/verify-dmg.sh [файл.dmg]
+# Ресурси звіряються з вихідниками репозиторію. Потрібен і архів символів тієї самої збірки (build-app.sh): типово dist/UaSwitch-<версія>.dSYM.zip.
+# Запуск з будь-якої теки: tools/package/verify-dmg.sh [файл.dmg [архів.dSYM.zip]]
 set -euo pipefail
 export LC_ALL=en_US.UTF-8
 START=$PWD
@@ -12,6 +13,8 @@ SRC=Sources/uaswitch-mac
 VERSION=$(sed -nE 's/^ *static let version = "([^"]*)".*/\1/p' "$SRC/Product.swift")
 DMG=${1:-dist/UaSwitch-$VERSION.dmg}
 [ $# -eq 0 ] || case $DMG in /*) ;; *) DMG=$START/$DMG ;; esac
+DSYM_ZIP=${2:-dist/UaSwitch-$VERSION.dSYM.zip}
+[ $# -lt 2 ] || case $DSYM_ZIP in /*) ;; *) DSYM_ZIP=$START/$DSYM_ZIP ;; esac
 
 fail() { echo "НЕ ПРОЙДЕНО: $*" >&2; exit 1; }
 ok() { echo "OK  $*"; }
@@ -21,6 +24,7 @@ ok() { echo "OK  $*"; }
 [ "$(awk '{print $2}' "$DMG.sha256")" = "$(basename "$DMG")" ] || fail "у файлі суми інше ім'я"
 ok "SHA-256"
 hdiutil verify -quiet "$DMG" || fail "hdiutil verify"
+[ "$(hdiutil imageinfo -format "$DMG")" = ULFO ] || fail "формат образу не ULFO"
 ok "цілісність DMG"
 
 WORK=$(mktemp -d)
@@ -87,4 +91,16 @@ for a in x86_64 arm64; do
     grep -qF "(architecture $a):" <<<"$LIBS" || fail "$a: otool не показав залежностей"
 done
 ! grep -q CryptoKit <<<"$LIBS" || fail "залежність CryptoKit (потрібна лише тестам)"
+# Після strip у пакеті майже немає символів, тому повний перелік перевіряється в dSYM саме цього бінарника
+[ -f "$DSYM_ZIP" ] || fail "немає архіву символів $DSYM_ZIP"
+ditto -x -k "$DSYM_ZIP" "$WORK/dsym"
+DWARF=$WORK/dsym/uaswitch-mac.dSYM/Contents/Resources/DWARF/uaswitch-mac
+uuids() { dwarfdump --uuid "$1" | awk '{ print $2, $3 }' | sort; }
+[ -f "$DWARF" ] && [ "$(uuids "$DWARF")" = "$(uuids "$BIN")" ] || fail "dSYM не від цього бінарника"
+for a in x86_64 arm64; do
+    SYMBOLS=$(nm -arch $a -j "$DWARF")
+    grep -q runMenuBar <<<"$SYMBOLS" || fail "$a: у dSYM немає символів програми"
+    ! grep -qE 'runSelfTest|runUITest|runSystemUITest|runE2E|runQuitProbe|TestDefaults|RecoveryTest' <<<"$SYMBOLS" || fail "$a: тестові символи в dSYM"
+done
+ok "dSYM відповідає бінарнику"
 ok "без тестового коду"

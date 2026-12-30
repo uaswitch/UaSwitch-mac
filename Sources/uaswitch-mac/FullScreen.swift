@@ -32,10 +32,11 @@ enum FullScreen {
     }
 
     /// Вікна поточного Space (лише «на екрані», без стільниці). Назви вікон не читаємо.
-    static func systemWindows() -> [WindowInfo] {
-        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return [] }
+    /// `owner` — лише вікна цієї програми: решта відсіюється за PID до розбору словника.
+    static func systemWindows(of owner: pid_t? = nil) -> [WindowInfo] {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [NSDictionary] else { return [] }
         return list.compactMap { d in
-            guard let pid = d[kCGWindowOwnerPID as String] as? Int32, let layer = d[kCGWindowLayer as String] as? Int,
+            guard let pid = d[kCGWindowOwnerPID as String] as? Int32, owner == nil || pid == owner, let layer = d[kCGWindowLayer as String] as? Int,
                   let bd = d[kCGWindowBounds as String] as? NSDictionary, let b = CGRect(dictionaryRepresentation: bd) else { return nil }
             return WindowInfo(pid: pid, layer: layer, alpha: (d[kCGWindowAlpha as String] as? Double) ?? 1, bounds: b)
         }
@@ -44,7 +45,7 @@ enum FullScreen {
     /// Одна перевірка для таймера (головний потік, не слухач подій). Власні вікна UaSwitch не враховуються.
     static func systemProbe(frontPID: pid_t?) -> Bool {
         guard let pid = frontPID, pid != getpid() else { return false }
-        return isFullScreen(frontPID: pid, windows: systemWindows(), displays: systemDisplays())
+        return isFullScreen(frontPID: pid, windows: systemWindows(of: pid), displays: systemDisplays())
     }
 }
 
@@ -52,6 +53,8 @@ enum FullScreen {
 final class FullScreenGate {
     static let interval = 0.15
     static let activateTicks = 4
+    /// Похибка таймера (10 %): дозволяє системі об'єднувати пробудження.
+    static let timerTolerance = 0.015
     var probe: () -> Bool = { false }
     var onChange: ((Bool) -> Void)?
     private(set) var streak = 0
@@ -67,6 +70,13 @@ final class FullScreenGate {
             streak = 0
             if active { active = false; onChange?(false) }
         }
+    }
+
+    /// Після перерви в тактах (ручна пауза): стан такий, ніби таймер не зупинявся, — якщо умова є, автопауза одразу.
+    func resync() {
+        guard probe() else { clear(); return }
+        streak = Self.activateTicks
+        if !active { active = true; onChange?(true) }
     }
 
     func clear() { streak = 0; if active { active = false; onChange?(false) } }

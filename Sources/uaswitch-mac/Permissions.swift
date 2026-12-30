@@ -66,6 +66,7 @@ final class PermissionWatch {
         check()
         timer?.invalidate()
         let t = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in self?.check() }
+        t.tolerance = Self.interval / 5
         RunLoop.main.add(t, forMode: .common); timer = t
     }
 }

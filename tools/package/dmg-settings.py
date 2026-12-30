@@ -11,7 +11,7 @@ import dmgbuild.core as _core
 win_w, win_h = int(defines["win_w"]), int(defines["win_h"])  # noqa: F821
 icon_y = int(defines["icon_y"])  # noqa: F821
 
-format = "UDZO"  # noqa: A001
+format = "ULFO"  # noqa: A001 — LZFSE: менший і швидше монтується, ніж zlib (macOS 10.11+)
 filesystem = "HFS+"
 files = [(defines["app"], "UaSwitch.app")]  # noqa: F821
 symlinks = {"Applications": "/Applications"}

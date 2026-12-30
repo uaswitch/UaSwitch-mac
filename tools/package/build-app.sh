@@ -50,8 +50,14 @@ fi
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$NAME"
-# Таблиця налагоджувальних символів містить шляхи до .o на машині збірки; символи лишаються в .build (dSYM)
-strip -S "$APP/Contents/MacOS/$NAME"
+# Символи для діагностики крешів — окремим архівом поруч із пакетом; verify-dmg.sh звіряє його з бінарником за UUID
+DSYM="$BIN.dSYM"
+uuids() { dwarfdump --uuid "$1" | awk '{ print $2, $3 }' | sort; }
+[ -d "$DSYM" ] && [ "$(uuids "$DSYM")" = "$(uuids "$BIN")" ] || { echo "Немає dSYM цієї збірки: $DSYM" >&2; exit 1; }
+rm -f "dist/$NAME-$VERSION.dSYM.zip"
+ditto -c -k --keepParent "$DSYM" "dist/$NAME-$VERSION.dSYM.zip"
+# Прибираються налагоджувальні (зі шляхами до .o на машині збірки), локальні й Swift-символи; лише ПЕРЕД codesign
+strip -rSTx "$APP/Contents/MacOS/$NAME"
 if LC_ALL=C grep -qaF "$PWD" "$APP/Contents/MacOS/$NAME"; then
     echo "У бінарнику лишився шлях репозиторію" >&2
     exit 1

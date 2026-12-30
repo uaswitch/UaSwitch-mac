@@ -13,8 +13,11 @@ enum StatusIcon {
     static let flagSize = NSSize(width: 18, height: 12)
 
     /// Прапор мови без рамок і тіней, обидва 2:3 (британський офіційно 1:2, але такий виглядає витягнутим). Для інших мов — `nil`.
-    static func flag(_ base: String) -> NSImage? {
-        guard base == "UA" || base == "EN" else { return nil }
+    static func flag(_ base: String) -> NSImage? { base == "UA" ? ukraineFlag : (base == "EN" ? unitedKingdomFlag : nil) }
+    // Один екземпляр на мову: кнопка меню-бару не перемальовує прапор на кожне оновлення
+    private static let ukraineFlag = makeFlag("UA"), unitedKingdomFlag = makeFlag("EN")
+
+    private static func makeFlag(_ base: String) -> NSImage {
         let image = NSImage(size: flagSize, flipped: true) { rect in
             if base == "UA" { ukraine(rect) } else { unitedKingdom(rect) }
             return true
