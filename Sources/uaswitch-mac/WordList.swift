@@ -2,10 +2,12 @@ import Cocoa
 
 /// Ознака стану файлу: якщо змінилось будь-що з цього, файл переписали (або видалили — тоді `nil`).
 struct FileStamp: Equatable {
-    let date: Date, size: Int, node: Int
+    let seconds: Int, nanoseconds: Int, size: Int64, node: UInt64
+    /// Один виклик `stat` (він проходить посилання): перевіряється на кожному зверненні до списку, зокрема під час набору.
     init?(_ url: URL) {
-        guard let a = try? FileManager.default.attributesOfItem(atPath: url.resolvingSymlinksInPath().path), let d = a[.modificationDate] as? Date else { return nil }
-        date = d; size = (a[.size] as? Int) ?? 0; node = (a[.systemFileNumber] as? Int) ?? 0
+        var s = stat()
+        guard url.withUnsafeFileSystemRepresentation({ $0.map { stat($0, &s) == 0 } ?? false }) else { return nil }
+        seconds = s.st_mtimespec.tv_sec; nanoseconds = s.st_mtimespec.tv_nsec; size = s.st_size; node = s.st_ino
     }
 
     /// Атомарний запис: або новий вміст цілком, або старий лишається. Символічне посилання не замінюється звичайним файлом.

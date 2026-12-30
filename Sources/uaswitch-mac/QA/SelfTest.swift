@@ -17,6 +17,8 @@ func runSelfTest() -> Bool {
     func check(_ name: String, _ ok: Bool, _ detail: String = "") { total += 1; if !ok { fail += 1 }; print("\(ok ? "OK  " : "FAIL") \(name) \(detail)") }
 
     detectorLoadingChecks(detector) { check($0, $1, $2) }
+    hotPathChecks(layouts) { check($0, $1, $2) }
+    focusGateChecks(detector, layouts) { check($0, $1, $2) }
 
     // 1. Розкладки: таблиця ABC/US ↔ Ukrainian-PC зі системних даних
     let word = "ghbdsn"

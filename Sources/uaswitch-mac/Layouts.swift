@@ -5,6 +5,8 @@ import Foundation
 final class Layouts {
     struct Source {
         let ref: TISInputSource; let id: String; let isUa: Bool; let language: String
+        /// Таблиця клавіш (`uchr`): береться один раз на джерело; нове джерело після оновлення списку читає свою.
+        fileprivate let keys: CFData?
         /// Російська чи білоруська (основна мова розкладки за TIS): для них діє `TryOtherCyrillic`.
         var isOtherCyrillic: Bool { language == "ru" || language == "be" }
         /// Назва розкладки в системі («Russian – PC»): розрізняє кілька розкладок однієї мови.
@@ -25,7 +27,7 @@ final class Layouts {
     private static func make(_ s: TISInputSource) -> Source {
         let id = prop(s, kTISPropertyInputSourceID) as? String ?? ""
         let langs = prop(s, kTISPropertyInputSourceLanguages) as? [String] ?? []
-        return Source(ref: s, id: id, isUa: langs.first == "uk", language: langs.first ?? "")
+        return Source(ref: s, id: id, isUa: langs.first == "uk", language: langs.first ?? "", keys: prop(s, kTISPropertyUnicodeKeyLayoutData) as! CFData?)
     }
 
     /// Встановлена в системі розкладка за ідентифікатором, навіть вимкнена (нічого не вмикає й не перемикає). Для selftest.
@@ -36,6 +38,7 @@ final class Layouts {
 
     /// Шукає УВІМКНЕНІ розкладки: українську й англійську (віддаємо перевагу US/ABC).
     func refresh() {
+        last = nil
         let filter = [kTISPropertyInputSourceType: kTISTypeKeyboardLayout as CFString,
                       kTISPropertyInputSourceIsEnabled: kCFBooleanTrue!] as CFDictionary
         let list = (TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] ?? []).map(Self.make)
@@ -48,8 +51,11 @@ final class Layouts {
 
     func current() -> Source? {
         guard let s = TISCopyCurrentKeyboardLayoutInputSource()?.takeRetainedValue() else { return nil }
-        return Self.make(s)
+        if let l = last, l.ref === s { return l } // щоразу питаємо систему; кешуються лише властивості того самого джерела
+        last = Self.make(s)
+        return last
     }
+    private var last: Source?
 
     /// `true`, якщо система прийняла перемикання.
     @discardableResult
@@ -57,8 +63,7 @@ final class Layouts {
 
     /// Символ, який дає клавіша в розкладці (nil — мертва клавіша чи керуючий символ).
     func char(key: UInt16, shift: Bool, caps: Bool, in s: Source) -> Character? {
-        guard let dataRef = Self.prop(s.ref, kTISPropertyUnicodeKeyLayoutData) else { return nil }
-        let data = dataRef as! CFData
+        guard let data = s.keys else { return nil }
         let layout = unsafeBitCast(CFDataGetBytePtr(data), to: UnsafePointer<UCKeyboardLayout>.self)
         var dead: UInt32 = 0
         var buf = [UniChar](repeating: 0, count: 8), len = 0

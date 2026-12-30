@@ -172,6 +172,8 @@ final class SelectionTools {
         busy = true
         watchdog = after(6) { [weak self] in self?.busy = false; self?.io.abort() } // читання не завершилось: не блокуємо назавжди
         let f0 = io.focus()
+        // Чи можна досі писати туди, звідки читали: пауза, виняток, пароль, фокус
+        func unchanged() -> Bool { !monitor.paused && !monitor.isExcludedNow() && !isSecure() && (f0?.same(io.focus()) ?? true) }
         io.read { [self] r in
             guard case .text(let text) = r else { io.abort(); finish(r == .unavailable ? .blocked("виділене недоступне") : .noSelection, notify: r == .empty && tool.notifies); return }
             guard text.utf16.count <= Self.maxLength else { io.abort(); finish(.blocked("надто довге виділення")); return }
@@ -179,7 +181,7 @@ final class SelectionTools {
             let result = applied.text
             // Перед записом: нічого не змінилось (дозвіл, пауза, виняток, пароль, фокус)
             guard Permission.verifyWrite() else { io.abort(); finish(.blocked(Self.noAccess)); return }
-            guard !monitor.paused, !monitor.isExcludedNow(), !isSecure(), f0 != nil ? f0!.same(io.focus()) : true else { io.abort(); finish(.blocked("умови змінились")); return }
+            guard unchanged() else { io.abort(); finish(.blocked("умови змінились")); return }
             io.write(result, original: text) { [self] ok in
                 monitor.resetAll()
                 guard ok else { finish(.failed); return }
@@ -187,7 +189,7 @@ final class SelectionTools {
                 // fixLayout: після заміни — розкладка на мову результату. Перед перемиканням знову перевіряємо контекст;
                 // якщо перемкнути не вдалось, текст не чіпаємо вдруге
                 if let toUa = applied.toUa {
-                    guard !monitor.paused, !monitor.isExcludedNow(), !isSecure(), f0 != nil ? f0!.same(io.focus()) : true else { finish(.blocked("умови змінились")); return }
+                    guard unchanged() else { finish(.blocked("умови змінились")); return }
                     let switched = switchLayout(toUa)
                     // Запам'ятовуємо виправлене: повторний тригер у межах 1500 мс додасть слово ліворуч
                     extend = ExtendState(tail: result, at: monitor.clock(), toUa: toUa, focus: io.focus(), caret: io.caretPosition(), inputs: monitor.inputs, bundle: monitor.frontBundleID())
@@ -310,17 +312,13 @@ final class SystemSelectionIO: SelectionIO {
         return SelectionFocus(pid: f.pid, el: f.el, win: win)
     }
     static func focusSnapshot() -> (pid: pid_t, el: AXUIElement?) {
-        let sys = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(sys, 0.15)
-        var f: CFTypeRef?
-        let el: AXUIElement? = AXUIElementCopyAttributeValue(sys, kAXFocusedUIElementAttribute as CFString, &f) == .success ? (f as! AXUIElement?) : nil
-        return (NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0, el)
+        (NSWorkspace.shared.frontmostApplication?.processIdentifier ?? 0, Monitor.systemFocusedElement())
     }
 
     // MARK: читання
 
     func read(_ done: @escaping (SelectionRead) -> Void) {
-        guard allowed else { done(.unavailable); return }
+        // Дозвіл уже перевірив той, хто викликав; перед ⌘C його перевіряє `readViaPasteboard` (після очікування клавіш)
         if useAX, let el = Self.focusSnapshot().el, case .text(let s) = Self.axSelected(el) { lastReadPath = "ax"; done(.text(s)); return }
         lastReadPath = "pasteboard"
         readViaPasteboard(done)
@@ -498,7 +496,7 @@ final class SystemSelectionIO: SelectionIO {
         var cur: CGEventFlags = []
         for (c, f) in mods { cur.insert(f); post(c, down: true, flags: cur, modifier: true) }
         for _ in 0..<max(1, times) { post(key, down: true, flags: cur); post(key, down: false, flags: cur) }
-        for (c, f) in mods.reversed() { cur.remove(f); post(c, down: false, flags: cur, modifier: true); _ = f }
+        for (c, f) in mods.reversed() { cur.remove(f); post(c, down: false, flags: cur, modifier: true) }
     }
 
     /// Чекаємо, поки людина відпустить модифікатори (гаряча клавіша ⌃⌥): інакше ⌘C/⌘V піде разом із ними.

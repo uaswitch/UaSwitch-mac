@@ -412,8 +412,9 @@ final class Monitor {
             }
             if keys.isEmpty {
                 wordLayout = cur; shown = cur
-                blocked = secureFieldFocused()
-                focus = focusNow()
+                let here = focusNow() // один запит до Accessibility і для поля пароля, і для фокуса
+                blocked = here.el.map(isSecureElement) ?? false
+                focus = here
                 // Мова змінилась між словами в тому самому полі, і це зробили не ми — отже, людина сама (Windows: `Word.ManualLayout`)
                 if let f = focus, let last = lastLayout, last != cur.id, ownTarget != cur.id, let lf = lastFocus, Self.sameFocus(lf, f) { manualLayout = true }
                 if ownTarget == cur.id { ownTarget = nil }
@@ -705,7 +706,7 @@ final class Monitor {
 
     /// `SpellUa` у Windows: апостроф і «ґ» за словником (з урахуванням перемикачів) для слова з можливими розділовими знаками в кінці.
     func spelledUa(_ text: String) -> String? {
-        let core = Rules.trimEnd(text, ".,!?;:\")»")
+        let core = Rules.trimEnd(text, Rules.trailingPunct)
         guard let f = det.fixSpelling(core, apo: "'", apostrophe: fixApostrophe, g: fixG), f.count >= core.count else { return nil }
         return f + String(text.dropFirst(core.count))
     }
@@ -766,13 +767,13 @@ final class Monitor {
     func looksSecret(_ s: String) -> Bool { skipPasswords && Rules.looksLikeSecret(s) }
 
     /// Захист перед будь-яким записом у чуже поле: Secure Input, поле пароля, той самий застосунок і елемент.
-    private func canWrite() -> Bool {
+    func canWrite() -> Bool { // internal: перевіряють тести
         if isExcludedNow() { reset(); stats.skippedExcluded += 1; return false } // програма-виняток: ніколи нічого не пишемо
 #if UASWITCH_QA
         if dryRun != nil { if Permission.verifyWrite() { return true }; reset(); return false } // тест: нічого не пишемо в систему
 #endif
         guard !IsSecureEventInputEnabled(), !secureFieldFocused() else { stats.skippedSecure += 1; reset(); return false }
-        guard focusUnchanged() else { reset(); return false }
+        guard focusUnchanged() else { reset(); return false } // окремий, найсвіжіший запит фокуса — не об'єднувати з перевіркою пароля
         guard Permission.verifyWrite() else { reset(); return false } // без «Доступності» нічого не пишемо й не перемикаємо
         return true
     }
@@ -930,7 +931,15 @@ final class Monitor {
         }
     }
 
-    private func focusedElement() -> AXUIElement? {
+    /// Звернення до Accessibility; підміняються лише в тестовій збірці.
+#if UASWITCH_QA
+    var focusedElement: () -> AXUIElement? = Monitor.systemFocusedElement
+    var isSecureElement: (AXUIElement) -> Bool = Monitor.isSecureField
+#else
+    private func focusedElement() -> AXUIElement? { Self.systemFocusedElement() }
+    private func isSecureElement(_ el: AXUIElement) -> Bool { Self.isSecureField(el) }
+#endif
+    static func systemFocusedElement() -> AXUIElement? {
         let sys = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(sys, 0.15)
         var f: CFTypeRef?
@@ -961,8 +970,8 @@ final class Monitor {
     private func selectOwn(_ l: Layouts.Source) { if l.id != currentSource()?.id { ownTarget = l.id }; select(l) }
 
     /// Поле пароля за Accessibility (AXSecureTextField) — додатково до Secure Input.
-    func secureFieldFocused() -> Bool {
-        guard let el = focusedElement() else { return false }
+    func secureFieldFocused() -> Bool { focusedElement().map(isSecureElement) ?? false }
+    static func isSecureField(_ el: AXUIElement) -> Bool {
         var sub: CFTypeRef?
         AXUIElementCopyAttributeValue(el, kAXSubroleAttribute as CFString, &sub)
         return (sub as? String) == (kAXSecureTextFieldSubrole as String)

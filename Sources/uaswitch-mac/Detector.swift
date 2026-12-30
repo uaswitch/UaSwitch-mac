@@ -180,7 +180,7 @@ final class Detector {
     }
 
     static func normalize(_ s: String) -> String { s.replacingOccurrences(of: "’", with: "'").replacingOccurrences(of: "ʼ", with: "'") }
-    private static let punct = Array(".,!?;:\")»"), curPunctExtra = Array("/?&^$#*")
+    private static let punct = Array(Rules.trailingPunct), curPunctExtra = Array("/?&^$#*")
 
     /// Чим закінчилось порівняння двох прочитань (порядок перевірок — як у `ShouldConvert`).
     enum Judgement: Equatable {
