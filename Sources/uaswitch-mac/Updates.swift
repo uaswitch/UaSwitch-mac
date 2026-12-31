@@ -140,8 +140,10 @@ final class Updates {
     private(set) var checking = false
     private var manual = false
 
-    /// Вікно «Що нового» (лише після ручної перевірки чи з меню).
+    /// Вікно «Що нового» після ручної перевірки (з фокусом).
     var showRelease: (Release) -> Void = { _ in }
+    /// Нова версія, знайдена автоматично: те саме вікно, але без захоплення фокуса.
+    var announceRelease: (Release) -> Void = { _ in }
     /// Повідомлення про результат ручної перевірки без нової версії.
     var showResult: (UpdateOutcome) -> Void = { _ in }
     var onChange: () -> Void = {}
@@ -187,17 +189,18 @@ final class Updates {
         case .failed(let why): journal(.updateFailed(why, reply.error))
         }
         if case .failed = outcome {} else { controller.lastUpdateCheck = today() }
-        var open: Release?
+        var open: Release?, announce: Release?
         switch outcome {
         case .newer(let release):
             if byHand { available = release; open = release }
-            else if controller.skippedVersion != release.version.description { available = release }
+            else if controller.skippedVersion != release.version.description { available = release; announce = release }
         case .current, .noReleases: available = nil
         case .failed: break // знайдене раніше лишається в меню
         }
         notify() // до вікон: інтерфейс уже знає, що запит закінчився
         if let open { showRelease(open) }
         else if byHand { showResult(outcome) }
+        else if let announce { announceRelease(announce) } // не частіше разу на добу: стільки ж, скільки перевірка
     }
 
     func skip(_ release: Release) {

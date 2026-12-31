@@ -37,7 +37,10 @@ final class ReleaseWindowController: NSObject, NSWindowDelegate {
 
     init(current: AppVersion) { self.current = current }
 
-    func show(_ r: Release) {
+    /// `activate: false` — автоматичний показ: вікно з'являється, але не забирає клавіатуру, тож набраний у чужій програмі
+    /// Enter не натисне «Завантажити DMG». Уже відкрите вікно тієї самої версії не перестворюється.
+    func show(_ r: Release, activate: Bool = true) {
+        if !activate, window != nil, release?.version == r.version { return }
         window?.delegate = nil; window?.close()
         release = r
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 400), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -81,8 +84,8 @@ final class ReleaseWindowController: NSObject, NSWindowDelegate {
         w.setContentSize(NSSize(width: 720, height: 400))
         w.center()
         window = w
-        NSApp.activate(ignoringOtherApps: true)
-        w.makeKeyAndOrderFront(nil)
+        if activate { NSApp.activate(ignoringOtherApps: true); w.makeKeyAndOrderFront(nil) }
+        else { NSApp.unhideWithoutActivation(); w.orderFrontRegardless() } // програма могла бути схована після інших вікон
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -105,6 +108,8 @@ final class UpdateUI {
         releaseWindow.skip = { [weak updates] in updates?.skip($0) }
         releaseWindow.onClose = { UpdateUI.giveFocusBack() }
         updates.showRelease = { [weak self] in self?.releaseWindow.show($0) }
+        // поверх вікна повідомлення друге не відкривається: лишається пункт меню, а вікно — з наступною денною перевіркою
+        updates.announceRelease = { [weak self] r in if NSApp.modalWindow == nil { self?.releaseWindow.show(r, activate: false) } }
         updates.showResult = { [weak self] in self?.report($0) }
     }
 

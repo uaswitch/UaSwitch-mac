@@ -1026,11 +1026,11 @@ private func uiTest(_ monitor: Monitor, dataDir: URL, shots: String?) {
         settings.sidebar.select(.general); pump(0.2)
         guard let p = settings.pane, let auto = p.switches["CheckUpdates"], let button = p.buttons["checkUpdates"], let menuItem = menu.items.first(where: { $0.title == "Перевірити оновлення…" })
         else { check("M9.6 C: перемикач, кнопка й пункт меню", false); exit(1) }
-        check("M9.6 C: автоперевірка стандартно вимкнена, запитів немає", auto.state == .off && !monitor.checkUpdates && net.requests.isEmpty && button.title == "Перевірити оновлення" && button.isEnabled && layoutProblems().isEmpty, "\(layoutProblems())")
+        check("M9.6 C: автоперевірка стандартно увімкнена, запитів немає", auto.state == .on && monitor.checkUpdates && net.requests.isEmpty && button.title == "Перевірити оновлення" && button.isEnabled && layoutProblems().isEmpty, "\(layoutProblems())")
         auto.performClick(nil); pump(0.1)
-        let on = monitor.checkUpdates && ud.object(forKey: "CheckUpdates") as? Bool == true
+        let off = !monitor.checkUpdates && ud.object(forKey: "CheckUpdates") as? Bool == false
         auto.performClick(nil); pump(0.1)
-        check("M9.6 C: перемикач зберігається й сам запиту не робить", on && !monitor.checkUpdates && net.requests.isEmpty)
+        check("M9.6 C: перемикач зберігається й сам запиту не робить", off && monitor.checkUpdates && net.requests.isEmpty)
 
         perform(menuItem); pump(0.2)
         check("M9.6 C: пункт меню — один запит; кнопка «Перевіряємо…», вікно відповідає", net.requests.count == 1 && !button.isEnabled && button.title == "Перевіряємо…" && updateAlerts.isEmpty)

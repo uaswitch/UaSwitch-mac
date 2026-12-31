@@ -80,8 +80,8 @@ final class Monitor {
     // ручну паузу не знімає, а ручна не заважає автопаузі. Зливається з виключеннями в `isExcludedNow` (як `IsExcludedWindow` у Windows),
     // тож усі наявні перевірки (слухач, подвійні тапи, відкладені дії, `canWrite`, `SelectionTools`) діють без дублювання.
     var pauseInGames = true { didSet { if pauseInGames != oldValue { generation &+= 1; if !pauseInGames { fullScreenGate.clear() }; updateFullScreenTimer() } } }
-    /// M9.6 C: раз на добу перевіряти, чи є нова версія (`CheckUpdates`); стандартно вимкнено, як у Windows.
-    var checkUpdates = false
+    /// M9.6 C: раз на добу перевіряти, чи є нова версія (`CheckUpdates`); з 0.1.2 стандартно увімкнено (у Windows — вимкнено).
+    var checkUpdates = true
     private(set) var gameActive = false
     var autoPaused: Bool { pauseInGames && gameActive }
     var onAutoPauseChanged: (() -> Void)?

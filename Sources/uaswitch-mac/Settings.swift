@@ -43,7 +43,7 @@ final class SettingsStore {
         Item(key: "Flash", path: \.flash, standard: true, inverted: false),
         Item(key: "IndicatorBig", path: \.indicatorBig, standard: false, inverted: false),
         Item(key: "IndicatorHideFullScreen", path: \.indicatorHideFullScreen, standard: true, inverted: false),
-        Item(key: "CheckUpdates", path: \.checkUpdates, standard: false, inverted: false),
+        Item(key: "CheckUpdates", path: \.checkUpdates, standard: true, inverted: false),
         // Лише macOS-меню: у Settings.cs окремих ключів для них немає
         Item(key: "BackspaceUndo", path: \.backspaceUndo, standard: true, inverted: false),
         Item(key: "UndoAddsException", path: \.undoAddsException, standard: true, inverted: false),

@@ -140,10 +140,15 @@ func selfTestUpdates(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
     var day = "2026-01-01"
     let updates = Updates(controller: controller, current: current, transport: net.send, today: { day }, onMain: { $0() })
     var shown: [Release] = [], results: [UpdateOutcome] = [], changes = 0
+    var announced: [Release] = []
     updates.showRelease = { shown.append($0) }; updates.showResult = { results.append($0) }; updates.onChange = { changes += 1 }
+    updates.announceRelease = { announced.append($0) }
 
+    ok("стандартно увімкнено й без запису", monitor.checkUpdates && ud.object(forKey: "CheckUpdates") == nil)
+    controller.set(\.checkUpdates, false)
     updates.automaticTick()
-    ok("стандартно вимкнено: жодного запиту", !monitor.checkUpdates && net.requests.isEmpty)
+    let kept = fresh(); store.load(into: kept)
+    ok("вимкнена людиною лишається вимкненою: жодного запиту", !kept.checkUpdates && ud.object(forKey: "CheckUpdates") as? Bool == false && net.requests.isEmpty)
     controller.set(\.checkUpdates, true)
     updates.automaticTick()
     ok("увімкнено: один запит, дата записана одразу", net.requests.count == 1 && updates.checking && store.lastUpdateCheck == day)
@@ -154,7 +159,7 @@ func selfTestUpdates(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
     ok("невдала автоматична: без вікон, і того ж дня не повторюється", !updates.checking && net.requests.count == 1 && results.isEmpty && updates.available == nil)
     day = "2026-01-02"
     updates.automaticTick(); net.reply(fakeRelease("v1.0.0"))
-    ok("наступного дня: нова версія — лише в меню, вікно не відкривається", net.requests.count == 2 && updates.available?.version == version("1.0.0") && shown.isEmpty && results.isEmpty && changes > 0)
+    ok("наступного дня: нова версія — у меню й автоматичним вікном", net.requests.count == 2 && updates.available?.version == version("1.0.0") && announced.map(\.version) == [version("1.0.0")] && shown.isEmpty && results.isEmpty && changes > 0)
     updates.check(manual: true); net.reply(HTTPReply(status: 500))
     ok("невдала ручна: повідомлення, знайдена версія лишається", results == [.failed(.http(500))] && updates.available != nil)
     day = "2026-01-03"
@@ -166,12 +171,12 @@ func selfTestUpdates(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
     ok("пропущена: прибрана й записана", updates.available == nil && store.skippedVersion == "1.0.0")
     day = "2026-01-04"
     updates.automaticTick(); net.reply(fakeRelease("v1.0.0"))
-    ok("пропущена автоматично не нагадує", updates.available == nil)
+    ok("пропущена автоматично не нагадує", updates.available == nil && announced.count == 2)
     updates.check(manual: true); net.reply(fakeRelease("v1.0.0"))
     ok("ручна перевірка показує й пропущену", updates.available != nil && shown.map(\.version) == [version("1.0.0")])
     day = "2026-01-05"
     updates.automaticTick(); net.reply(fakeRelease("v1.1.0"))
-    ok("новіша за пропущену нагадує", updates.available?.version == version("1.1.0") && shown.count == 1)
+    ok("новіша за пропущену нагадує", updates.available?.version == version("1.1.0") && shown.count == 1 && announced.map(\.version) == [version("1.0.0"), version("1.0.0"), version("1.1.0")])
     results = []
     updates.check(manual: true); net.reply(fakeRelease("v0.9.0"))
     ok("ручна без оновлень: повідомлення, нагадування прибрано", results == [.current] && updates.available == nil && store.lastUpdateCheck == day)
@@ -179,10 +184,40 @@ func selfTestUpdates(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
     let before = net.requests.count
     updates.automaticTick(); updates.check(manual: true); updates.check(manual: true)
     net.reply(fakeRelease("v1.2.0"))
-    ok("ручна під час автоматичної: той самий запит, результат показано один раз", net.requests.count == before + 1 && shown.map(\.version) == [version("1.2.0")] && results.isEmpty)
+    ok("ручна під час автоматичної: той самий запит, результат показано один раз", net.requests.count == before + 1 && shown.map(\.version) == [version("1.2.0")] && results.isEmpty && announced.count == 3)
     controller.set(\.checkUpdates, false); day = "2026-01-07"
     updates.automaticTick()
     ok("вимкнули: запитів більше немає", net.requests.count == before + 1)
+
+    // автоматичне вікно: справжні `UpdateUI` й кнопки, без жодної дії людини до появи
+    do {
+        store.reset(); store.skippedVersion = ""; store.lastUpdateCheck = ""
+        let c = SettingsController(monitor: fresh(), store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
+        let net = FakeTransport()
+        var day = "2026-02-01", opened: [URL] = []
+        let u = Updates(controller: c, current: current, transport: net.send, today: { day }, onMain: { $0() })
+        let ui = UpdateUI(u); ui.open = { opened.append($0) }
+        let box = ui.releaseWindow
+        let tag = "v1.0.0", asset = fakeAsset("UaSwitch-1.0.0.dmg", tag: tag)
+        func found() { u.automaticTick(); net.reply(fakeRelease(tag, assets: [asset])) }
+        found()
+        let first = box.window
+        ok("автоматичне вікно: відкрилось саме, не стало ключовим", first?.isVisible == true && first?.isKeyWindow == false && box.release?.version == version("1.0.0"))
+        day = "2026-02-02"; found()
+        ok("автоматичне вікно: друге не створюється, поки відкрите", first != nil && box.window === first)
+        box.buttons["later"]?.performClick(nil)
+        u.automaticTick()
+        ok("«Нагадати пізніше»: того ж дня не повертається, пункт меню лишається", box.window == nil && net.requests.count == 2 && u.available != nil)
+        day = "2026-02-03"; found()
+        ok("«Нагадати пізніше»: наступного дня показує знову", box.window?.isVisible == true)
+        box.buttons["download"]?.performClick(nil)
+        ok("«Завантажити DMG»: адреса файла в браузер, вікно закрите", opened.map(\.absoluteString) == ["\(Product.repository.absoluteString)/releases/download/v1.0.0/UaSwitch-1.0.0.dmg"] && box.window == nil, "\(opened)")
+        day = "2026-02-04"; found()
+        box.buttons["skip"]?.performClick(nil)
+        day = "2026-02-05"; found()
+        ok("«Пропустити цю версію»: більше не відкривається", box.window == nil && u.available == nil && store.skippedVersion == "1.0.0" && net.requests.count == 5)
+        box.window?.close()
+    }
 
     // журнал: фіксовані рядки, з відповіді — лише числа версії
     let secret = NSError(domain: NSURLErrorDomain, code: -1009, userInfo: [NSLocalizedDescriptionKey: "СЕКРЕТ /Users/хтось"])
@@ -215,6 +250,7 @@ func selfTestUpdates(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
     }
     store.reset()
     let imported = fresh()
+    imported.checkUpdates = false // щоб зміна від імпорту була видимою
     let target2 = SettingsController(monitor: imported, store: store, applyHotkeys: { _ in [] }, unregisterHotkeys: {})
     let package = parse("CheckUpdates=true\r\nSkippedVersion=9.9.9\r\nLastUpdateCheck=2030-01-01\r\n", imported)
     ok("імпорт із Windows: CheckUpdates видно в переліку змін", package.map { Transfer.preview($0, imported).settings } == ["Перевіряти оновлення автоматично: вимкнено → увімкнено"])
@@ -230,5 +266,5 @@ func selfTestUpdates(detector: Detector, layouts: Layouts, tmp: URL, check: (Str
     let old = fresh(); store.load(into: old)
     ok("рядок, запам'ятований ранішим імпортом, тепер діє", old.checkUpdates && store.windowsLines == ["Theme=dark"])
     store.reset(); let clean = fresh(); store.load(into: clean)
-    ok("скидання: перевірка знову вимкнена", !clean.checkUpdates)
+    ok("скидання: перевірка знову увімкнена", clean.checkUpdates)
 }

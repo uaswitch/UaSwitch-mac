@@ -208,7 +208,7 @@ func runMenuBar(_ controller: SettingsController) {
     controller.noteHotkeyFailures(hotkeyFailed)
     if !hotkeyFailed.isEmpty { sel.onNotify?("Гаряча клавіша недоступна", hotkeyFailed.map { "⌃⌥\(monitor.toolKeys.label($0)) — \($0.title)" }.joined(separator: "; ")) }
     let menu = buildMenu(t)
-    // M9.6 C: перевірка оновлень — лише вручну або, якщо людина ввімкнула, раз на добу
+    // M9.6 C: перевірка оновлень — вручну та раз на добу (якщо не вимкнена)
     let updates = Updates(controller: controller)
     let updateUI = UpdateUI(updates)
     var environment = SettingsEnvironment(); environment.updates = updates
